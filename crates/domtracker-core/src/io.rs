@@ -247,27 +247,33 @@ pub fn create_demo_project(sample_rate: u32) -> Project {
     p.song[0][3] = 3;
     p.chains[3].rows[0].phrase = 4;
     p.chains[3].rows[1].phrase = 5;
-    // Phrase 04: straight 1-bar beat-synced breakbeat
+    // Phrase 04: straight 1-bar beat-synced breakbeat with subtle Decimort PreAmp warmth (FXO clears any latched FX)
     p.phrases[4].rows[0].note = 60;
     p.phrases[4].rows[0].velocity = 0x78;
     p.phrases[4].rows[0].instrument = 3;
-    // Phrase 05: chopped breakbeat using Renoise-style OFS + RET + REV!
+    p.phrases[4].rows[0].fx[0] = FxSlot::new(FxCmd::Fxo, 0x00);
+    p.phrases[4].rows[0].fx[1] = FxSlot::new(FxCmd::Pre, 0x38);
+    // Phrase 05: chopped breakbeat with Renoise OFS + Roller Akai stretch + Echo throw!
     p.phrases[5].rows[0].note = 60;
     p.phrases[5].rows[0].velocity = 0x78;
     p.phrases[5].rows[0].instrument = 3;
     p.phrases[5].rows[8].note = 60;
     p.phrases[5].rows[8].instrument = 3;
     p.phrases[5].rows[8].fx[0] = FxSlot::new(FxCmd::Ofs, 0x04); // snare slice
+    p.phrases[5].rows[8].fx[1] = FxSlot::new(FxCmd::Eht, 0x90); // dub echo throw on snare
+    p.phrases[5].rows[9].fx[0] = FxSlot::new(FxCmd::Eht, 0x00); // release throw (tail rings out!)
     p.phrases[5].rows[10].note = 60;
     p.phrases[5].rows[10].instrument = 3;
     p.phrases[5].rows[10].fx[0] = FxSlot::new(FxCmd::Ofs, 0x02); // kick slice
     p.phrases[5].rows[12].note = 60;
     p.phrases[5].rows[12].instrument = 3;
     p.phrases[5].rows[12].fx[0] = FxSlot::new(FxCmd::Ofs, 0x0C); // snare slice
+    p.phrases[5].rows[12].fx[1] = FxSlot::new(FxCmd::Aka, 0x68); // Roller Akai cyclic stretch!
     p.phrases[5].rows[14].note = 60;
     p.phrases[5].rows[14].instrument = 3;
-    p.phrases[5].rows[14].fx[0] = FxSlot::new(FxCmd::Ofs, 0x0C);
-    p.phrases[5].rows[14].fx[1] = FxSlot::new(FxCmd::Ret, 0x22); // retrigger roll!
+    p.phrases[5].rows[14].fx[0] = FxSlot::new(FxCmd::Aka, 0x00); // release Akai stretch
+    p.phrases[5].rows[14].fx[1] = FxSlot::new(FxCmd::Ofs, 0x0C);
+    p.phrases[5].rows[14].fx[2] = FxSlot::new(FxCmd::Ret, 0x22); // retrigger roll!
 
     p
 }

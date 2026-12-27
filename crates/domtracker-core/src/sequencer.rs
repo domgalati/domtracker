@@ -81,6 +81,11 @@ pub enum SeqEvent {
         track: usize,
         mode: u8, // 0=rev, 1=fwd, 2=toggle
     },
+    RollerFx {
+        track: usize,
+        cmd: FxCmd,
+        val: u8,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -690,6 +695,14 @@ impl Sequencer {
             FxCmd::Trg => {
                 out.push(SeqEvent::Strike { track: t });
             }
+            cmd if cmd.is_roller_fx() => {
+                out.push(SeqEvent::RollerFx {
+                    track: t,
+                    cmd,
+                    val,
+                });
+            }
+            _ => {}
         }
     }
 

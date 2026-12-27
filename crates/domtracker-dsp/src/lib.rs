@@ -1,14 +1,17 @@
 pub mod components;
 pub mod engine;
 pub mod fx_bus;
+pub mod roller_fx;
 pub mod voice;
 pub mod wavsynth;
 
 #[cfg(test)]
 mod tests {
+    use domtracker_core::fx::FxCmd;
     use domtracker_core::io::create_demo_project;
 
     use crate::engine::AudioEngine;
+    use crate::roller_fx::RollerRack;
 
     #[test]
     fn demo_project_renders_clean_non_silent_bounded_stereo_audio() {
@@ -35,27 +38,87 @@ mod tests {
     #[test]
     fn beat_sync_sampler_scales_duration_with_bpm() {
         let mut project = create_demo_project(44100);
-        // Isolate track 3 (beat-synced breakbeat)
         project.mixer.track_solo[3] = true;
 
         let mut engine_slow = AudioEngine::new(44100);
         project.bpm = 90.0;
         engine_slow.start_song(&project, 0);
-        let mut slow_buf = vec![0.0f32; 44100 * 2]; // 1s
+        let mut slow_buf = vec![0.0f32; 44100 * 2];
         engine_slow.render(&project, &mut slow_buf);
 
         let mut engine_fast = AudioEngine::new(44100);
         project.bpm = 170.0;
         engine_fast.start_song(&project, 0);
-        let mut fast_buf = vec![0.0f32; 44100 * 2]; // 1s
+        let mut fast_buf = vec![0.0f32; 44100 * 2];
         engine_fast.render(&project, &mut fast_buf);
 
-        // Both must be non-silent and have distinct waveforms due to beat-sync repitch!
         let diff: f32 = slow_buf
             .iter()
             .zip(fast_buf.iter())
             .map(|(a, b)| (a - b).abs())
             .sum();
         assert!(diff > 100.0, "BPM change did not repitch beat-synced breakbeat!");
+    }
+
+    #[test]
+    fn roller_ram_budget_fits_512mb_handhelds_easily() {
+        let engine = AudioEngine::new(44100);
+        let bytes = engine.roller_mem_bytes();
+        // Must stay under 12 MB total for all 8 tracks combined!
+        assert!(
+            bytes < 12 * 1024 * 1024,
+            "Roller racks used {} bytes (limit 12 MB)",
+            bytes
+        );
+    }
+
+    #[test]
+    fn all_roller_commands_render_finite_audio_and_latch_cleanly() {
+        let mut rack = RollerRack::new(44100);
+        // Prime history buffer with 0.5s of test tone
+        for i in 0..22050 {
+            let s = (i as f32 * 0.03).sin() * 0.5;
+            rack.process_sample(s, s, 132.0, i as f64 / 20045.0);
+        }
+
+        let all_roller: Vec<FxCmd> = FxCmd::ALL
+            .iter()
+            .copied()
+            .filter(|c| c.is_roller_fx())
+            .collect();
+        assert!(all_roller.len() >= 29);
+
+        let mut sample_idx = 22050usize;
+        for &cmd in &all_roller {
+            rack.apply_command(cmd, 0x68, 132.0);
+            if cmd != FxCmd::Fxo {
+                assert!(rack.has_active_fx(), "{:?} did not latch active", cmd);
+            }
+            for _ in 0..1024 {
+                let s = (sample_idx as f32 * 0.03).sin() * 0.5;
+                let out = rack.process_sample(s, s, 132.0, sample_idx as f64 / 20045.0);
+                for v in out {
+                    assert!(v.is_finite(), "{:?} produced NaN/Inf", cmd);
+                    assert!(v.abs() < 16.0, "{:?} blew up: {v}", cmd);
+                }
+                sample_idx += 1;
+            }
+            // Turning off with 00 must cleanly release
+            rack.apply_command(cmd, 0x00, 132.0);
+            assert!(
+                !rack.has_active_fx(),
+                "{:?} 00 did not release latched FX",
+                cmd
+            );
+        }
+
+        // Verify FXO clears stacked Time + Colour + PreAmp + Throw FX simultaneously
+        rack.apply_command(FxCmd::Aka, 0x68, 132.0);
+        rack.apply_command(FxCmd::Pre, 0x80, 132.0);
+        rack.apply_command(FxCmd::Cru, 0x66, 132.0);
+        rack.apply_command(FxCmd::Eht, 0x90, 132.0);
+        assert!(rack.has_active_fx());
+        rack.apply_command(FxCmd::Fxo, 0x00, 132.0);
+        assert!(!rack.has_active_fx());
     }
 }

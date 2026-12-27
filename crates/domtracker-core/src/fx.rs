@@ -1,11 +1,11 @@
-//! Renoise-inspired + M8/LSDJ tracker effect commands.
+//! Renoise-inspired + M8/LSDJ + Roller live glitch tracker effect commands.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
 pub enum FxCmd {
     #[default]
     None = 0,
-    // --- Sequencer & Timing ---
+    // --- Sequencer & Timing (LSDJ / M8 / Renoise) ---
     Arp, // ARP xy: arpeggio +x, +y semitones per tick
     Del, // DEL xx: delay note trigger by xx ticks
     Kil, // KIL xx: kill/cut note after xx ticks
@@ -45,11 +45,44 @@ pub enum FxCmd {
     Atk, // ATK xx: envelope attack override
     Dec, // DEC xx: envelope decay override
     Trg, // TRG xx: re-strike Braids exciter without note reset
+    // --- Roller Time / History-Buffer Glitch FX (per-track, latched; 00 = off) ---
+    Stu, // STU xy: stutter x=div(1:1/4..5:1/64), y=gate/fade
+    Rpd, // RPD xy: repeat pitching down x=semi, y=len
+    Rpu, // RPU xy: repeat pitching up x=semi, y=len
+    Rls, // RLS xy: roll slower x=decel, y=start len
+    Frz, // FRZ xy: granular freeze x=size, y=scatter/spread
+    Rnd, // RND xy: randomize/shuffle x=step, y=range
+    Tps, // TPS xx: tape stop xx=stop time + darken
+    Tpu, // TPU xx: tape start xx=spin-up time
+    Spn, // SPN xy: spin back x=speed, y=fade time
+    Hlf, // HLF xy: half speed x=speed, y=tone LP
+    Dbl, // DBL xy: double speed loop x=speed, y=len
+    Aka, // AKA xy: Akai cyclic stretch x=cycle ms, y=stretch speed
+    Slk, // SLK xy: Silk stretch + jet flanger x=stretch, y=flange
+    // --- Roller Colour, PreAmp & Throw FX (per-track, stackable, latched; 00 = off) ---
+    Pre, // PRE xx: Decimort-modeled preamp drive (00=off, FF=+30dB)
+    Cru, // CRU xy: bitcrush x=bits, y=sample-rate drop
+    Drv, // DRV xy: level-matched distortion x=gain, y=tone
+    Jet, // JET xy: tempo-synced jet flanger x=rate, y=feedback
+    Cmb, // CMB xy: level-matched comb filter x=pitch, y=feedback
+    Rng, // RNG xy: ring mod x=freq, y=drift
+    Det, // DET xy: detune spread x=cents, y=width
+    Shf, // SHF xy: real-time pitch shift x=interval, y=mix
+    Wob, // WOB xy: bandpass wobble x=rate, y=reso
+    Gat, // GAT xy: trance gate x=rate, y=length
+    Pch, // PCH xy: pan chop x=rate, y=width
+    Skp, // SKP xy: beat-grid skip x=step, y=drop every N
+    Lps, // LPS xy: lowpass sweep x=target cutoff, y=beats
+    Hps, // HPS xy: highpass sweep x=target cutoff, y=beats
+    Eht, // EHT xx: echo throw send (tails ring on after EHT 00)
+    Rvt, // RVT xx: reverb throw send (tails ring on after RVT 00)
+    Fxo, // FXO 00: clear all active Roller FX on this track
 }
 
 impl FxCmd {
     pub const ALL: &'static [FxCmd] = &[
         FxCmd::None,
+        // Sequencer & Timing
         FxCmd::Arp,
         FxCmd::Del,
         FxCmd::Kil,
@@ -60,14 +93,17 @@ impl FxCmd {
         FxCmd::Tmp,
         FxCmd::Tbl,
         FxCmd::Tic,
+        // Pitch & Glide
         FxCmd::Slu,
         FxCmd::Sld,
         FxCmd::Prt,
         FxCmd::Vib,
         FxCmd::Pit,
+        // Sampler & Breakbeat
         FxCmd::Ofs,
         FxCmd::Rev,
         FxCmd::Bsy,
+        // Volume, Filter & Spatial
         FxCmd::Vol,
         FxCmd::Vsl,
         FxCmd::Pan,
@@ -77,6 +113,7 @@ impl FxCmd {
         FxCmd::Cho,
         FxCmd::Dly,
         FxCmd::Rvb,
+        // Synth / Braids
         FxCmd::Shp,
         FxCmd::Tmb,
         FxCmd::Clr,
@@ -85,7 +122,75 @@ impl FxCmd {
         FxCmd::Atk,
         FxCmd::Dec,
         FxCmd::Trg,
+        // Roller Time Glitch FX
+        FxCmd::Stu,
+        FxCmd::Rpd,
+        FxCmd::Rpu,
+        FxCmd::Rls,
+        FxCmd::Frz,
+        FxCmd::Rnd,
+        FxCmd::Tps,
+        FxCmd::Tpu,
+        FxCmd::Spn,
+        FxCmd::Hlf,
+        FxCmd::Dbl,
+        FxCmd::Aka,
+        FxCmd::Slk,
+        // Roller Colour, PreAmp & Throws
+        FxCmd::Pre,
+        FxCmd::Cru,
+        FxCmd::Drv,
+        FxCmd::Jet,
+        FxCmd::Cmb,
+        FxCmd::Rng,
+        FxCmd::Det,
+        FxCmd::Shf,
+        FxCmd::Wob,
+        FxCmd::Gat,
+        FxCmd::Pch,
+        FxCmd::Skp,
+        FxCmd::Lps,
+        FxCmd::Hps,
+        FxCmd::Eht,
+        FxCmd::Rvt,
+        FxCmd::Fxo,
     ];
+
+    pub fn is_roller_fx(self) -> bool {
+        matches!(
+            self,
+            FxCmd::Stu
+                | FxCmd::Rpd
+                | FxCmd::Rpu
+                | FxCmd::Rls
+                | FxCmd::Frz
+                | FxCmd::Rnd
+                | FxCmd::Tps
+                | FxCmd::Tpu
+                | FxCmd::Spn
+                | FxCmd::Hlf
+                | FxCmd::Dbl
+                | FxCmd::Aka
+                | FxCmd::Slk
+                | FxCmd::Pre
+                | FxCmd::Cru
+                | FxCmd::Drv
+                | FxCmd::Jet
+                | FxCmd::Cmb
+                | FxCmd::Rng
+                | FxCmd::Det
+                | FxCmd::Shf
+                | FxCmd::Wob
+                | FxCmd::Gat
+                | FxCmd::Pch
+                | FxCmd::Skp
+                | FxCmd::Lps
+                | FxCmd::Hps
+                | FxCmd::Eht
+                | FxCmd::Rvt
+                | FxCmd::Fxo
+        )
+    }
 
     pub fn code(self) -> &'static str {
         match self {
@@ -125,6 +230,36 @@ impl FxCmd {
             FxCmd::Atk => "ATK",
             FxCmd::Dec => "DEC",
             FxCmd::Trg => "TRG",
+            FxCmd::Stu => "STU",
+            FxCmd::Rpd => "RPD",
+            FxCmd::Rpu => "RPU",
+            FxCmd::Rls => "RLS",
+            FxCmd::Frz => "FRZ",
+            FxCmd::Rnd => "RND",
+            FxCmd::Tps => "TPS",
+            FxCmd::Tpu => "TPU",
+            FxCmd::Spn => "SPN",
+            FxCmd::Hlf => "HLF",
+            FxCmd::Dbl => "DBL",
+            FxCmd::Aka => "AKA",
+            FxCmd::Slk => "SLK",
+            FxCmd::Pre => "PRE",
+            FxCmd::Cru => "CRU",
+            FxCmd::Drv => "DRV",
+            FxCmd::Jet => "JET",
+            FxCmd::Cmb => "CMB",
+            FxCmd::Rng => "RNG",
+            FxCmd::Det => "DET",
+            FxCmd::Shf => "SHF",
+            FxCmd::Wob => "WOB",
+            FxCmd::Gat => "GAT",
+            FxCmd::Pch => "PCH",
+            FxCmd::Skp => "SKP",
+            FxCmd::Lps => "LPS",
+            FxCmd::Hps => "HPS",
+            FxCmd::Eht => "EHT",
+            FxCmd::Rvt => "RVT",
+            FxCmd::Fxo => "FXO",
         }
     }
 
@@ -166,6 +301,36 @@ impl FxCmd {
             FxCmd::Atk => "ATK XX: ENVELOPE ATTACK",
             FxCmd::Dec => "DEC XX: ENVELOPE DECAY",
             FxCmd::Trg => "TRG XX: RE-STRIKE EXCITER",
+            FxCmd::Stu => "STU XY: ROLLER STUT X:1/4..64 Y:GATE (00=OFF)",
+            FxCmd::Rpd => "RPD XY: REPEAT PITCH DN X:SEMI Y:LEN (00=OFF)",
+            FxCmd::Rpu => "RPU XY: REPEAT PITCH UP X:SEMI Y:LEN (00=OFF)",
+            FxCmd::Rls => "RLS XY: ROLL SLOWER X:DECEL Y:LEN (00=OFF)",
+            FxCmd::Frz => "FRZ XY: FREEZE X:GRAIN Y:SCATTER (00=OFF)",
+            FxCmd::Rnd => "RND XY: SHUFFLE X:STEP Y:RANGE (00=OFF)",
+            FxCmd::Tps => "TPS XX: TAPE STOP TIME (00=OFF)",
+            FxCmd::Tpu => "TPU XX: TAPE START TIME (00=OFF)",
+            FxCmd::Spn => "SPN XY: SPIN BACK X:SPD Y:FADE (00=OFF)",
+            FxCmd::Hlf => "HLF XY: HALF SPEED X:SPD Y:TONE (00=OFF)",
+            FxCmd::Dbl => "DBL XY: 2X LOOP X:SPD Y:LEN (00=OFF)",
+            FxCmd::Aka => "AKA XY: AKAI STRETCH X:CYC Y:SPD (00=OFF)",
+            FxCmd::Slk => "SLK XY: SILK STRETCH+JET X:SPD Y:FLG (00=OFF)",
+            FxCmd::Pre => "PRE XX: DECIMORT PREAMP 00-FF=+30DB (00=OFF)",
+            FxCmd::Cru => "CRU XY: BITCRUSH X:BITS Y:RATE (00=OFF)",
+            FxCmd::Drv => "DRV XY: DISTORT PEDAL X:GAIN Y:TONE (00=OFF)",
+            FxCmd::Jet => "JET XY: JET FLANGER X:RATE Y:FB (00=OFF)",
+            FxCmd::Cmb => "CMB XY: COMB FILTER X:PITCH Y:FB (00=OFF)",
+            FxCmd::Rng => "RNG XY: RING MOD X:FREQ Y:DRIFT (00=OFF)",
+            FxCmd::Det => "DET XY: DETUNE SPREAD X:CENTS Y:WID (00=OFF)",
+            FxCmd::Shf => "SHF XY: PITCH SHIFT X:INT Y:MIX (00=OFF)",
+            FxCmd::Wob => "WOB XY: BAND WOBBLE X:RATE Y:RES (00=OFF)",
+            FxCmd::Gat => "GAT XY: TRANCE GATE X:RATE Y:LEN (00=OFF)",
+            FxCmd::Pch => "PCH XY: PAN CHOP X:RATE Y:WIDTH (00=OFF)",
+            FxCmd::Skp => "SKP XY: GRID SKIP X:STEP Y:EVERY (00=OFF)",
+            FxCmd::Lps => "LPS XY: LP SWEEP X:CUT Y:BEATS (00=OFF)",
+            FxCmd::Hps => "HPS XY: HP SWEEP X:CUT Y:BEATS (00=OFF)",
+            FxCmd::Eht => "EHT XX: ECHO THROW SEND (00=RELEASE)",
+            FxCmd::Rvt => "RVT XX: REVERB THROW SEND (00=RELEASE)",
+            FxCmd::Fxo => "FXO 00: CLEAR ALL ROLLER FX ON TRACK",
         }
     }
 

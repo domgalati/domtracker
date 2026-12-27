@@ -1,0 +1,1383 @@
+//! Per-track Roller glitch FX engine + D16 Decimort-modeled PreAmp, ported from domgalati/roller.
+//!
+//! Designed for 512 MB RAM Linux handhelds:
+//! - ~1.14 MB per track (~9.1 MB total across all 8 tracks)
+//! - Zero heap allocations on the audio thread
+//! - Latched tracker ergonomics: non-zero `val` engages/updates an effect, `00` turns it off,
+//!   and `FXO 00` clears all active Roller effects on the track.
+
+use std::f32::consts::PI;
+
+use domtracker_core::fx::FxCmd;
+
+const TWO_PI: f64 = std::f64::consts::TAU;
+
+fn next_pow2(v: usize) -> usize {
+    let mut p = 1usize;
+    while p < v {
+        p <<= 1;
+    }
+    p
+}
+
+/// Simple power-of-2 delay ring with linear tap interpolation.
+#[derive(Clone)]
+struct Ring {
+    d: Vec<f32>,
+    mask: usize,
+    w: usize,
+}
+
+impl Ring {
+    fn new(min_len: usize) -> Self {
+        let len = next_pow2(min_len.max(16));
+        Self {
+            d: vec![0.0; len],
+            mask: len - 1,
+            w: 0,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.d.fill(0.0);
+        self.w = 0;
+    }
+
+    fn mem_bytes(&self) -> usize {
+        self.d.len() * std::mem::size_of::<f32>()
+    }
+
+    #[inline]
+    fn push(&mut self, x: f32) {
+        self.d[self.w] = x;
+        self.w = (self.w + 1) & self.mask;
+    }
+
+    #[inline]
+    fn tap(&self, delay: f64) -> f32 {
+        let p = self.w as f64 - 1.0 - delay;
+        let fl = p.floor();
+        let i = fl as isize;
+        let f = (p - fl) as f32;
+        let a = self.d[(i as usize) & self.mask];
+        let b = self.d[((i + 1) as usize) & self.mask];
+        a + (b - a) * f
+    }
+}
+
+/// TPT State-Variable Filter (stereo) matching Roller's `FxEngine::Svf`.
+#[derive(Clone, Default)]
+struct RollerSvf {
+    ic1: [f32; 2],
+    ic2: [f32; 2],
+}
+
+impl RollerSvf {
+    fn reset(&mut self) {
+        self.ic1 = [0.0; 2];
+        self.ic2 = [0.0; 2];
+    }
+
+    /// mode: 0 = lowpass, 1 = bandpass, 2 = highpass
+    #[inline]
+    fn process(&mut self, x: f32, ch: usize, g: f32, k: f32, mode: u8) -> f32 {
+        let a1 = 1.0 / (1.0 + g * (g + k));
+        let a2 = g * a1;
+        let a3 = g * a2;
+        let v3 = x - self.ic2[ch];
+        let v1 = a1 * self.ic1[ch] + a2 * v3;
+        let v2 = self.ic2[ch] + a2 * self.ic1[ch] + a3 * v3;
+        self.ic1[ch] = 2.0 * v1 - self.ic1[ch];
+        self.ic2[ch] = 2.0 * v2 - self.ic2[ch];
+        match mode {
+            0 => v2,
+            1 => v1,
+            _ => x - k * v1 - v2,
+        }
+    }
+}
+
+/// D16 Decimort-modeled Pre-Amp ported directly from `roller/Source/PreAmp.h`:
+/// clean gain -> symmetric hard clip at 0 dBFS (no oversampling, gritty folded harmonics) ->
+/// 2-stage RBJ low-pass rolloff (-1.9 dB @ 12 kHz, -4.7 dB @ 16 kHz, -13.6 dB @ 19 kHz).
+#[derive(Clone)]
+pub struct DecimortPreAmp {
+    stages: [RbjStage; 2],
+    state: [[BiquadState; 2]; 2],
+    smooth_coef: f64,
+    gain: f64,
+    tone: f64,
+    drive_db: f32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct BiquadState {
+    z1: f64,
+    z2: f64,
+}
+
+#[derive(Clone, Copy, Default)]
+struct RbjStage {
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+}
+
+impl RbjStage {
+    fn low_pass(fc: f64, q: f64, sr: f64) -> Self {
+        let w = TWO_PI * fc / sr;
+        let c = w.cos();
+        let alpha = w.sin() / (2.0 * q);
+        let a0 = 1.0 + alpha;
+        let b0 = (1.0 - c) / 2.0 / a0;
+        let b1 = (1.0 - c) / a0;
+        Self {
+            b0,
+            b1,
+            b2: b0,
+            a1: -2.0 * c / a0,
+            a2: (1.0 - alpha) / a0,
+        }
+    }
+
+    #[inline]
+    fn run(&self, x: f64, s: &mut BiquadState) -> f64 {
+        let y = self.b0 * x + s.z1;
+        s.z1 = self.b1 * x - self.a1 * y + s.z2;
+        s.z2 = self.b2 * x - self.a2 * y;
+        y
+    }
+}
+
+impl DecimortPreAmp {
+    pub fn new(sample_rate: u32) -> Self {
+        let sr = sample_rate as f64;
+        Self {
+            stages: [
+                RbjStage::low_pass(18374.0f64.min(0.45 * sr), 0.455, sr),
+                RbjStage::low_pass(19460.0f64.min(0.46 * sr), 0.479, sr),
+            ],
+            state: [[BiquadState::default(); 2]; 2],
+            smooth_coef: (-1.0 / (0.02 * sr)).exp(),
+            gain: 1.0,
+            tone: 0.0,
+            drive_db: 0.0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.state = [[BiquadState::default(); 2]; 2];
+        self.drive_db = 0.0;
+        self.gain = 1.0;
+        self.tone = 0.0;
+    }
+
+    pub fn set_drive_db(&mut self, db: f32) {
+        self.drive_db = db.clamp(0.0, 30.0);
+    }
+
+    #[inline]
+    pub fn process_sample(&mut self, l: f32, r: f32) -> (f32, f32) {
+        let target_gain = if self.drive_db > 0.0 {
+            10.0f64.powf(self.drive_db as f64 / 20.0)
+        } else {
+            1.0
+        };
+        let target_tone = (self.drive_db as f64 / 2.0).clamp(0.0, 1.0);
+        if self.drive_db <= 0.0 && (self.gain - 1.0).abs() < 1e-6 && self.tone < 1e-6 {
+            self.gain = 1.0;
+            self.tone = 0.0;
+            return (l, r);
+        }
+        self.gain = target_gain + (self.gain - target_gain) * self.smooth_coef;
+        self.tone = target_tone + (self.tone - target_tone) * self.smooth_coef;
+
+        let mut out = [l, r];
+        for ch in 0..2 {
+            let clipped = ((out[ch] as f64) * self.gain).clamp(-1.0, 1.0);
+            let s0 = self.stages[0].run(clipped, &mut self.state[ch][0]);
+            let lp = self.stages[1].run(s0, &mut self.state[ch][1]);
+            out[ch] = (clipped + self.tone * (lp - clipped)) as f32;
+        }
+        (out[0], out[1])
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TimeEffect {
+    None,
+    Stutter,
+    RepeatDown,
+    RepeatUp,
+    RollSlower,
+    Freeze,
+    Randomize,
+    TapeStop,
+    TapeStart,
+    SpinBack,
+    HalfSpeed,
+    DoubleLoop,
+    Akai,
+    Silk,
+}
+
+#[derive(Clone)]
+struct Reader {
+    kind: TimeEffect,
+    w0: i64,
+    t: f64,
+    len: f64,
+    seg_t: f64,
+    pos: f64,
+    param: f64,
+    param2: f64,
+    k: i32,
+    cycle_start: f64,
+    cycle_count: f64,
+    prev_start: f64,
+    prev_len: f64,
+    grain_pos: [f64; 2],
+    grain_pos_r: [f64; 2],
+    grain_age: [f64; 2],
+    grain_clock: f64,
+    chunk_src: f64,
+    lp: [f32; 2],
+    seed: u32,
+}
+
+impl Default for Reader {
+    fn default() -> Self {
+        Self {
+            kind: TimeEffect::None,
+            w0: 0,
+            t: 0.0,
+            len: 64.0,
+            seg_t: 0.0,
+            pos: 0.0,
+            param: 0.0,
+            param2: 0.0,
+            k: 0,
+            cycle_start: 0.0,
+            cycle_count: 0.0,
+            prev_start: 0.0,
+            prev_len: 64.0,
+            grain_pos: [0.0; 2],
+            grain_pos_r: [0.0; 2],
+            grain_age: [1e12, 1e12],
+            grain_clock: 0.0,
+            chunk_src: 0.0,
+            lp: [0.0; 2],
+            seed: 1,
+        }
+    }
+}
+
+impl Reader {
+    #[inline]
+    fn rnd(&mut self) -> f32 {
+        self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        ((self.seed >> 8) as f32) / 16777216.0
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+enum ColourSlot {
+    SilkFlange = 0,
+    PitchShift = 1,
+    DetuneSpread = 2,
+    Crush = 3,
+    Drive = 4,
+    RingMod = 5,
+    Comb = 6,
+    JetFlanger = 7,
+    LowpassSweep = 8,
+    HighpassSweep = 9,
+    BandWobble = 10,
+    Gate = 11,
+    Skip = 12,
+    PanChop = 13,
+}
+
+const NUM_COLOUR: usize = 14;
+
+#[derive(Clone, Default)]
+struct ColourState {
+    active: bool,
+    val: u8,
+    amount: f32,
+    start: i64,
+    phase: f64,
+    phase2: f64,
+    hold: [f32; 2],
+    level: [f32; 2],
+    env_in: f32,
+    env_out: f32,
+    dc_x: [f32; 2],
+    dc_y: [f32; 2],
+}
+
+pub struct RollerRack {
+    sr: f64,
+    now: i64,
+    smooth_coef: f32,
+    fast_coef: f32,
+    fade_samples: f64,
+    // Compact ~3.0s stereo history buffer (131,072 samples @ 44.1kHz = 1 MB per track)
+    hist_l: Vec<f32>,
+    hist_r: Vec<f32>,
+    hist_mask: usize,
+    // Time effect switching with 3ms crossfade
+    current: Reader,
+    previous: Reader,
+    switch_fade_left: i32,
+    switch_fade_len: i32,
+    // Colour effects + Decimort PreAmp
+    preamp: DecimortPreAmp,
+    colour: [ColourState; NUM_COLOUR],
+    flange_ring: [Ring; 2],
+    pitch_ring: [Ring; 2],
+    comb_ring: [Ring; 2],
+    jet_ring: [Ring; 2],
+    spread_ring: Ring,
+    lp_sweep: RollerSvf,
+    hp_sweep: RollerSvf,
+    band: RollerSvf,
+    // Throw sends (smoothly gated; tails ring in master FxBus after release!)
+    echo_throw_target: f32,
+    echo_throw_amt: f32,
+    reverb_throw_target: f32,
+    reverb_throw_amt: f32,
+}
+
+impl RollerRack {
+    pub fn new(sample_rate: u32) -> Self {
+        let sr = sample_rate as f64;
+        // 2^17 = 131,072 frames (~2.97 s @ 44.1 kHz) -> 1.0 MB per track (8 MB for all 8 tracks)
+        let hist_len = next_pow2((sr * 2.5) as usize);
+        Self {
+            sr,
+            now: 0,
+            smooth_coef: (1.0 - (-1.0 / (0.004 * sr)).exp()) as f32,
+            fast_coef: (1.0 - (-1.0 / (0.001 * sr)).exp()) as f32,
+            fade_samples: 0.0015 * sr,
+            hist_l: vec![0.0; hist_len],
+            hist_r: vec![0.0; hist_len],
+            hist_mask: hist_len - 1,
+            current: Reader::default(),
+            previous: Reader::default(),
+            switch_fade_left: 0,
+            switch_fade_len: ((0.003 * sr) as i32).max(1),
+            preamp: DecimortPreAmp::new(sample_rate),
+            colour: std::array::from_fn(|_| ColourState::default()),
+            flange_ring: [
+                Ring::new((sr * 0.05) as usize),
+                Ring::new((sr * 0.05) as usize),
+            ],
+            pitch_ring: [
+                Ring::new((sr * 0.1) as usize),
+                Ring::new((sr * 0.1) as usize),
+            ],
+            comb_ring: [
+                Ring::new((sr / 40.0 + 8.0) as usize),
+                Ring::new((sr / 40.0 + 8.0) as usize),
+            ],
+            jet_ring: [
+                Ring::new((sr * 0.02) as usize),
+                Ring::new((sr * 0.02) as usize),
+            ],
+            spread_ring: Ring::new((sr * 0.06) as usize),
+            lp_sweep: RollerSvf::default(),
+            hp_sweep: RollerSvf::default(),
+            band: RollerSvf::default(),
+            echo_throw_target: 0.0,
+            echo_throw_amt: 0.0,
+            reverb_throw_target: 0.0,
+            reverb_throw_amt: 0.0,
+        }
+    }
+
+    /// Approximate heap bytes owned by this track's Roller rack (for 512 MB budget verification).
+    pub fn mem_bytes(&self) -> usize {
+        (self.hist_l.len() + self.hist_r.len()) * std::mem::size_of::<f32>()
+            + self.flange_ring[0].mem_bytes() * 2
+            + self.pitch_ring[0].mem_bytes() * 2
+            + self.comb_ring[0].mem_bytes() * 2
+            + self.jet_ring[0].mem_bytes() * 2
+            + self.spread_ring.mem_bytes()
+    }
+
+    pub fn clear_all(&mut self) {
+        if self.current.kind != TimeEffect::None {
+            self.switch_to(Reader::default());
+        }
+        for c in &mut self.colour {
+            c.active = false;
+        }
+        self.preamp.set_drive_db(0.0);
+        self.echo_throw_target = 0.0;
+        self.reverb_throw_target = 0.0;
+    }
+
+    pub fn reset(&mut self) {
+        self.hist_l.fill(0.0);
+        self.hist_r.fill(0.0);
+        for c in 0..2 {
+            self.flange_ring[c].clear();
+            self.pitch_ring[c].clear();
+            self.comb_ring[c].clear();
+            self.jet_ring[c].clear();
+        }
+        self.spread_ring.clear();
+        self.lp_sweep.reset();
+        self.hp_sweep.reset();
+        self.band.reset();
+        self.preamp.reset();
+        self.current = Reader::default();
+        self.previous = Reader::default();
+        self.switch_fade_left = 0;
+        for c in &mut self.colour {
+            *c = ColourState::default();
+        }
+        self.echo_throw_target = 0.0;
+        self.echo_throw_amt = 0.0;
+        self.reverb_throw_target = 0.0;
+        self.reverb_throw_amt = 0.0;
+        self.now = 0;
+    }
+
+    pub fn has_active_fx(&self) -> bool {
+        self.current.kind != TimeEffect::None
+            || self.colour.iter().any(|c| c.active)
+            || self.preamp.drive_db > 0.0
+            || self.echo_throw_target > 0.0
+            || self.reverb_throw_target > 0.0
+    }
+
+    /// Applies a latched Roller tracker command (`val == 0` disables that effect; `FXO` clears all).
+    pub fn apply_command(&mut self, cmd: FxCmd, val: u8, bpm: f32) {
+        let spb = self.sr * 60.0 / (bpm.max(40.0) as f64);
+
+        if cmd == FxCmd::Fxo {
+            self.clear_all();
+            return;
+        }
+
+        // --- Decimort PreAmp ---
+        if cmd == FxCmd::Pre {
+            let db = if val == 0 {
+                0.0
+            } else {
+                (val as f32 / 255.0) * 30.0
+            };
+            self.preamp.set_drive_db(db);
+            return;
+        }
+
+        // --- Throw Sends ---
+        if cmd == FxCmd::Eht {
+            self.echo_throw_target = (val as f32) / 255.0;
+            return;
+        }
+        if cmd == FxCmd::Rvt {
+            self.reverb_throw_target = (val as f32) / 255.0;
+            return;
+        }
+
+        // --- Time Effects ---
+        let time_kind = match cmd {
+            FxCmd::Stu => Some(TimeEffect::Stutter),
+            FxCmd::Rpd => Some(TimeEffect::RepeatDown),
+            FxCmd::Rpu => Some(TimeEffect::RepeatUp),
+            FxCmd::Rls => Some(TimeEffect::RollSlower),
+            FxCmd::Frz => Some(TimeEffect::Freeze),
+            FxCmd::Rnd => Some(TimeEffect::Randomize),
+            FxCmd::Tps => Some(TimeEffect::TapeStop),
+            FxCmd::Tpu => Some(TimeEffect::TapeStart),
+            FxCmd::Spn => Some(TimeEffect::SpinBack),
+            FxCmd::Hlf => Some(TimeEffect::HalfSpeed),
+            FxCmd::Dbl => Some(TimeEffect::DoubleLoop),
+            FxCmd::Aka => Some(TimeEffect::Akai),
+            FxCmd::Slk => Some(TimeEffect::Silk),
+            _ => None,
+        };
+
+        if let Some(kind) = time_kind {
+            if val == 0 {
+                if self.current.kind == kind {
+                    self.switch_to(Reader::default());
+                }
+                if kind == TimeEffect::Silk {
+                    self.colour[ColourSlot::SilkFlange as usize].active = false;
+                }
+            } else {
+                let reader = self.make_reader(kind, val, spb);
+                self.switch_to(reader);
+                // Silk also engages its companion tempo-synced Jet Flanger
+                if kind == TimeEffect::Silk {
+                    self.set_colour(ColourSlot::SilkFlange, val);
+                } else {
+                    self.colour[ColourSlot::SilkFlange as usize].active = false;
+                }
+            }
+            return;
+        }
+
+        // --- Colour Effects ---
+        let colour_slot = match cmd {
+            FxCmd::Cru => Some(ColourSlot::Crush),
+            FxCmd::Drv => Some(ColourSlot::Drive),
+            FxCmd::Jet => Some(ColourSlot::JetFlanger),
+            FxCmd::Cmb => Some(ColourSlot::Comb),
+            FxCmd::Rng => Some(ColourSlot::RingMod),
+            FxCmd::Det => Some(ColourSlot::DetuneSpread),
+            FxCmd::Shf => Some(ColourSlot::PitchShift),
+            FxCmd::Wob => Some(ColourSlot::BandWobble),
+            FxCmd::Gat => Some(ColourSlot::Gate),
+            FxCmd::Pch => Some(ColourSlot::PanChop),
+            FxCmd::Skp => Some(ColourSlot::Skip),
+            FxCmd::Lps => Some(ColourSlot::LowpassSweep),
+            FxCmd::Hps => Some(ColourSlot::HighpassSweep),
+            _ => None,
+        };
+
+        if let Some(slot) = colour_slot {
+            if val == 0 {
+                self.colour[slot as usize].active = false;
+            } else {
+                self.set_colour(slot, val);
+            }
+        }
+    }
+
+    fn set_colour(&mut self, slot: ColourSlot, val: u8) {
+        let s = &mut self.colour[slot as usize];
+        let fresh = s.amount < 1e-3;
+        s.active = true;
+        s.val = val;
+        s.start = self.now;
+        match slot {
+            ColourSlot::Crush => s.phase = 1.0,
+            ColourSlot::Drive if fresh => {
+                s.env_out = 2.0 * 0.6 * 0.6;
+                s.dc_x = [0.0; 2];
+                s.dc_y = [0.0; 2];
+                s.hold = [0.0; 2];
+                s.level = [0.0; 2];
+            }
+            ColourSlot::LowpassSweep if fresh => self.lp_sweep.reset(),
+            ColourSlot::HighpassSweep if fresh => self.hp_sweep.reset(),
+            ColourSlot::BandWobble if fresh => self.band.reset(),
+            ColourSlot::Skip if fresh => s.level[0] = 1.0,
+            _ => {}
+        }
+    }
+
+    fn switch_to(&mut self, next: Reader) {
+        self.previous = self.current.clone();
+        self.current = next;
+        self.switch_fade_left = self.switch_fade_len;
+    }
+
+    fn make_reader(&self, kind: TimeEffect, val: u8, spb: f64) -> Reader {
+        let hi = (val >> 4) as f64;
+        let lo = (val & 0x0F) as f64;
+        let mut r = Reader {
+            kind,
+            w0: self.now,
+            t: 0.0,
+            pos: self.now as f64,
+            seed: ((self.now as u64).wrapping_mul(2654435761) as u32) | 1,
+            ..Default::default()
+        };
+
+        match kind {
+            TimeEffect::Stutter => {
+                let div = match val >> 4 {
+                    0 | 1 => 1.0,    // 1/4
+                    2 => 0.5,        // 1/8
+                    3 => 0.25,       // 1/16
+                    4 => 0.125,      // 1/32
+                    _ => 0.0625,     // 1/64
+                };
+                r.len = spb * div;
+                r.param = if (val & 0x0F) == 0 {
+                    1.0
+                } else {
+                    0.1 + 0.9 * (lo / 15.0)
+                }; // gate
+            }
+            TimeEffect::RepeatDown | TimeEffect::RepeatUp => {
+                let semis = (hi.max(1.0)).min(12.0);
+                let beats = match val & 0x0F {
+                    0..=2 => 0.5,
+                    3..=5 => 0.25,
+                    6..=8 => 0.125,
+                    9..=11 => 1.0,
+                    _ => 2.0,
+                };
+                r.param = semis;
+                r.len = spb * beats;
+                r.param2 = 24.0; // max +/- 24 semitones
+            }
+            TimeEffect::RollSlower => {
+                r.param = 1.05 + (hi / 15.0) * 0.95; // decel factor
+                let start_beats = match val & 0x0F {
+                    0..=3 => 0.125,  // 1/32
+                    4..=7 => 0.25,   // 1/16
+                    8..=11 => 0.0625,// 1/64
+                    _ => 0.03125,    // 1/128
+                };
+                r.len = spb * start_beats;
+                r.param2 = spb * 1.0; // longest = 1 beat
+            }
+            TimeEffect::Freeze => {
+                let ms = 20.0 * (250.0f64 / 20.0).powf(hi / 15.0);
+                r.len = self.sr * ms * 0.001;
+                r.param = lo / 15.0; // scatter & stereo spread
+            }
+            TimeEffect::Randomize => {
+                let step_beats = match val >> 4 {
+                    0..=3 => 0.5,
+                    4..=7 => 0.25,
+                    8..=11 => 0.125,
+                    _ => 1.0,
+                };
+                r.len = spb * step_beats;
+                let max_steps = ((self.hist_mask as f64 - 16.0) / r.len.max(16.0)).floor().max(1.0);
+                let wanted = (2.0 + lo).min(max_steps);
+                r.param2 = wanted;
+            }
+            TimeEffect::TapeStop | TimeEffect::TapeStart => {
+                // val = duration in 16th-note steps (e.g. 04 = 1 beat, 08 = 2 beats, 10 = 1 bar)
+                let beats = (val as f64) * 0.25;
+                r.len = spb * beats.clamp(0.125, 8.0);
+                r.param = if kind == TimeEffect::TapeStop { 1.5 } else { 2.0 };
+                r.param2 = 0.35; // gentle tape darkening
+            }
+            TimeEffect::SpinBack => {
+                r.param = 1.0 + (hi / 15.0) * 7.0; // rewind speed 1x..8x
+                r.len = spb * (0.25 * (16.0f64).powf(lo / 15.0)); // fade 0.25..4 beats
+                r.param2 = 0.3;
+            }
+            TimeEffect::HalfSpeed => {
+                r.param = 0.25 + (1.0 - hi / 15.0) * 0.5; // 0x80 -> ~0.5
+                r.param2 = 20000.0 * (1000.0f64 / 20000.0).powf(lo / 15.0); // tone LP
+            }
+            TimeEffect::DoubleLoop => {
+                r.param = match val >> 4 {
+                    0..=3 => 2.0,
+                    4..=7 => 1.5,
+                    8..=11 => 3.0,
+                    _ => 4.0,
+                };
+                let beats = match val & 0x0F {
+                    0..=3 => 1.0,
+                    4..=7 => 0.5,
+                    8..=11 => 0.25,
+                    _ => 2.0,
+                };
+                r.len = spb * beats;
+            }
+            TimeEffect::Akai => {
+                // High nibble = cycle length (0 = 120ms smooth -> F = 5ms classic buzzy Akai)
+                let cycle_ms = 120.0 * (5.0f64 / 120.0).powf(hi / 15.0);
+                let stretch = 1.0 - (lo / 15.0) * 0.9; // 1.0 -> 0.1 (lo=8 => ~0.52)
+                r.len = self.sr * cycle_ms * 0.001;
+                r.param = stretch;
+                r.param2 = cycle_ms;
+            }
+            TimeEffect::Silk => {
+                let stretch = 1.0 - (hi / 15.0) * 0.85;
+                r.len = self.sr * 0.080; // 80 ms classic silk cycle
+                r.param = stretch;
+                r.param2 = 80.0;
+            }
+            TimeEffect::None => {}
+        }
+
+        r.len = r.len.round().max(16.0);
+        r
+    }
+
+    #[inline]
+    fn read_history(&self, mut p: f64) -> (f32, f32) {
+        let min_p = (self.now - self.hist_mask as i64 + 8) as f64;
+        let max_p = self.now as f64;
+        p = p.clamp(min_p, max_p);
+        let fl = p.floor();
+        let i = fl as i64;
+        let f = (p - fl) as f32;
+
+        let hermite = |buf: &[f32]| -> f32 {
+            let at = |k: i64| -> f32 {
+                let idx = (k.min(self.now) as usize) & self.hist_mask;
+                buf[idx]
+            };
+            let xm1 = at(i - 1);
+            let x0 = at(i);
+            let x1 = at(i + 1);
+            let x2 = at(i + 2);
+            let c1 = 0.5 * (x1 - xm1);
+            let c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
+            let c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
+            ((c3 * f + c2) * f + c1) * f + x0
+        };
+
+        (hermite(&self.hist_l), hermite(&self.hist_r))
+    }
+
+    #[inline]
+    fn trap_over(ph: f64, len: f64, fade: f64) -> f32 {
+        if fade < 1.0 {
+            return if ph < len { 1.0 } else { 0.0 };
+        }
+        ((ph / fade).min((len - ph) / fade)).clamp(0.0, 1.0) as f32
+    }
+
+    #[inline]
+    fn render_reader(
+        &self,
+        r: &mut Reader,
+        in_l: f32,
+        in_r: f32,
+        spb: f64,
+    ) -> (f32, f32) {
+        if r.kind == TimeEffect::None || r.t < 0.0 {
+            r.t += 1.0;
+            return (in_l, in_r);
+        }
+
+        let t = r.t;
+        let w0 = r.w0 as f64;
+        let xfade = self.fade_samples.min(r.len * 0.25);
+        let mut l: f32;
+        let mut rr: f32;
+        let mut g = 1.0f32;
+
+        let apply_lp = |lp: &mut [f32; 2], a: &mut f32, b: &mut f32, fc: f64| {
+            let k = 1.0 - (-TWO_PI * fc.clamp(30.0, self.sr * 0.45) / self.sr).exp() as f32;
+            lp[0] += k * (*a - lp[0]);
+            lp[1] += k * (*b - lp[1]);
+            *a = lp[0];
+            *b = lp[1];
+        };
+
+        match r.kind {
+            TimeEffect::Stutter => {
+                let gate = r.param;
+                let n = (t / r.len).floor();
+                let ph = t - n * r.len;
+                if gate >= 0.999 {
+                    let (mut ol, mut or) = self.read_history(w0 + ph);
+                    if xfade >= 1.0 && ph > r.len - xfade {
+                        let (bl, br) = self.read_history(w0 + ph - r.len);
+                        let f = ((ph - (r.len - xfade)) / xfade) as f32;
+                        ol += (bl - ol) * f;
+                        or += (br - or) * f;
+                    }
+                    l = ol;
+                    rr = or;
+                } else {
+                    let len = r.len * gate;
+                    if ph < len {
+                        let (ol, or) = self.read_history(w0 + ph);
+                        l = ol;
+                        rr = or;
+                        g = Self::trap_over(ph, len, xfade.max(1.0));
+                    } else {
+                        l = 0.0;
+                        rr = 0.0;
+                    }
+                }
+            }
+            TimeEffect::RollSlower => {
+                let (ol, or) = self.read_history(w0 + r.seg_t);
+                l = ol;
+                rr = or;
+                g = Self::trap_over(r.seg_t, r.len, xfade);
+                r.seg_t += 1.0;
+                if r.seg_t >= r.len {
+                    r.seg_t = 0.0;
+                    r.len = (r.len * r.param).round().min(r.param2.round()).max(16.0);
+                }
+            }
+            TimeEffect::RepeatDown | TimeEffect::RepeatUp => {
+                let sign = if r.kind == TimeEffect::RepeatUp { 1.0 } else { -1.0 };
+                let semis = (r.k as f64 * r.param).min(r.param2) * sign;
+                let sp = 2.0f64.powf(semis / 12.0);
+                let (ol, or) = self.read_history(w0 + r.seg_t * sp);
+                l = ol;
+                rr = or;
+                g = Self::trap_over(r.seg_t, r.len, xfade);
+                r.seg_t += 1.0;
+                if r.seg_t >= r.len {
+                    r.seg_t = 0.0;
+                    r.k += 1;
+                }
+            }
+            TimeEffect::Freeze => {
+                if r.grain_clock <= 0.0 {
+                    let s = (r.k & 1) as usize;
+                    let scatter = r.param;
+                    let r1 = r.rnd() as f64;
+                    let r2 = r.rnd() as f64;
+                    r.grain_pos[s] = w0 - r.len - r1 * r.len * scatter;
+                    r.grain_pos_r[s] = if scatter > 0.0 {
+                        r.grain_pos[s] - r2 * r.len * scatter * 0.5
+                    } else {
+                        r.grain_pos[s]
+                    };
+                    r.grain_age[s] = 0.0;
+                    r.k += 1;
+                    r.grain_clock = r.len * 0.5;
+                }
+                l = 0.0;
+                rr = 0.0;
+                for s in 0..2 {
+                    if r.grain_age[s] >= r.len {
+                        continue;
+                    }
+                    let a = r.grain_age[s] / r.len;
+                    let w = if r.k == 1 && a < 0.5 {
+                        1.0
+                    } else {
+                        (0.5 - 0.5 * (TWO_PI * a).cos()) as f32
+                    };
+                    let (gl, mut gr) = self.read_history(r.grain_pos[s] + r.grain_age[s]);
+                    if (r.grain_pos_r[s] - r.grain_pos[s]).abs() > 0.5 {
+                        let (_, gr2) = self.read_history(r.grain_pos_r[s] + r.grain_age[s]);
+                        gr = gr2;
+                    }
+                    l += gl * w;
+                    rr += gr * w;
+                    r.grain_age[s] += 1.0;
+                }
+                r.grain_clock -= 1.0;
+            }
+            TimeEffect::Randomize => {
+                if r.seg_t == 0.0 {
+                    let repeat = r.k > 0 && r.rnd() < 0.33;
+                    if !repeat {
+                        let pick = (r.rnd() as f64 * r.param2).floor();
+                        r.chunk_src = w0 - r.len * (1.0 + pick);
+                    }
+                    r.k += 1;
+                }
+                let (ol, or) = self.read_history(r.chunk_src + r.seg_t);
+                l = ol;
+                rr = or;
+                g = Self::trap_over(r.seg_t, r.len, xfade);
+                r.seg_t += 1.0;
+                if r.seg_t >= r.len {
+                    r.seg_t = 0.0;
+                }
+            }
+            TimeEffect::DoubleLoop => {
+                let ph = (r.param * t) % r.len;
+                let (ol, or) = self.read_history(w0 - r.len + ph);
+                l = ol;
+                rr = or;
+                g = Self::trap_over(ph, r.len, xfade.max(1.0));
+            }
+            TimeEffect::TapeStop | TimeEffect::TapeStart => {
+                let sp = if r.kind == TimeEffect::TapeStop {
+                    let s = if t < r.len {
+                        (1.0 - t / r.len).powf(r.param)
+                    } else {
+                        0.0
+                    };
+                    g = (s * 30.0).min(1.0) as f32;
+                    s
+                } else {
+                    let s = (t / r.len).min(1.0).powf(r.param);
+                    g = (t / (0.25 * r.len)).min(1.0) as f32;
+                    s
+                };
+                let (mut ol, mut or) = self.read_history(r.pos);
+                r.pos += sp;
+                if r.param2 > 0.001 {
+                    apply_lp(&mut r.lp, &mut ol, &mut or, 20000.0 * sp.max(0.01).powf(2.0 * r.param2));
+                }
+                l = ol;
+                rr = or;
+            }
+            TimeEffect::SpinBack => {
+                let sp = -r.param * (t / (0.08 * spb)).min(1.0);
+                let (mut ol, mut or) = self.read_history(r.pos);
+                r.pos += sp;
+                let left = (1.0 - t / r.len).max(0.0);
+                g = left as f32;
+                if r.param2 > 0.001 {
+                    apply_lp(&mut r.lp, &mut ol, &mut or, 20000.0 * left.max(0.01).powf(2.0 * r.param2));
+                }
+                l = ol;
+                rr = or;
+            }
+            TimeEffect::HalfSpeed => {
+                let speed = r.param;
+                if r.k == 0 {
+                    r.seg_t = t * speed;
+                    r.k = 1;
+                }
+                let (mut ol, mut or) = self.read_history(w0 + r.seg_t);
+                r.seg_t += speed;
+                if r.param2 < 19000.0 {
+                    apply_lp(&mut r.lp, &mut ol, &mut or, r.param2);
+                }
+                l = ol;
+                rr = or;
+            }
+            TimeEffect::Akai | TimeEffect::Silk => {
+                let stretch = r.param;
+                if r.k == 0 || r.cycle_count >= r.len {
+                    r.prev_start = r.cycle_start;
+                    r.prev_len = r.len;
+                    r.cycle_start = w0 + t * stretch;
+                    r.cycle_count = 0.0;
+                    r.len = (self.sr * r.param2 * 0.001).round().max(16.0);
+                    r.k += 1;
+                }
+                let (ol, or) = self.read_history(r.cycle_start + r.cycle_count);
+                l = ol;
+                rr = or;
+                r.cycle_count += 1.0;
+            }
+            TimeEffect::None => {
+                l = in_l;
+                rr = in_r;
+            }
+        }
+
+        r.t += 1.0;
+        (l * g, rr * g)
+    }
+
+    #[inline]
+    fn jet_sweep(
+        ring: &mut [Ring; 2],
+        now: i64,
+        start: i64,
+        sr: f64,
+        spb: f64,
+        cycle_beats: f64,
+        depth: f64,
+        fb: f32,
+        l: f32,
+        r: f32,
+    ) -> (f32, f32) {
+        let cycles = (now - start) as f64 / (spb * cycle_beats).max(1.0);
+        let makeup = (1.0 - fb * fb).max(0.01).sqrt();
+        let inp = [l, r];
+        let mut y = [0.0f32; 2];
+        for ch in 0..2 {
+            let lfo = 0.5 - 0.5 * (TWO_PI * (cycles + if ch == 1 { 0.04 } else { 0.0 })).cos();
+            let d = ((0.0003 + 0.0067 * depth * lfo) * sr).max(1.0);
+            y[ch] = ring[ch].tap(d);
+            ring[ch].push((inp[ch] + fb * y[ch]).clamp(-2.0, 2.0));
+        }
+        (0.71 * (l + makeup * y[0]), 0.71 * (r + makeup * y[1]))
+    }
+
+    #[inline]
+    fn process_colour(&mut self, slot: ColourSlot, l: &mut f32, r: &mut f32, spb: f64, beats: f64) {
+        let idx = slot as usize;
+        let target = if self.colour[idx].active { 1.0 } else { 0.0 };
+        self.colour[idx].amount += (target - self.colour[idx].amount) * self.smooth_coef;
+        if (target - self.colour[idx].amount).abs() < 1e-4 {
+            self.colour[idx].amount = target;
+        }
+        let amt = self.colour[idx].amount;
+
+        // Keep delay-based rings fed while off so engaging is click-free and instant
+        match slot {
+            ColourSlot::SilkFlange if amt <= 0.0 => {
+                self.flange_ring[0].push(*l);
+                self.flange_ring[1].push(*r);
+            }
+            ColourSlot::PitchShift => {
+                self.pitch_ring[0].push(*l);
+                self.pitch_ring[1].push(*r);
+            }
+            ColourSlot::Comb if amt <= 0.0 => {
+                self.comb_ring[0].push(*l);
+                self.comb_ring[1].push(*r);
+            }
+            ColourSlot::JetFlanger if amt <= 0.0 => {
+                self.jet_ring[0].push(*l);
+                self.jet_ring[1].push(*r);
+            }
+            ColourSlot::DetuneSpread => {
+                self.spread_ring.push(0.5 * (*l + *r));
+            }
+            ColourSlot::Drive if amt <= 0.0 => {
+                let a = (1.0 - (-1.0 / (0.25 * self.sr)).exp()) as f32;
+                let pwr = *l * *l + *r * *r;
+                self.colour[idx].env_in += a * (pwr - self.colour[idx].env_in);
+            }
+            _ => {}
+        }
+
+        if amt <= 0.0 {
+            return;
+        }
+
+        let val = self.colour[idx].val;
+        let hi = (val >> 4) as f64;
+        let lo = (val & 0x0F) as f64;
+        let elapsed = (self.now - self.colour[idx].start) as f64;
+        let svf_g = |fc: f64| -> f32 { (PI * (fc.clamp(20.0, self.sr * 0.45) / self.sr) as f32).tan() };
+        let q_to_k = |reso: f64| -> f32 { (1.0 / (0.5 + 7.5 * reso.clamp(0.0, 1.0))) as f32 };
+
+        let wl;
+        let wr;
+        let mut mix_knob = 1.0f32;
+
+        match slot {
+            ColourSlot::SilkFlange => {
+                let depth = (lo / 15.0).max(0.2);
+                let (fl, fr) = Self::jet_sweep(
+                    &mut self.flange_ring,
+                    self.now,
+                    self.colour[idx].start,
+                    self.sr,
+                    spb,
+                    4.0,
+                    depth,
+                    0.75,
+                    *l,
+                    *r,
+                );
+                wl = fl;
+                wr = fr;
+            }
+            ColourSlot::PitchShift => {
+                let semis = match val >> 4 {
+                    1 => -12.0,
+                    2 => -7.0,
+                    3 => -5.0,
+                    4 => 5.0,
+                    5 => 7.0,
+                    6 => 12.0,
+                    7 => 24.0,
+                    n => (n as f64) - 8.0,
+                };
+                let ratio = 2.0f64.powf(semis / 12.0);
+                let w = (0.05 * self.sr).clamp(0.005 * self.sr, self.pitch_ring[0].mask as f64 - 4.0);
+                let s = &mut self.colour[idx];
+                s.phase += (1.0 - ratio) / w;
+                s.phase -= s.phase.floor();
+                let p1 = s.phase;
+                let p2 = (s.phase + 0.5) % 1.0;
+                let g1 = (std::f64::consts::PI * p1).sin() as f32;
+                let g2 = (std::f64::consts::PI * p2).sin() as f32;
+                wl = self.pitch_ring[0].tap(p1 * w + 2.0) * g1
+                    + self.pitch_ring[0].tap(p2 * w + 2.0) * g2;
+                wr = self.pitch_ring[1].tap(p1 * w + 2.0) * g1
+                    + self.pitch_ring[1].tap(p2 * w + 2.0) * g2;
+                mix_knob = if (val & 0x0F) == 0 { 1.0 } else { (lo / 15.0) as f32 };
+            }
+            ColourSlot::DetuneSpread => {
+                let cents = 3.0 + (hi / 15.0) * 47.0;
+                let width = if (val & 0x0F) == 0 { 1.0 } else { lo / 15.0 };
+                let w = 0.04 * self.sr;
+                let up = 2.0f64.powf(cents / 1200.0);
+                let s = &mut self.colour[idx];
+                let shifted = |ph: &mut f64, ratio: f64, ring: &Ring| -> f32 {
+                    *ph += (1.0 - ratio) / w;
+                    *ph -= ph.floor();
+                    let p2 = (*ph + 0.5) % 1.0;
+                    ring.tap(*ph * w + 2.0) * (std::f64::consts::PI * *ph).sin() as f32
+                        + ring.tap(p2 * w + 2.0) * (std::f64::consts::PI * p2).sin() as f32
+                };
+                let a = shifted(&mut s.phase, up, &self.spread_ring);
+                let b = shifted(&mut s.phase2, 1.0 / up, &self.spread_ring);
+                let hi_side = (0.5 + 0.5 * width) as f32;
+                let lo_side = 1.0 - hi_side;
+                wl = 0.75 * *l + 0.65 * (a * hi_side + b * lo_side);
+                wr = 0.75 * *r + 0.65 * (a * lo_side + b * hi_side);
+            }
+            ColourSlot::Crush => {
+                let bits = 16.0 - (hi / 15.0) * 14.0; // 16..2 bits
+                let rate = 44100.0 * (2000.0f64 / 44100.0).powf(lo / 15.0);
+                let s = &mut self.colour[idx];
+                s.phase += rate / self.sr;
+                if s.phase >= 1.0 {
+                    s.phase -= s.phase.floor();
+                    let q = 2.0f32.powf(bits as f32 - 1.0);
+                    s.hold[0] = (*l * q).round() / q;
+                    s.hold[1] = (*r * q).round() / q;
+                }
+                wl = s.hold[0];
+                wr = s.hold[1];
+            }
+            ColourSlot::Drive => {
+                let gain_db = 20.0 + (hi / 15.0) * 30.0;
+                let tone_hz = 10000.0 * (1000.0f64 / 10000.0).powf(lo / 15.0);
+                let gain = 10.0f32.powf(gain_db as f32 / 20.0);
+                let bias = 0.2f32;
+                let bias_out = bias.tanh();
+                let hp_r = (-TWO_PI * 100.0 / self.sr).exp() as f32;
+                let lp_a = (1.0 - (-TWO_PI * tone_hz.min(self.sr * 0.45) / self.sr).exp()) as f32;
+                let inp = [*l, *r];
+                let mut y = [0.0f32; 2];
+                let s = &mut self.colour[idx];
+                for ch in 0..2 {
+                    let hp = inp[ch] - s.dc_x[ch] + hp_r * s.dc_y[ch];
+                    s.dc_x[ch] = inp[ch];
+                    s.dc_y[ch] = hp;
+                    let clipped = (gain * hp + bias).tanh() - bias_out;
+                    s.hold[ch] += lp_a * (clipped - s.hold[ch]);
+                    s.level[ch] += lp_a * (s.hold[ch] - s.level[ch]);
+                    y[ch] = s.level[ch];
+                }
+                let a = (1.0 - (-1.0 / (0.25 * self.sr)).exp()) as f32;
+                s.env_in += a * (*l * *l + *r * *r - s.env_in);
+                s.env_out += a * (y[0] * y[0] + y[1] * y[1] - s.env_out);
+                let makeup = if s.env_out > 1e-12 {
+                    (s.env_in / s.env_out).sqrt().clamp(0.02, 2.0)
+                } else {
+                    0.3
+                };
+                wl = y[0] * makeup;
+                wr = y[1] * makeup;
+            }
+            ColourSlot::RingMod => {
+                let freq = 30.0 * (5000.0f64 / 30.0).powf(hi / 15.0);
+                let drift_amt = lo / 15.0;
+                let ts = elapsed / self.sr;
+                let drift = drift_amt * ((TWO_PI * 0.13 * ts).sin() + 0.5 * (TWO_PI * 0.37 * ts).sin());
+                let s = &mut self.colour[idx];
+                s.phase += freq * 2.0f64.powf(drift) / self.sr;
+                s.phase -= s.phase.floor();
+                let m = (TWO_PI * s.phase).sin() as f32;
+                wl = *l * m;
+                wr = *r * m;
+            }
+            ColourSlot::Comb => {
+                let pitch_hz = 40.0 * (1000.0f64 / 40.0).powf(hi / 15.0);
+                let fb = ((lo / 15.0) * 0.96).max(0.35) as f32;
+                let d = (self.sr / pitch_hz).clamp(2.0, self.comb_ring[0].mask as f64 - 2.0);
+                let yl = (*l + fb * self.comb_ring[0].tap(d)).clamp(-4.0, 4.0);
+                let yr = (*r + fb * self.comb_ring[1].tap(d)).clamp(-4.0, 4.0);
+                self.comb_ring[0].push(yl);
+                self.comb_ring[1].push(yr);
+                let makeup = (1.0 - fb * fb).max(0.01).sqrt();
+                wl = yl * makeup;
+                wr = yr * makeup;
+            }
+            ColourSlot::JetFlanger => {
+                let cycle_beats = match val >> 4 {
+                    0..=2 => 16.0,
+                    3..=5 => 8.0,
+                    6..=8 => 4.0,
+                    9..=11 => 2.0,
+                    _ => 1.0,
+                };
+                let fb = ((lo / 15.0) * 0.94).max(0.4) as f32;
+                let (fl, fr) = Self::jet_sweep(
+                    &mut self.jet_ring,
+                    self.now,
+                    self.colour[idx].start,
+                    self.sr,
+                    spb,
+                    cycle_beats,
+                    1.0,
+                    fb,
+                    *l,
+                    *r,
+                );
+                wl = fl;
+                wr = fr;
+            }
+            ColourSlot::LowpassSweep | ColourSlot::HighpassSweep => {
+                let is_lp = slot == ColourSlot::LowpassSweep;
+                let sweep_beats = 0.25 * (16.0f64).powf(lo / 15.0); // 0.25..4 beats
+                let sweep = (elapsed / (spb * sweep_beats).max(1.0)).min(1.0);
+                let target_fc = if is_lp {
+                    5000.0 * (100.0f64 / 5000.0).powf(hi / 15.0)
+                } else {
+                    500.0 * (10000.0f64 / 500.0).powf(hi / 15.0)
+                };
+                let fc = if is_lp {
+                    18000.0 * (target_fc / 18000.0).powf(sweep)
+                } else {
+                    20.0 * (target_fc / 20.0).powf(sweep)
+                };
+                let g = svf_g(fc);
+                let k = q_to_k(if is_lp { 0.35 } else { 0.22 });
+                let filt = if is_lp { &mut self.lp_sweep } else { &mut self.hp_sweep };
+                let mode = if is_lp { 0 } else { 2 };
+                wl = filt.process(*l, 0, g, k, mode);
+                wr = filt.process(*r, 1, g, k, mode);
+            }
+            ColourSlot::BandWobble => {
+                let rate_beats = match val >> 4 {
+                    0..=2 => 2.0,
+                    3..=5 => 1.0,
+                    6..=8 => 0.5,
+                    9..=11 => 0.25,
+                    _ => 0.125,
+                };
+                let lfo = 0.5 + 0.5 * (TWO_PI * beats / rate_beats).sin();
+                let span = 1.5 + 2.5 * (lo / 15.0);
+                let g = svf_g(948.7 * 2.0f64.powf(span * (lfo - 0.5)));
+                let k = q_to_k(0.35 + 0.45 * (lo / 15.0));
+                wl = self.band.process(*l, 0, g, k, 1) * 1.6;
+                wr = self.band.process(*r, 1, g, k, 1) * 1.6;
+            }
+            ColourSlot::Gate => {
+                let step = match val >> 4 {
+                    0..=3 => 0.5,
+                    4..=7 => 0.25,
+                    8..=11 => 0.125,
+                    _ => 0.0625,
+                };
+                let len = 0.9 - (lo / 15.0) * 0.8;
+                let frac = (beats.rem_euclid(step)) / step;
+                let open = if frac < len { 1.0 } else { 0.0 };
+                let s = &mut self.colour[idx];
+                s.level[0] += (open - s.level[0]) * self.fast_coef;
+                wl = *l * s.level[0];
+                wr = *r * s.level[0];
+            }
+            ColourSlot::Skip => {
+                let step = match val >> 4 {
+                    0..=3 => 1.0,
+                    4..=7 => 0.5,
+                    8..=11 => 0.25,
+                    _ => 0.125,
+                };
+                let every = match val & 0x0F {
+                    0..=4 => 2i64,
+                    5..=9 => 3,
+                    _ => 4,
+                };
+                let step_idx = (beats / step).floor() as i64;
+                let drop = step_idx.rem_euclid(every) == every - 1;
+                let want = if drop { 0.0 } else { 1.0 };
+                let s = &mut self.colour[idx];
+                s.level[0] += (want - s.level[0]) * self.fast_coef;
+                wl = *l * s.level[0];
+                wr = *r * s.level[0];
+            }
+            ColourSlot::PanChop => {
+                let step = match val >> 4 {
+                    0..=2 => 1.0,
+                    3..=5 => 0.5,
+                    6..=8 => 0.25,
+                    9..=11 => 0.125,
+                    _ => 0.0625,
+                };
+                let width = if (val & 0x0F) == 0 { 1.0 } else { (lo / 15.0) as f32 };
+                let right = (((beats / step).floor() as i64) & 1) != 0;
+                let hi_side = 0.5 + 0.5 * width;
+                let lo_side = 0.5 - 0.5 * width;
+                let s = &mut self.colour[idx];
+                s.level[0] += ((if right { lo_side } else { hi_side }) - s.level[0]) * self.fast_coef;
+                s.level[1] += ((if right { hi_side } else { lo_side }) - s.level[1]) * self.fast_coef;
+                let m = 0.5 * (*l + *r) * 1.41;
+                wl = m * s.level[0];
+                wr = m * s.level[1];
+            }
+        }
+
+        let eff = amt * mix_knob;
+        if eff >= 1.0 {
+            *l = wl;
+            *r = wr;
+        } else {
+            *l += (wl - *l) * eff;
+            *r += (wr - *r) * eff;
+        }
+    }
+
+    /// Processes one stereo track frame through:
+    /// History buffer -> Time FX -> Decimort PreAmp -> Colour FX Stack -> Throw Sends.
+    /// Returns `(wet_l, wet_r, throw_dly_l, throw_dly_r, throw_rvb_l, throw_rvb_r)`.
+    #[inline]
+    pub fn process_sample(
+        &mut self,
+        in_l: f32,
+        in_r: f32,
+        bpm: f32,
+        beats: f64,
+    ) -> [f32; 6] {
+        let spb = self.sr * 60.0 / (bpm.max(40.0) as f64);
+
+        // Always record into history buffer so Time FX capture seamlessly
+        let w_idx = (self.now as usize) & self.hist_mask;
+        self.hist_l[w_idx] = in_l;
+        self.hist_r[w_idx] = in_r;
+
+        // 1. Time effect (with 3 ms crossfade when switching)
+        let (mut l, mut r) = if self.switch_fade_left > 0 {
+            let mut prev = std::mem::take(&mut self.previous);
+            let mut curr = std::mem::take(&mut self.current);
+            let (pl, pr) = self.render_reader(&mut prev, in_l, in_r, spb);
+            let (cl, cr) = self.render_reader(&mut curr, in_l, in_r, spb);
+            self.previous = prev;
+            self.current = curr;
+            let f = 1.0 - (self.switch_fade_left as f32 / self.switch_fade_len as f32);
+            self.switch_fade_left -= 1;
+            (pl + (cl - pl) * f, pr + (cr - pr) * f)
+        } else if self.current.kind != TimeEffect::None {
+            let mut curr = std::mem::take(&mut self.current);
+            let out = self.render_reader(&mut curr, in_l, in_r, spb);
+            self.current = curr;
+            out
+        } else {
+            (in_l, in_r)
+        };
+
+        // 2. Decimort Pre-Amp
+        let (pl, pr) = self.preamp.process_sample(l, r);
+        l = pl;
+        r = pr;
+
+        // 3. Colour stack (in Roller's exact musical order)
+        const ORDER: [ColourSlot; NUM_COLOUR] = [
+            ColourSlot::SilkFlange,
+            ColourSlot::PitchShift,
+            ColourSlot::DetuneSpread,
+            ColourSlot::Crush,
+            ColourSlot::Drive,
+            ColourSlot::RingMod,
+            ColourSlot::Comb,
+            ColourSlot::JetFlanger,
+            ColourSlot::LowpassSweep,
+            ColourSlot::HighpassSweep,
+            ColourSlot::BandWobble,
+            ColourSlot::Gate,
+            ColourSlot::Skip,
+            ColourSlot::PanChop,
+        ];
+        for slot in ORDER {
+            self.process_colour(slot, &mut l, &mut r, spb, beats);
+        }
+
+        // 4. Throw sends (gated input; tails ring naturally inside master FxBus!)
+        self.echo_throw_amt += (self.echo_throw_target - self.echo_throw_amt) * self.smooth_coef;
+        if self.echo_throw_target == 0.0 && self.echo_throw_amt < 1e-5 {
+            self.echo_throw_amt = 0.0;
+        }
+        self.reverb_throw_amt +=
+            (self.reverb_throw_target - self.reverb_throw_amt) * self.smooth_coef;
+        if self.reverb_throw_target == 0.0 && self.reverb_throw_amt < 1e-5 {
+            self.reverb_throw_amt = 0.0;
+        }
+
+        self.now += 1;
+
+        [
+            l,
+            r,
+            l * self.echo_throw_amt,
+            r * self.echo_throw_amt,
+            l * self.reverb_throw_amt,
+            r * self.reverb_throw_amt,
+        ]
+    }
+}

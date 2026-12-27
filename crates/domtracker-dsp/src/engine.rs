@@ -1,9 +1,10 @@
-//! Top-level real-time audio engine driving Sequencer -> 8 Voices -> Stereo FX Bus.
+//! Top-level real-time audio engine driving Sequencer -> 8 Voices -> 8 Roller FX Racks -> Stereo FX Bus.
 
 use domtracker_core::model::{Project, TRACK_COUNT};
 use domtracker_core::sequencer::{SeqEvent, Sequencer, TrackPlayhead};
 
 use crate::fx_bus::FxBus;
+use crate::roller_fx::RollerRack;
 use crate::voice::Voice;
 
 pub const SCOPE_LEN: usize = 256;
@@ -12,8 +13,10 @@ pub struct AudioEngine {
     pub sample_rate: u32,
     pub sequencer: Sequencer,
     voices: [Voice; TRACK_COUNT],
+    roller: [RollerRack; TRACK_COUNT],
     fx_bus: FxBus,
     events: Vec<SeqEvent>,
+    beat_pos: f64,
     pub track_peaks: [f32; TRACK_COUNT],
     pub scope: [f32; SCOPE_LEN],
     scope_pos: usize,
@@ -26,12 +29,19 @@ impl AudioEngine {
             sample_rate,
             sequencer: Sequencer::new(sample_rate),
             voices: std::array::from_fn(|_| Voice::new(sample_rate)),
+            roller: std::array::from_fn(|_| RollerRack::new(sample_rate)),
             fx_bus: FxBus::new(sample_rate),
             events: Vec::with_capacity(64),
+            beat_pos: 0.0,
             track_peaks: [0.0; TRACK_COUNT],
             scope: [0.0; SCOPE_LEN],
             scope_pos: 0,
         }
+    }
+
+    /// Total heap bytes used across all 8 per-track Roller FX racks.
+    pub fn roller_mem_bytes(&self) -> usize {
+        self.roller.iter().map(|r| r.mem_bytes()).sum()
     }
 
     pub fn playheads(&self) -> [TrackPlayhead; TRACK_COUNT] {
@@ -39,12 +49,20 @@ impl AudioEngine {
     }
 
     pub fn start_song(&mut self, project: &Project, start_row: usize) {
+        self.beat_pos = 0.0;
+        for r in &mut self.roller {
+            r.clear_all();
+        }
         self.events.clear();
         self.sequencer.start_song(project, start_row, &mut self.events);
         self.dispatch_events(project);
     }
 
     pub fn start_phrase(&mut self, project: &Project, track: usize, phrase: u8) {
+        self.beat_pos = 0.0;
+        for r in &mut self.roller {
+            r.clear_all();
+        }
         self.events.clear();
         self.sequencer
             .start_phrase(project, track, phrase, &mut self.events);
@@ -52,6 +70,9 @@ impl AudioEngine {
     }
 
     pub fn stop(&mut self, project: &Project) {
+        for r in &mut self.roller {
+            r.clear_all();
+        }
         self.events.clear();
         self.sequencer.stop(&mut self.events);
         self.dispatch_events(project);
@@ -63,6 +84,7 @@ impl AudioEngine {
     }
 
     fn dispatch_events(&mut self, project: &Project) {
+        let bpm = self.sequencer.bpm.max(40.0);
         for ev in self.events.drain(..) {
             match ev {
                 SeqEvent::NoteOn {
@@ -105,6 +127,9 @@ impl AudioEngine {
                 SeqEvent::SetDecay { track, decay } => self.voices[track].set_decay(project, decay),
                 SeqEvent::Strike { track } => self.voices[track].strike(),
                 SeqEvent::SampleReverse { track, mode } => self.voices[track].sample_reverse(mode),
+                SeqEvent::RollerFx { track, cmd, val } => {
+                    self.roller[track].apply_command(cmd, val, bpm);
+                }
             }
         }
     }
@@ -116,6 +141,7 @@ impl AudioEngine {
         let any_solo = project.mixer.track_solo.iter().any(|&s| s);
         let avg_ticks = project.grooves[0].avg_ticks_per_line();
         let bpm = self.sequencer.bpm.max(40.0);
+        let beats_per_sample = (bpm as f64) / (self.sample_rate as f64 * 60.0);
 
         for p in &mut self.track_peaks {
             *p *= 0.85;
@@ -147,19 +173,23 @@ impl AudioEngine {
                         project.mixer.track_volume[t] as f32 / 255.0
                     };
                     let v = self.voices[t].next_frame(project, bpm, avg_ticks, gain);
-                    let pk = v[0].abs().max(v[1].abs());
+                    let rfx = self.roller[t].process_sample(v[0], v[1], bpm, self.beat_pos);
+
+                    let pk = rfx[0].abs().max(rfx[1].abs());
                     if pk > self.track_peaks[t] {
                         self.track_peaks[t] = pk;
                     }
-                    dry_l += v[0];
-                    dry_r += v[1];
+                    dry_l += rfx[0];
+                    dry_r += rfx[1];
                     cho_l += v[2];
                     cho_r += v[3];
-                    dly_l += v[4];
-                    dly_r += v[5];
-                    rvb_l += v[6];
-                    rvb_r += v[7];
+                    dly_l += v[4] + rfx[2];
+                    dly_r += v[5] + rfx[3];
+                    rvb_l += v[6] + rfx[4];
+                    rvb_r += v[7] + rfx[5];
                 }
+
+                self.beat_pos += beats_per_sample;
 
                 let (ol, or) = self.fx_bus.process_sample(
                     dry_l,
@@ -177,7 +207,6 @@ impl AudioEngine {
                 out[out_idx] = ol;
                 out[out_idx + 1] = or;
 
-                // Decimate into oscilloscope buffer (~every 2nd sample)
                 if (frame + i) % 2 == 0 {
                     self.scope[self.scope_pos] = (ol + or) * 0.5;
                     self.scope_pos = (self.scope_pos + 1) % SCOPE_LEN;
