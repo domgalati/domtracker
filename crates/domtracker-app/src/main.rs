@@ -139,6 +139,7 @@ fn apply_ui_action(
     shared: &Mutex<SharedState>,
     project_path: &mut PathBuf,
     ui: &mut UiState,
+    running: &mut bool,
 ) {
     match action {
         UiAction::None => {}
@@ -310,6 +311,9 @@ fn apply_ui_action(
             g.project = demo;
             g.engine.sequencer.bpm = g.project.bpm;
         }
+        UiAction::Quit => {
+            *running = false;
+        }
     }
 }
 
@@ -320,6 +324,7 @@ fn dispatch_button(
     ui_project: &mut Project,
     shared: &Mutex<SharedState>,
     project_path: &mut PathBuf,
+    running: &mut bool,
 ) {
     // Run UI state & any directory browsing completely OUTSIDE the real-time audio mutex!
     let action = ui.set_button(btn, down, ui_project);
@@ -330,7 +335,7 @@ fn dispatch_button(
         g.project = snap;
         g.engine.sequencer.bpm = g.project.bpm;
     }
-    apply_ui_action(action, ui_project, shared, project_path, ui);
+    apply_ui_action(action, ui_project, shared, project_path, ui, running);
 }
 
 fn run_headless_render(project: &Project, out_path: &PathBuf, secs: f32) -> Result<(), String> {
@@ -703,14 +708,14 @@ fn main() {
                             Button::Up | Button::Down | Button::Left | Button::Right
                         );
                         if !is_repeat || allow_repeat {
-                            dispatch_button(btn, down, &mut ui, &mut ui_project, &shared, &mut project_path);
+                            dispatch_button(btn, down, &mut ui, &mut ui_project, &shared, &mut project_path, &mut running);
                         }
                     }
                 }
                 SDL_CONTROLLERBUTTONDOWN | SDL_CONTROLLERBUTTONUP => {
                     let down = ev.event_type() == SDL_CONTROLLERBUTTONDOWN;
                     if let Some(btn) = map_controller_button(ev.joy_button()) {
-                        dispatch_button(btn, down, &mut ui, &mut ui_project, &shared, &mut project_path);
+                        dispatch_button(btn, down, &mut ui, &mut ui_project, &shared, &mut project_path, &mut running);
                     }
                 }
                 SDL_JOYBUTTONDOWN | SDL_JOYBUTTONUP => {
@@ -718,7 +723,7 @@ fn main() {
                     if !controller_ids.contains(&ev.joy_which()) {
                         let down = ev.event_type() == SDL_JOYBUTTONDOWN;
                         if let Some(btn) = map_raw_joy_button(ev.joy_button()) {
-                            dispatch_button(btn, down, &mut ui, &mut ui_project, &shared, &mut project_path);
+                            dispatch_button(btn, down, &mut ui, &mut ui_project, &shared, &mut project_path, &mut running);
                         }
                     }
                 }
@@ -735,7 +740,7 @@ fn main() {
                             let was = (prev_hat & bit) != 0;
                             let now = (val & bit) != 0;
                             if was != now {
-                                dispatch_button(btn, now, &mut ui, &mut ui_project, &shared, &mut project_path);
+                                dispatch_button(btn, now, &mut ui, &mut ui_project, &shared, &mut project_path, &mut running);
                             }
                         }
                         prev_hat = val;

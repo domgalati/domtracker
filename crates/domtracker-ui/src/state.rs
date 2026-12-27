@@ -220,6 +220,7 @@ pub enum UiAction {
     NewBlankProject,
     RenderExport { mode: RenderMode, bars: u16 },
     ResetDemo,
+    Quit,
     None,
 }
 
@@ -947,8 +948,12 @@ impl UiState {
                 return UiAction::None;
             }
         }
-        // Play button: Song play or Shift+Play for Phrase solo loop
+        // Play button: L1 + R1 + Start (Shift + Alt + Play) exits cleanly on handhelds;
+        // otherwise Song play or Shift+Play for Phrase solo loop.
         if btn == Button::Play {
+            if self.held.shift && self.held.alt {
+                return UiAction::Quit;
+            }
             if self.held.shift || self.screen == Screen::Phrase {
                 return UiAction::TogglePlayPhrase {
                     track: self.song_track,
@@ -1138,7 +1143,7 @@ impl UiState {
                 self.mixer_col = (self.mixer_col as i32 + dx + dy).clamp(0, 13) as usize;
             }
             Screen::Project => {
-                self.project_row = (self.project_row as i32 + dy).clamp(0, 10) as usize;
+                self.project_row = (self.project_row as i32 + dy).clamp(0, 11) as usize;
             }
         }
     }
@@ -1267,6 +1272,9 @@ impl UiState {
                 }
                 10 => {
                     self.project_sub = ProjectSubView::TimeStats;
+                }
+                11 => {
+                    return UiAction::Quit;
                 }
                 _ => {}
             },

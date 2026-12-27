@@ -1094,20 +1094,27 @@ impl UiState {
         fb.draw_str_px(8, 146, "UTILITIES", t.cyan, None);
         fb.fill_rect(6, 155, 190, 1, t.border);
 
-        let util_rows: [(usize, &str, String); 3] = [
+        let util_rows: [(usize, &str, String); 4] = [
             (8, "THEME VIEW", format!("{} >", self.theme_id.name())),
             (9, "RENDER VIEW", format!("{} >", self.render_cfg.mode.name())),
             (10, "TIME STATS", format_hms(project.playtime_secs + self.sys_stats.session_secs)),
+            (11, "QUIT", "EXIT TRACKER".to_string()),
         ];
         for (i, (idx, lbl, val)) in util_rows.iter().enumerate() {
-            let py = 159 + i * 11;
+            let py = 158 + i * 11;
             let is_cur = self.project_row == *idx;
             fb.draw_str_px(10, py, lbl, t.dim, None);
             fb.draw_str_px(
                 84,
                 py,
                 val,
-                if is_cur { t.on_accent } else { t.accent },
+                if is_cur {
+                    t.on_accent
+                } else if *idx == 11 {
+                    t.red
+                } else {
+                    t.accent
+                },
                 if is_cur { Some(t.accent) } else { None },
             );
         }
