@@ -1,4 +1,5 @@
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "braids/host_rate.h"
@@ -20,8 +21,10 @@ int16_t braids_host_pitch_offset(void) {
 }
 
 BraidsOsc* braids_new(void) {
-  BraidsOsc* h = new BraidsOsc();
-  memset(h->sync, 0, sizeof(h->sync));
+  BraidsOsc* h = static_cast<BraidsOsc*>(calloc(1, sizeof(BraidsOsc)));
+  if (!h) {
+    return nullptr;
+  }
   h->osc.Init();
   h->osc.set_shape(braids::MACRO_OSC_SHAPE_CSAW);
   h->osc.set_pitch(60 << 7);
@@ -30,7 +33,7 @@ BraidsOsc* braids_new(void) {
 }
 
 void braids_free(BraidsOsc* h) {
-  delete h;
+  free(h);
 }
 
 void braids_init(BraidsOsc* h) {
