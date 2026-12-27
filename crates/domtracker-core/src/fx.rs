@@ -546,7 +546,7 @@ impl FxCmd {
             FxCmd::Atk => "ATK XX: ENVELOPE ATTACK",
             FxCmd::Dec => "DEC XX: ENVELOPE DECAY",
             FxCmd::Trg => "TRG XX: RE-STRIKE EXCITER",
-            FxCmd::Stu => "STU XY: ROLLER STUT X:1/4..64 Y:GATE (00=OFF)",
+            FxCmd::Stu => "STU XY: STUT X:1/2..1/2048 Y:GATE (00=OFF)",
             FxCmd::Rpd => "RPD XY: REPEAT PITCH DN X:SEMI Y:LEN (00=OFF)",
             FxCmd::Rpu => "RPU XY: REPEAT PITCH UP X:SEMI Y:LEN (00=OFF)",
             FxCmd::Rls => "RLS XY: ROLL SLOWER X:DECEL Y:LEN (00=OFF)",

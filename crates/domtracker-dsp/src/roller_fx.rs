@@ -608,12 +608,25 @@ impl RollerRack {
 
         match kind {
             TimeEffect::Stutter => {
+                // High nibble 0..=F spans musical divisions down into audio-rate micro-stutter buzz!
+                // From 5 (1/64) upward, alternating powers of 2 and 3/2 triplets climbs in fifths & octaves.
                 let div = match val >> 4 {
-                    0 | 1 => 1.0,    // 1/4
-                    2 => 0.5,        // 1/8
-                    3 => 0.25,       // 1/16
-                    4 => 0.125,      // 1/32
-                    _ => 0.0625,     // 1/64
+                    0 => 2.0,           // 1/2
+                    1 => 1.0,           // 1/4
+                    2 => 0.5,           // 1/8
+                    3 => 0.25,          // 1/16
+                    4 => 0.125,         // 1/32
+                    5 => 0.0625,        // 1/64
+                    6 => 1.0 / 24.0,    // 1/96
+                    7 => 0.03125,       // 1/128
+                    8 => 1.0 / 48.0,    // 1/192
+                    9 => 0.015625,      // 1/256
+                    10 => 1.0 / 96.0,   // 1/384
+                    11 => 0.0078125,    // 1/512
+                    12 => 1.0 / 192.0,  // 1/768
+                    13 => 0.00390625,   // 1/1024
+                    14 => 1.0 / 384.0,  // 1/1536
+                    _ => 0.001953125,   // 1/2048 (~1 ms audio-rate buzz)
                 };
                 r.len = spb * div;
                 r.param = if (val & 0x0F) == 0 {
