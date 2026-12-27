@@ -1,4 +1,5 @@
 pub mod framebuffer;
+pub mod render;
 pub mod state;
 
 #[cfg(test)]

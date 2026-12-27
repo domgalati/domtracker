@@ -1,4 +1,4 @@
-//! Crisp 5x7 ASCII + 3x5 micro pixel fonts and software RGBA8888 framebuffer (320x240).
+//! Crisp 5x7 ASCII pixel font, switchable editorial hardware themes, and 320x240 RGBA framebuffer.
 
 pub const FB_W: usize = 320;
 pub const FB_H: usize = 240;
@@ -10,28 +10,203 @@ pub const ROWS: usize = FB_H / CELL_H; // 24
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Color(pub u8, pub u8, pub u8);
 
-pub mod theme {
-    use super::Color;
-    // Refined matte hardware OLED/IPS palette (high legibility, low visual noise)
-    pub const BG: Color = Color(10, 11, 15);
-    pub const BG_BAR: Color = Color(14, 16, 22);
-    pub const BG_CARD: Color = Color(13, 15, 21);
-    pub const BG_ROW_ALT: Color = Color(14, 16, 22);
-    pub const FG: Color = Color(224, 229, 238);
-    pub const FG_DIM: Color = Color(80, 89, 108);
-    pub const FG_MUTED: Color = Color(52, 59, 74);
-    pub const FG_HEADER: Color = Color(116, 212, 238);
-    pub const ACCENT: Color = Color(240, 188, 92);
-    pub const ACCENT_2: Color = Color(118, 220, 164);
-    pub const FX_COLOR: Color = Color(236, 128, 170);
-    pub const CURSOR_BG: Color = Color(46, 112, 212);
-    pub const CURSOR_FG: Color = Color(255, 255, 255);
-    pub const PLAYHEAD: Color = Color(108, 232, 160);
-    pub const MUTED: Color = Color(224, 92, 108);
-    pub const SCOPE_TRACE: Color = Color(48, 168, 162);
-    pub const SCOPE_FILL: Color = Color(24, 72, 76);
-    pub const BORDER: Color = Color(30, 36, 48);
-    pub const BORDER_HI: Color = Color(54, 66, 88);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThemeId {
+    #[default]
+    Wave,
+    Linen,
+    Cream,
+    Dawn,
+    Reef,
+    Braun,
+}
+
+impl ThemeId {
+    pub const ALL: [ThemeId; 6] = [
+        ThemeId::Wave,
+        ThemeId::Linen,
+        ThemeId::Cream,
+        ThemeId::Dawn,
+        ThemeId::Reef,
+        ThemeId::Braun,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ThemeId::Wave => "WAVE",
+            ThemeId::Linen => "LINEN",
+            ThemeId::Cream => "CREAM",
+            ThemeId::Dawn => "DAWN",
+            ThemeId::Reef => "REEF",
+            ThemeId::Braun => "BRAUN",
+        }
+    }
+
+    pub fn step(self, delta: i32) -> Self {
+        let len = Self::ALL.len() as i32;
+        let idx = Self::ALL.iter().position(|&t| t == self).unwrap_or(0) as i32;
+        Self::ALL[(idx + delta).rem_euclid(len) as usize]
+    }
+
+    pub fn palette(self) -> Theme {
+        match self {
+            // Roller Wave (Kanagawa-inspired warm sumi-ink + sand gold)
+            ThemeId::Wave => Theme {
+                bg: Color(22, 22, 29),
+                panel: Color(31, 31, 40),
+                row_alt: Color(28, 28, 37),
+                border: Color(56, 56, 70),
+                border_hi: Color(86, 86, 106),
+                fg: Color(220, 215, 186),
+                dim: Color(122, 120, 110),
+                faint: Color(68, 66, 78),
+                accent: Color(230, 195, 132),
+                on_accent: Color(22, 22, 29),
+                cyan: Color(127, 180, 202),
+                green: Color(152, 187, 108),
+                pink: Color(165, 138, 202),
+                orange: Color(230, 152, 102),
+                red: Color(232, 92, 92),
+                wave_trace: Color(127, 180, 202),
+                wave_fill: Color(64, 104, 124),
+                disq_bg: Color(82, 38, 44),
+                disq_fg: Color(200, 135, 142),
+            },
+            // Roller Linen (Daylight-readable warm paper + deep petrol teal)
+            ThemeId::Linen => Theme {
+                bg: Color(230, 223, 208),
+                panel: Color(244, 240, 230),
+                row_alt: Color(237, 232, 220),
+                border: Color(184, 177, 164),
+                border_hi: Color(142, 136, 124),
+                fg: Color(28, 24, 20),
+                dim: Color(108, 102, 93),
+                faint: Color(178, 171, 158),
+                accent: Color(24, 120, 108),
+                on_accent: Color(255, 255, 255),
+                cyan: Color(24, 120, 108),
+                green: Color(46, 128, 80),
+                pink: Color(112, 72, 144),
+                orange: Color(160, 108, 20),
+                red: Color(184, 56, 48),
+                wave_trace: Color(24, 120, 108),
+                wave_fill: Color(140, 194, 184),
+                disq_bg: Color(214, 184, 180),
+                disq_fg: Color(130, 62, 58),
+            },
+            // Roller Cream (Gruvbox warm parchment + burnt sienna)
+            ThemeId::Cream => Theme {
+                bg: Color(235, 219, 178),
+                panel: Color(251, 241, 199),
+                row_alt: Color(242, 229, 188),
+                border: Color(190, 177, 146),
+                border_hi: Color(152, 139, 114),
+                fg: Color(60, 56, 54),
+                dim: Color(116, 108, 94),
+                faint: Color(186, 173, 142),
+                accent: Color(175, 58, 3),
+                on_accent: Color(251, 241, 199),
+                cyan: Color(7, 102, 120),
+                green: Color(121, 116, 14),
+                pink: Color(143, 63, 113),
+                orange: Color(181, 118, 20),
+                red: Color(157, 0, 6),
+                wave_trace: Color(175, 58, 3),
+                wave_fill: Color(214, 168, 128),
+                disq_bg: Color(218, 182, 166),
+                disq_fg: Color(138, 54, 42),
+            },
+            // Roller Dawn (Rosé Pine Dawn soft paper + dusty rose)
+            ThemeId::Dawn => Theme {
+                bg: Color(242, 233, 225),
+                panel: Color(255, 250, 243),
+                row_alt: Color(250, 244, 237),
+                border: Color(202, 194, 198),
+                border_hi: Color(164, 155, 168),
+                fg: Color(87, 82, 121),
+                dim: Color(137, 130, 154),
+                faint: Color(194, 186, 194),
+                accent: Color(180, 99, 122),
+                on_accent: Color(255, 250, 243),
+                cyan: Color(40, 105, 131),
+                green: Color(86, 148, 159),
+                pink: Color(144, 122, 169),
+                orange: Color(215, 130, 126),
+                red: Color(180, 99, 122),
+                wave_trace: Color(86, 148, 159),
+                wave_fill: Color(186, 212, 216),
+                disq_bg: Color(224, 196, 202),
+                disq_fg: Color(148, 84, 102),
+            },
+            // Roller Reef (Deep ocean teal + coral & seafoam)
+            ThemeId::Reef => Theme {
+                bg: Color(3, 22, 29),
+                panel: Color(6, 31, 41),
+                row_alt: Color(7, 37, 48),
+                border: Color(15, 70, 89),
+                border_hi: Color(30, 104, 128),
+                fg: Color(232, 246, 243),
+                dim: Color(102, 152, 168),
+                faint: Color(26, 74, 88),
+                accent: Color(239, 71, 111),
+                on_accent: Color(26, 3, 9),
+                cyan: Color(31, 160, 204),
+                green: Color(6, 214, 160),
+                pink: Color(255, 209, 102),
+                orange: Color(255, 178, 92),
+                red: Color(239, 71, 111),
+                wave_trace: Color(6, 214, 160),
+                wave_fill: Color(10, 98, 86),
+                disq_bg: Color(72, 24, 38),
+                disq_fg: Color(192, 118, 136),
+            },
+            // Braun / Industrial Minimal (Matte graphite + safety orange)
+            ThemeId::Braun => Theme {
+                bg: Color(20, 20, 20),
+                panel: Color(29, 29, 29),
+                row_alt: Color(25, 25, 25),
+                border: Color(52, 52, 52),
+                border_hi: Color(88, 88, 88),
+                fg: Color(235, 235, 235),
+                dim: Color(122, 122, 122),
+                faint: Color(64, 64, 64),
+                accent: Color(240, 90, 40),
+                on_accent: Color(20, 20, 20),
+                cyan: Color(204, 212, 220),
+                green: Color(100, 200, 130),
+                pink: Color(232, 168, 74),
+                orange: Color(240, 120, 62),
+                red: Color(240, 90, 40),
+                wave_trace: Color(240, 90, 40),
+                wave_fill: Color(110, 48, 28),
+                disq_bg: Color(72, 34, 28),
+                disq_fg: Color(190, 120, 108),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Theme {
+    pub bg: Color,
+    pub panel: Color,
+    pub row_alt: Color,
+    pub border: Color,
+    pub border_hi: Color,
+    pub fg: Color,
+    pub dim: Color,
+    pub faint: Color,
+    pub accent: Color,
+    pub on_accent: Color,
+    pub cyan: Color,
+    pub green: Color,
+    pub pink: Color,
+    pub orange: Color,
+    pub red: Color,
+    pub wave_trace: Color,
+    pub wave_fill: Color,
+    pub disq_bg: Color,
+    pub disq_fg: Color,
 }
 
 pub struct Framebuffer {
@@ -71,7 +246,6 @@ impl Framebuffer {
         }
     }
 
-    /// Alpha-blends `c` onto the existing pixel (`alpha` in `0..=255`).
     #[inline]
     pub fn blend_pixel(&mut self, x: usize, y: usize, c: Color, alpha: u8) {
         if x < FB_W && y < FB_H {
@@ -128,6 +302,51 @@ impl Framebuffer {
         }
     }
 
+    /// Bresenham line for crisp envelope curves inside the Split Lookahead pane.
+    pub fn draw_line(&mut self, mut x0: i32, mut y0: i32, x1: i32, y1: i32, c: Color) {
+        let dx = (x1 - x0).abs();
+        let sx = if x0 < x1 { 1 } else { -1 };
+        let dy = -(y1 - y0).abs();
+        let sy = if y0 < y1 { 1 } else { -1 };
+        let mut err = dx + dy;
+        loop {
+            if x0 >= 0 && y0 >= 0 {
+                self.set_pixel(x0 as usize, y0 as usize, c);
+            }
+            if x0 == x1 && y0 == y1 {
+                break;
+            }
+            let e2 = 2 * err;
+            if e2 >= dy {
+                err += dy;
+                x0 += sx;
+            }
+            if e2 <= dx {
+                err += dx;
+                y0 += sy;
+            }
+        }
+    }
+
+    /// Roller-style segmented block meter (`■■■■□□□□`).
+    pub fn draw_blocks(
+        &mut self,
+        x: usize,
+        y: usize,
+        cells: usize,
+        frac: f32,
+        cell_w: usize,
+        h: usize,
+        on: Color,
+        off: Color,
+    ) {
+        let lit = ((frac.clamp(0.0, 1.0) * cells as f32).round() as usize).min(cells);
+        for i in 0..cells {
+            let cx = x + i * (cell_w + 1);
+            self.fill_rect(cx, y, cell_w, h, if i < lit { on } else { off });
+        }
+    }
+
     pub fn draw_char_px(&mut self, px: usize, py: usize, ch: char, fg: Color, bg: Option<Color>) {
         if let Some(b) = bg {
             self.fill_rect(px, py.saturating_sub(1), CELL_W, 9, b);
@@ -143,12 +362,16 @@ impl Framebuffer {
     }
 
     pub fn draw_str_px(&mut self, px: usize, py: usize, s: &str, fg: Color, bg: Option<Color>) {
+        if let Some(b) = bg {
+            let w = s.chars().count() * CELL_W + 2;
+            self.fill_rect(px.saturating_sub(1), py.saturating_sub(1), w, 9, b);
+        }
         for (i, ch) in s.chars().enumerate() {
             let x = px + i * CELL_W;
             if x + 5 > FB_W {
                 break;
             }
-            self.draw_char_px(x, py, ch, fg, bg);
+            self.draw_char_px(x, py, ch, fg, None);
         }
     }
 
@@ -169,40 +392,19 @@ impl Framebuffer {
     }
 
     pub fn draw_str(&mut self, col: usize, row: usize, s: &str, fg: Color, bg: Option<Color>) {
+        if let Some(b) = bg {
+            let px = col * CELL_W;
+            let py = row * CELL_H;
+            let w = s.chars().count() * CELL_W;
+            self.fill_rect(px.saturating_sub(1), py, w + 1, CELL_H - 1, b);
+        }
         for (i, ch) in s.chars().enumerate() {
             let c = col + i;
             if c >= COLS {
                 break;
             }
-            self.draw_char(c, row, ch, fg, bg);
+            self.draw_char(c, row, ch, fg, None);
         }
-    }
-
-    /// Ultra-crisp 3x5 micro glyph renderer for compact hardware badges & screen map nodes.
-    pub fn draw_micro_char(&mut self, px: usize, py: usize, ch: char, fg: Color) {
-        let g = glyph_3x5(ch);
-        for (gy, &bits) in g.iter().enumerate() {
-            for gx in 0..3 {
-                if (bits & (1 << (2 - gx))) != 0 {
-                    self.set_pixel(px + gx, py + gy, fg);
-                }
-            }
-        }
-    }
-}
-
-fn glyph_3x5(ch: char) -> [u8; 5] {
-    match ch.to_ascii_uppercase() {
-        'S' => [0b011, 0b100, 0b010, 0b001, 0b110],
-        'C' => [0b011, 0b100, 0b100, 0b100, 0b011],
-        'P' => [0b110, 0b101, 0b110, 0b100, 0b100],
-        'I' => [0b111, 0b010, 0b010, 0b010, 0b111],
-        'T' => [0b111, 0b010, 0b010, 0b010, 0b010],
-        'G' => [0b011, 0b100, 0b101, 0b101, 0b011],
-        'M' => [0b101, 0b111, 0b111, 0b101, 0b101],
-        'R' => [0b110, 0b101, 0b110, 0b101, 0b101],
-        'F' => [0b111, 0b100, 0b110, 0b100, 0b100],
-        _ => [0; 5],
     }
 }
 

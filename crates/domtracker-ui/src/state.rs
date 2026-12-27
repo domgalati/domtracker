@@ -1,18 +1,14 @@
-//! M8 / LSDJ D-pad state machine, screen map, chorded editor, and pixel screen renderer.
+//! D-pad state machine, horizontal tab navigation, chorded editor, FX picker, and sample browser.
 
 use std::path::{Path, PathBuf};
 
-use braids_sys::SHAPE_NAMES;
 use domtracker_core::fx::{FxCategory, FxCmd};
 use domtracker_core::model::{
-    format_note, InstrumentKind, Project, CHAIN_STEPS, EMPTY_U8, INSTRUMENT_COUNT, NOTE_OFF,
-    PHRASE_STEPS, SONG_ROWS, TABLE_STEPS, TRACK_COUNT,
+    InstrumentKind, Project, CHAIN_STEPS, EMPTY_U8, INSTRUMENT_COUNT, NOTE_OFF, PHRASE_STEPS,
+    SONG_ROWS, TABLE_STEPS, TRACK_COUNT,
 };
-use domtracker_core::sequencer::{PlayMode, TrackPlayhead};
-use domtracker_dsp::engine::SCOPE_LEN;
-use domtracker_dsp::wavsynth::WAVSYNTH_SHAPES;
 
-use crate::framebuffer::{theme, Color, Framebuffer, COLS, FB_W};
+use crate::framebuffer::ThemeId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
@@ -83,6 +79,7 @@ pub enum UiAction {
 
 pub struct UiState {
     pub screen: Screen,
+    pub theme_id: ThemeId,
     pub held: ButtonState,
     // Song view cursors
     pub song_track: usize,
@@ -247,6 +244,7 @@ impl Default for UiState {
     fn default() -> Self {
         Self {
             screen: Screen::Song,
+            theme_id: ThemeId::Wave,
             held: ButtonState::default(),
             song_track: 0,
             song_row: 0,
@@ -315,7 +313,12 @@ impl UiState {
         self.on_press(btn, project)
     }
 
-    fn resolve_phrase_instrument(&self, project: &Project, phrase_id: u8, row_idx: usize) -> Option<u8> {
+    pub(crate) fn resolve_phrase_instrument(
+        &self,
+        project: &Project,
+        phrase_id: u8,
+        row_idx: usize,
+    ) -> Option<u8> {
         let ph = project.phrases.get(phrase_id as usize)?;
         // Walk backward from the current row to find the most recent instrument on this track
         for r in (0..=row_idx.min(PHRASE_STEPS - 1)).rev() {
@@ -347,14 +350,14 @@ impl UiState {
         }
     }
 
-    fn picker_inst_kind(&self, project: &Project) -> Option<InstrumentKind> {
+    pub(crate) fn picker_inst_kind(&self, project: &Project) -> Option<InstrumentKind> {
         self.fx_picker
             .resolved_inst
             .and_then(|id| project.instruments.get(id as usize))
             .map(|inst| inst.kind)
     }
 
-    fn picker_selected_cmd(&self) -> FxCmd {
+    pub(crate) fn picker_selected_cmd(&self) -> FxCmd {
         let cat = FxCategory::ALL[self.fx_picker.cat_idx % FxCategory::ALL.len()];
         let cmds = FxCmd::in_category(cat);
         cmds[self.fx_picker.row_idx.min(cmds.len().saturating_sub(1))]
@@ -668,8 +671,12 @@ impl UiState {
     }
 
     fn navigate_screen(&mut self, dir: Button, project: &Project) {
+        // Horizontal tab deck order: PRJ <-> SNG <-> CHN <-> PHR <-> INS <-> TBL <-> GRV <-> MIX
         self.screen = match (self.screen, dir) {
-            // Core horizontal chain: SONG <-> CHAIN <-> PHRASE <-> INSTRUMENT <-> TABLE
+            (Screen::Project, Button::Right) => Screen::Song,
+            (Screen::Project, Button::Down) => Screen::Song,
+
+            (Screen::Song, Button::Left) => Screen::Project,
             (Screen::Song, Button::Right) => {
                 let c = project.song[self.song_row][self.song_track];
                 if c != EMPTY_U8 {
@@ -688,8 +695,8 @@ impl UiState {
                 }
                 Screen::Phrase
             }
-            (Screen::Chain, Button::Down) => Screen::Mixer,
             (Screen::Chain, Button::Up) => Screen::Project,
+            (Screen::Chain, Button::Down) => Screen::Mixer,
 
             (Screen::Phrase, Button::Left) => Screen::Chain,
             (Screen::Phrase, Button::Right) => {
@@ -704,18 +711,18 @@ impl UiState {
 
             (Screen::Instrument, Button::Left) => Screen::Phrase,
             (Screen::Instrument, Button::Right) => Screen::Table,
-            (Screen::Instrument, Button::Down) => Screen::Mixer,
             (Screen::Instrument, Button::Up) => Screen::Groove,
+            (Screen::Instrument, Button::Down) => Screen::Mixer,
 
             (Screen::Table, Button::Left) => Screen::Instrument,
+            (Screen::Table, Button::Right) => Screen::Groove,
             (Screen::Table, Button::Down) => Screen::Mixer,
 
-            (Screen::Project, Button::Down) => Screen::Song,
-            (Screen::Project, Button::Right) => Screen::Groove,
-
+            (Screen::Groove, Button::Left) => Screen::Table,
+            (Screen::Groove, Button::Right) => Screen::Mixer,
             (Screen::Groove, Button::Down) => Screen::Phrase,
-            (Screen::Groove, Button::Left) => Screen::Project,
 
+            (Screen::Mixer, Button::Left) => Screen::Groove,
             (Screen::Mixer, Button::Up) => Screen::Song,
             (s, _) => s,
         };
@@ -765,7 +772,7 @@ impl UiState {
                 self.mixer_col = (self.mixer_col as i32 + dx + dy).clamp(0, 13) as usize;
             }
             Screen::Project => {
-                self.project_row = (self.project_row as i32 + dy).clamp(0, 4) as usize;
+                self.project_row = (self.project_row as i32 + dy).clamp(0, 5) as usize;
             }
         }
     }
@@ -868,14 +875,18 @@ impl UiState {
             }
             Screen::Project => match self.project_row {
                 1 => {
+                    self.theme_id = self.theme_id.step(1);
+                    self.set_status(format!("THEME: {}", self.theme_id.name()));
+                }
+                2 => {
                     self.set_status("SAVED domtracker.dtr");
                     return UiAction::SaveProject;
                 }
-                2 => {
+                3 => {
                     self.set_status("LOADED domtracker.dtr");
                     return UiAction::LoadProject;
                 }
-                3 => {
+                4 => {
                     self.set_status("DEMO PROJECT RESTORED");
                     return UiAction::ResetDemo;
                 }
@@ -1104,12 +1115,17 @@ impl UiState {
                 }
                 _ => {}
             },
-            Screen::Project => {
-                if self.project_row == 0 {
+            Screen::Project => match self.project_row {
+                0 => {
                     let delta = if coarse { sign as f32 * 10.0 } else { sign as f32 };
                     project.bpm = (project.bpm + delta).clamp(40.0, 255.0);
                 }
-            }
+                1 => {
+                    self.theme_id = self.theme_id.step(sign);
+                    self.set_status(format!("THEME: {}", self.theme_id.name()));
+                }
+                _ => {}
+            },
         }
         UiAction::None
     }
@@ -1193,1043 +1209,4 @@ impl UiState {
         UiAction::None
     }
 
-    pub fn render(
-        &self,
-        fb: &mut Framebuffer,
-        project: &Project,
-        play_mode: PlayMode,
-        playheads: &[TrackPlayhead; TRACK_COUNT],
-        peaks: &[f32; TRACK_COUNT],
-        scope: &[f32; SCOPE_LEN],
-    ) {
-        fb.clear(theme::BG);
-
-        // --- Full-width Header Bar (y = 0..20) with Background Waveform ---
-        fb.fill_rect(0, 0, FB_W, 20, theme::BG_BAR);
-        fb.fill_rect(0, 10, FB_W, 1, Color(19, 23, 32)); // subtle zero-crossing hairline
-
-        // Continuous full-width waveform trace behind all header text
-        let mut prev_y: usize = 10;
-        for x in 0..FB_W {
-            let pos = (x as f32 * (SCOPE_LEN - 1) as f32) / (FB_W - 1) as f32;
-            let i0 = pos.floor() as usize;
-            let i1 = (i0 + 1).min(SCOPE_LEN - 1);
-            let frac = pos - i0 as f32;
-            let s = ((scope[i0] * (1.0 - frac) + scope[i1] * frac) * 1.45).clamp(-1.0, 1.0);
-            let y = (10.0 - s * 8.5).clamp(1.0, 18.0).round() as usize;
-            if y != 10 {
-                fb.blend_line_v(x, 10, y, theme::SCOPE_FILL, 115);
-            }
-            if x > 0 {
-                fb.blend_line_v(x, prev_y, y, theme::SCOPE_TRACE, 175);
-            } else {
-                fb.blend_pixel(x, y, theme::SCOPE_TRACE, 175);
-            }
-            prev_y = y;
-        }
-        fb.fill_rect(0, 20, FB_W, 1, theme::BORDER);
-
-        // Clean, optically centered header typography (py = 6 inside 20px bar)
-        let title = self.screen.title();
-        let mut x_cur = 7usize;
-        fb.draw_str_px(x_cur, 6, title, theme::FG_HEADER, None);
-        x_cur += title.len() * 6;
-
-        let sub_id: Option<String> = match self.screen {
-            Screen::Chain => Some(format!("{:02X}", self.chain_id)),
-            Screen::Phrase => Some(format!("{:02X}", self.phrase_id)),
-            Screen::Instrument => Some(format!("{:02X}", self.inst_id)),
-            Screen::Table => Some(format!("{:02X}", self.table_id)),
-            Screen::Groove => Some(format!("{:02X}", self.groove_id)),
-            _ => None,
-        };
-        if let Some(id) = sub_id {
-            x_cur += 5;
-            fb.draw_str_px(x_cur, 6, &id, theme::ACCENT, None);
-            x_cur += id.len() * 6;
-        }
-
-        // Subtle divider + project name
-        x_cur += 7;
-        fb.fill_rect(x_cur, 6, 1, 8, theme::BORDER_HI);
-        x_cur += 7;
-        let proj_col = if self.screen == Screen::Song {
-            theme::FG
-        } else {
-            Color(160, 170, 190)
-        };
-        fb.draw_str_px(x_cur, 6, &project.name, proj_col, None);
-
-        // Right-aligned transport + BPM cluster
-        let (play_tag, play_col, is_playing) = match play_mode {
-            PlayMode::Stopped => ("STOP", theme::FG_DIM, false),
-            PlayMode::Song => ("PLAY", theme::PLAYHEAD, true),
-            PlayMode::Chain { .. } => ("CHN", theme::PLAYHEAD, true),
-            PlayMode::Phrase { .. } => ("PHR", theme::PLAYHEAD, true),
-        };
-        // Status indicator dot/pip (symmetric 7px right margin matching left margin)
-        if is_playing {
-            // Tiny crisp 3x5 play arrow
-            fb.fill_rect(228, 7, 1, 5, play_col);
-            fb.fill_rect(229, 8, 1, 3, play_col);
-            fb.fill_rect(230, 9, 1, 1, play_col);
-        } else {
-            fb.fill_rect(228, 8, 3, 3, theme::FG_MUTED);
-        }
-        fb.draw_str_px(235, 6, play_tag, play_col, None);
-
-        // Vertical hairline between transport and BPM
-        fb.fill_rect(266, 6, 1, 8, theme::BORDER_HI);
-
-        // Right-aligned BPM readout (ends cleanly at x=313, matching 7px left margin)
-        let bpm_num = format!("{:3.0}", project.bpm);
-        fb.draw_str_px(274, 6, &bpm_num, theme::FG, None);
-        fb.draw_str_px(295, 6, "BPM", theme::FG_DIM, None);
-
-        // Main view area (rows 2..20)
-        match self.screen {
-            Screen::Song => self.render_song(fb, project, playheads),
-            Screen::Chain => self.render_chain(fb, project, playheads),
-            Screen::Phrase => self.render_phrase(fb, project, playheads),
-            Screen::Instrument => self.render_instrument(fb, project),
-            Screen::Table => self.render_table(fb, project),
-            Screen::Groove => self.render_groove(fb, project),
-            Screen::Mixer => self.render_mixer(fb, project, peaks),
-            Screen::Project => self.render_project(fb, project),
-        }
-
-        // If the Sample Browser modal is open, render it full-screen!
-        if self.sample_browser.open {
-            self.render_sample_browser(fb);
-            return;
-        }
-
-        // If the hold-Z FX Picker modal is open, render it full-screen over the tracker!
-        if self.fx_picker.open {
-            self.render_fx_picker(fb, project);
-            return;
-        }
-
-        // Compact hardware screen map in bottom-right corner
-        self.render_minimap(fb);
-
-        // Refined bottom status & context help bar (y = 217..240)
-        fb.fill_rect(0, 217, FB_W, 1, theme::BORDER);
-        fb.fill_rect(0, 218, FB_W, 22, theme::BG_BAR);
-        let help = self.context_help(project);
-        fb.draw_str_px(7, 221, &help, theme::ACCENT_2, None);
-        if self.status_ttl > 0 {
-            fb.draw_str_px(7, 231, &self.status_msg, theme::FG_DIM, None);
-        } else {
-            fb.draw_str_px(
-                7,
-                231,
-                "SHIFT+DPAD:MAP  Z+DPAD:EDIT  X+Z:CLR  SPC:PLAY",
-                theme::FG_DIM,
-                None,
-            );
-        }
-    }
-
-    fn render_minimap(&self, fb: &mut Framebuffer) {
-        // Compact 49x35 px hardware node-tile map in the bottom-right corner
-        let box_x = 264usize;
-        let box_y = 176usize;
-        let box_w = 49usize;
-        let box_h = 35usize;
-        fb.fill_rect(box_x, box_y, box_w, box_h, theme::BG_CARD);
-        fb.draw_rect_outline(box_x, box_y, box_w, box_h, theme::BORDER);
-
-        // 5x3 grid of 7x7 node tiles (step_x = 9, step_y = 10)
-        let ox = box_x + 4;
-        let oy = box_y + 4;
-        let pos = |col: usize, row: usize| -> (usize, usize) { (ox + col * 9, oy + row * 10) };
-
-        let nodes: [(usize, usize, char, Screen); 8] = [
-            (0, 0, 'P', Screen::Project),
-            (2, 0, 'G', Screen::Groove),
-            (0, 1, 'S', Screen::Song),
-            (1, 1, 'C', Screen::Chain),
-            (2, 1, 'P', Screen::Phrase),
-            (3, 1, 'I', Screen::Instrument),
-            (4, 1, 'T', Screen::Table),
-            (2, 2, 'M', Screen::Mixer),
-        ];
-
-        // Draw crisp 1px circuit connectors between adjacent Shift+D-pad neighbors
-        let edges: [(Screen, Screen, usize, usize, usize, usize); 8] = [
-            // Top horizontal: Project <-> Groove
-            (Screen::Project, Screen::Groove, ox + 7, oy + 3, 11, 1),
-            // Main horizontal spine: S-C, C-P, P-I, I-T
-            (Screen::Song, Screen::Chain, ox + 7, oy + 13, 2, 1),
-            (Screen::Chain, Screen::Phrase, ox + 16, oy + 13, 2, 1),
-            (Screen::Phrase, Screen::Instrument, ox + 25, oy + 13, 2, 1),
-            (Screen::Instrument, Screen::Table, ox + 34, oy + 13, 2, 1),
-            // Vertical links: Project-Song, Groove-Phrase, Phrase-Mixer
-            (Screen::Project, Screen::Song, ox + 3, oy + 7, 1, 3),
-            (Screen::Groove, Screen::Phrase, ox + 21, oy + 7, 1, 3),
-            (Screen::Phrase, Screen::Mixer, ox + 21, oy + 17, 1, 3),
-        ];
-
-        for (a, b, ex, ey, ew, eh) in edges {
-            let lit = self.screen == a || self.screen == b;
-            let col = if lit {
-                Color(64, 118, 140)
-            } else {
-                Color(34, 40, 56)
-            };
-            fb.fill_rect(ex, ey, ew, eh, col);
-        }
-
-        // Draw 7x7 node tiles with centered 3x5 micro glyphs
-        for (nc, nr, ch, scr) in nodes {
-            let (nx, ny) = pos(nc, nr);
-            if self.screen == scr {
-                fb.fill_rect(nx, ny, 7, 7, theme::FG_HEADER);
-                fb.draw_micro_char(nx + 2, ny + 1, ch, theme::BG);
-            } else {
-                fb.fill_rect(nx, ny, 7, 7, Color(19, 22, 31));
-                fb.draw_rect_outline(nx, ny, 7, 7, Color(42, 50, 68));
-                fb.draw_micro_char(nx + 2, ny + 1, ch, Color(108, 120, 144));
-            }
-        }
-    }
-
-    fn context_help(&self, project: &Project) -> String {
-        match self.screen {
-            Screen::Phrase => {
-                let row = project.phrases[self.phrase_id as usize].rows[self.phrase_row];
-                if self.phrase_col >= 3 {
-                    let fi = (self.phrase_col - 3) / 2;
-                    if row.fx[fi].cmd == FxCmd::None && matches!(self.phrase_col, 3 | 5 | 7) {
-                        return "HOLD Z/A: OPEN FX PICKER (66 COMMANDS)".to_string();
-                    }
-                    return row.fx[fi].cmd.help().to_string();
-                }
-                if row.instrument != EMPTY_U8 && (row.instrument as usize) < INSTRUMENT_COUNT {
-                    let inst = &project.instruments[row.instrument as usize];
-                    return format!(
-                        "I{:02X} {} {}",
-                        row.instrument,
-                        inst.kind.name(),
-                        inst.name
-                    );
-                }
-                "PHRASE: NOTE VEL INST FX1 FX2 FX3".to_string()
-            }
-            Screen::Instrument => {
-                let inst = &project.instruments[self.inst_id as usize];
-                match inst.kind {
-                    InstrumentKind::Macrosynth => {
-                        format!(
-                            "BRAIDS {:02X}: {}  (R1/ALT=AUDITION)",
-                            inst.shape,
-                            SHAPE_NAMES[(inst.shape as usize) % SHAPE_NAMES.len()]
-                        )
-                    }
-                    InstrumentKind::Sampler => {
-                        if self.inst_row == 1 {
-                            "PRESS Z/A: BROWSE .WAV SAMPLES  (R1: AUDITION)".to_string()
-                        } else {
-                            format!(
-                                "RENOISE BEAT SYNC: {} ({} LINES)",
-                                inst.beat_sync.name(),
-                                inst.sync_lines
-                            )
-                        }
-                    }
-                    _ => "L/R:SWITCH INST  Z+DPAD:EDIT  ALT:AUDITION".to_string(),
-                }
-            }
-            Screen::Mixer => "Z+DPAD:LEVEL  X/B:MUTE  SHIFT+X:SOLO".to_string(),
-            _ => format!(
-                "TRK {}  CH:{:02X} PH:{:02X} IN:{:02X}",
-                self.song_track + 1,
-                self.chain_id,
-                self.phrase_id,
-                self.inst_id
-            ),
-        }
-    }
-
-    fn render_song(
-        &self,
-        fb: &mut Framebuffer,
-        project: &Project,
-        playheads: &[TrackPlayhead; TRACK_COUNT],
-    ) {
-        fb.draw_str(1, 2, "ROW  1   2   3   4   5   6   7   8", theme::FG_DIM, None);
-        fb.fill_rect(6, 33, 212, 1, theme::BORDER);
-        for t in 0..TRACK_COUNT {
-            if project.mixer.track_muted[t] {
-                fb.draw_str(5 + t * 4, 2, "M", theme::MUTED, None);
-            } else if project.mixer.track_solo[t] {
-                fb.draw_str(5 + t * 4, 2, "S", theme::ACCENT, None);
-            }
-        }
-        for i in 0..16usize {
-            let r = self.song_scroll + i;
-            if r >= SONG_ROWS {
-                break;
-            }
-            let y = 4 + i;
-            if i % 4 == 0 {
-                fb.fill_rect(6, y * 10, 212, 10, theme::BG_ROW_ALT);
-            }
-            fb.draw_str(1, y, &format!("{:02X}", r), theme::FG_DIM, None);
-            for t in 0..TRACK_COUNT {
-                let c = project.song[r][t];
-                let txt = if c == EMPTY_U8 {
-                    "--".to_string()
-                } else {
-                    format!("{:02X}", c)
-                };
-                let is_cur = r == self.song_row && t == self.song_track;
-                let is_play = playheads[t].active && playheads[t].song_row == r;
-                let fg = if is_cur {
-                    theme::CURSOR_FG
-                } else if is_play {
-                    theme::PLAYHEAD
-                } else if c == EMPTY_U8 {
-                    theme::FG_DIM
-                } else {
-                    theme::FG
-                };
-                let bg = if is_cur { Some(theme::CURSOR_BG) } else { None };
-                if is_play && !is_cur {
-                    fb.draw_str(4 + t * 4, y, ">", theme::PLAYHEAD, None);
-                }
-                fb.draw_str(5 + t * 4, y, &txt, fg, bg);
-            }
-        }
-    }
-
-    fn render_chain(
-        &self,
-        fb: &mut Framebuffer,
-        project: &Project,
-        playheads: &[TrackPlayhead; TRACK_COUNT],
-    ) {
-        fb.draw_str(1, 2, "STEP  PHR  TRN", theme::FG_DIM, None);
-        fb.fill_rect(6, 33, 120, 1, theme::BORDER);
-        let chain = &project.chains[self.chain_id as usize];
-        for r in 0..CHAIN_STEPS {
-            let y = 4 + r;
-            let row = chain.rows[r];
-            let playing = playheads
-                .iter()
-                .any(|p| p.active && p.chain == self.chain_id && p.chain_row == r);
-            fb.draw_str(
-                1,
-                y,
-                &format!("{:X}", r),
-                if playing { theme::PLAYHEAD } else { theme::FG_DIM },
-                None,
-            );
-            if playing {
-                fb.draw_str(3, y, ">", theme::PLAYHEAD, None);
-            }
-            let ph_txt = if row.phrase == EMPTY_U8 {
-                "--".to_string()
-            } else {
-                format!("{:02X}", row.phrase)
-            };
-            let tr_txt = format!("{:+03}", row.transpose);
-            let cur_p = r == self.chain_row && self.chain_col == 0;
-            let cur_t = r == self.chain_row && self.chain_col == 1;
-            fb.draw_str(
-                7,
-                y,
-                &ph_txt,
-                if cur_p { theme::CURSOR_FG } else { theme::FG },
-                if cur_p { Some(theme::CURSOR_BG) } else { None },
-            );
-            fb.draw_str(
-                12,
-                y,
-                &tr_txt,
-                if cur_t { theme::CURSOR_FG } else { theme::ACCENT },
-                if cur_t { Some(theme::CURSOR_BG) } else { None },
-            );
-        }
-    }
-
-    fn render_phrase(
-        &self,
-        fb: &mut Framebuffer,
-        project: &Project,
-        playheads: &[TrackPlayhead; TRACK_COUNT],
-    ) {
-        fb.draw_str(
-            1,
-            2,
-            "ST NOTE VL IN FX1    FX2    FX3",
-            theme::FG_DIM,
-            None,
-        );
-        fb.fill_rect(6, 33, 210, 1, theme::BORDER);
-        let ph = &project.phrases[self.phrase_id as usize];
-        for r in 0..PHRASE_STEPS {
-            let y = 4 + r;
-            if r % 4 == 0 {
-                fb.fill_rect(6, y * 10, 210, 10, theme::BG_ROW_ALT);
-            }
-            let row = ph.rows[r];
-            let playing = playheads
-                .iter()
-                .any(|p| p.active && p.phrase == self.phrase_id && p.phrase_row == r);
-            fb.draw_str(
-                1,
-                y,
-                &format!("{:X}", r),
-                if playing { theme::PLAYHEAD } else { theme::FG_DIM },
-                None,
-            );
-            if playing {
-                fb.draw_str(2, y, ">", theme::PLAYHEAD, None);
-            }
-
-            let cells: [(usize, String, Color); 9] = [
-                (
-                    4,
-                    format_note(row.note),
-                    if row.note == EMPTY_U8 { theme::FG_DIM } else { theme::FG },
-                ),
-                (
-                    9,
-                    if row.velocity == EMPTY_U8 {
-                        "--".to_string()
-                    } else {
-                        format!("{:02X}", row.velocity)
-                    },
-                    if row.velocity == EMPTY_U8 {
-                        theme::FG_DIM
-                    } else {
-                        theme::ACCENT_2
-                    },
-                ),
-                (
-                    12,
-                    if row.instrument == EMPTY_U8 {
-                        "--".to_string()
-                    } else {
-                        format!("{:02X}", row.instrument)
-                    },
-                    if row.instrument == EMPTY_U8 {
-                        theme::FG_DIM
-                    } else {
-                        theme::ACCENT
-                    },
-                ),
-                (
-                    15,
-                    row.fx[0].cmd.code().to_string(),
-                    if row.fx[0].is_empty() { theme::FG_DIM } else { theme::FX_COLOR },
-                ),
-                (
-                    19,
-                    if row.fx[0].is_empty() {
-                        "--".to_string()
-                    } else {
-                        format!("{:02X}", row.fx[0].val)
-                    },
-                    if row.fx[0].is_empty() { theme::FG_MUTED } else { theme::FG },
-                ),
-                (
-                    22,
-                    row.fx[1].cmd.code().to_string(),
-                    if row.fx[1].is_empty() { theme::FG_DIM } else { theme::FX_COLOR },
-                ),
-                (
-                    26,
-                    if row.fx[1].is_empty() {
-                        "--".to_string()
-                    } else {
-                        format!("{:02X}", row.fx[1].val)
-                    },
-                    if row.fx[1].is_empty() { theme::FG_MUTED } else { theme::FG },
-                ),
-                (
-                    29,
-                    row.fx[2].cmd.code().to_string(),
-                    if row.fx[2].is_empty() { theme::FG_DIM } else { theme::FX_COLOR },
-                ),
-                (
-                    33,
-                    if row.fx[2].is_empty() {
-                        "--".to_string()
-                    } else {
-                        format!("{:02X}", row.fx[2].val)
-                    },
-                    if row.fx[2].is_empty() { theme::FG_MUTED } else { theme::FG },
-                ),
-            ];
-
-            for (ci, (col_x, text, base_fg)) in cells.iter().enumerate() {
-                let is_cur = r == self.phrase_row && ci == self.phrase_col;
-                fb.draw_str(
-                    *col_x,
-                    y,
-                    text,
-                    if is_cur { theme::CURSOR_FG } else { *base_fg },
-                    if is_cur { Some(theme::CURSOR_BG) } else { None },
-                );
-            }
-        }
-    }
-
-    fn render_instrument(&self, fb: &mut Framebuffer, project: &Project) {
-        let inst = &project.instruments[self.inst_id as usize];
-        let mut rows: Vec<(&str, String)> = Vec::with_capacity(17);
-        rows.push(("TYPE", inst.kind.name().to_string()));
-        if inst.kind == InstrumentKind::Sampler {
-            let sname = if inst.sample_name.is_empty() {
-                "(NONE)".to_string()
-            } else {
-                inst.sample_name.clone()
-            };
-            rows.push(("SAMPLE", format!("{}  [Z:BROWSE]", sname)));
-            rows.push(("BEATSYNC", inst.beat_sync.name().to_string()));
-            rows.push(("SYNCLINE", format!("{:03} LINES", inst.sync_lines)));
-            rows.push(("SLICES", format!("{:02}", inst.slices)));
-            rows.push(("PLAYMODE", inst.play_mode.name().to_string()));
-        } else {
-            rows.push(match inst.kind {
-                InstrumentKind::Macrosynth => (
-                    "SHAPE",
-                    format!(
-                        "{:02X} {}",
-                        inst.shape,
-                        SHAPE_NAMES[(inst.shape as usize) % SHAPE_NAMES.len()]
-                    ),
-                ),
-                InstrumentKind::Wavsynth => (
-                    "WAVE",
-                    format!(
-                        "{:02X} {}",
-                        inst.shape,
-                        WAVSYNTH_SHAPES[(inst.shape as usize) % WAVSYNTH_SHAPES.len()]
-                    ),
-                ),
-                _ => ("SHAPE", "--".to_string()),
-            });
-            rows.push(("TIMBRE", format!("{:02X}", inst.timbre)));
-            rows.push(("COLOR", format!("{:02X}", inst.color)));
-            rows.push(("TRANSPOS", format!("{:+03}", inst.transpose)));
-        }
-        rows.push(("ATTACK", format!("{:02X}", inst.env_attack)));
-        rows.push(("HOLD", format!("{:02X}", inst.env_hold)));
-        rows.push(("DECAY", format!("{:02X}", inst.env_decay)));
-        rows.push(("FILTER", inst.filter_mode.name().to_string()));
-        rows.push(("CUTOFF", format!("{:02X}", inst.cutoff)));
-        rows.push(("RES", format!("{:02X}", inst.resonance)));
-        rows.push(("VOLUME", format!("{:02X}", inst.volume)));
-        rows.push(("PAN", format!("{:02X}", inst.pan)));
-        rows.push(("CHORUS", format!("{:02X}", inst.chorus_send)));
-        rows.push(("DELAY", format!("{:02X}", inst.delay_send)));
-        rows.push(("REVERB", format!("{:02X}", inst.reverb_send)));
-
-        fb.draw_str(
-            1,
-            2,
-            &format!("INSTRUMENT {:02X}  {}", self.inst_id, inst.name),
-            theme::FG_DIM,
-            None,
-        );
-        fb.fill_rect(6, 33, 210, 1, theme::BORDER);
-
-        for (i, (label, val)) in rows.iter().enumerate() {
-            let py = 38 + i * 10;
-            let is_cur = i == self.inst_row;
-            fb.draw_str_px(12, py, label, theme::FG_DIM, None);
-            let val_fg = if is_cur {
-                theme::CURSOR_FG
-            } else if inst.kind == InstrumentKind::Sampler && i == 1 {
-                theme::ACCENT_2
-            } else {
-                theme::ACCENT
-            };
-            fb.draw_str_px(
-                78,
-                py,
-                val,
-                val_fg,
-                if is_cur { Some(theme::CURSOR_BG) } else { None },
-            );
-        }
-    }
-
-    fn render_table(&self, fb: &mut Framebuffer, project: &Project) {
-        fb.draw_str(1, 2, "ST TRN VL FX1    FX2    FX3", theme::FG_DIM, None);
-        fb.fill_rect(6, 33, 210, 1, theme::BORDER);
-        let tbl = &project.tables[self.table_id as usize];
-        for r in 0..TABLE_STEPS {
-            let y = 4 + r;
-            let row = tbl.rows[r];
-            fb.draw_str(1, y, &format!("{:X}", r), theme::FG_DIM, None);
-            let cells: [(usize, String); 8] = [
-                (4, format!("{:+03}", row.transpose)),
-                (
-                    8,
-                    if row.velocity == EMPTY_U8 {
-                        "--".to_string()
-                    } else {
-                        format!("{:02X}", row.velocity)
-                    },
-                ),
-                (11, row.fx[0].cmd.code().to_string()),
-                (15, format!("{:02X}", row.fx[0].val)),
-                (18, row.fx[1].cmd.code().to_string()),
-                (22, format!("{:02X}", row.fx[1].val)),
-                (25, row.fx[2].cmd.code().to_string()),
-                (29, format!("{:02X}", row.fx[2].val)),
-            ];
-            for (ci, (col_x, text)) in cells.iter().enumerate() {
-                let is_cur = r == self.table_row && ci == self.table_col;
-                fb.draw_str(
-                    *col_x,
-                    y,
-                    text,
-                    if is_cur { theme::CURSOR_FG } else { theme::FG },
-                    if is_cur { Some(theme::CURSOR_BG) } else { None },
-                );
-            }
-        }
-    }
-
-    fn render_groove(&self, fb: &mut Framebuffer, project: &Project) {
-        fb.draw_str(1, 2, "STEP  TICKS", theme::FG_DIM, None);
-        fb.fill_rect(6, 33, 96, 1, theme::BORDER);
-        let g = &project.grooves[self.groove_id as usize];
-        for r in 0..16 {
-            let y = 4 + r;
-            let is_cur = r == self.groove_row;
-            fb.draw_str(1, y, &format!("{:X}", r), theme::FG_DIM, None);
-            let txt = if g.steps[r] == 0 {
-                "--".to_string()
-            } else {
-                format!("{:02X}", g.steps[r])
-            };
-            fb.draw_str(
-                7,
-                y,
-                &txt,
-                if is_cur { theme::CURSOR_FG } else { theme::ACCENT },
-                if is_cur { Some(theme::CURSOR_BG) } else { None },
-            );
-        }
-    }
-
-    fn render_mixer(&self, fb: &mut Framebuffer, project: &Project, peaks: &[f32; TRACK_COUNT]) {
-        fb.draw_str(1, 2, "TRACK MIXER & SEND FX", theme::FG_DIM, None);
-        fb.fill_rect(6, 33, 210, 1, theme::BORDER);
-        for t in 0..TRACK_COUNT {
-            let col = 2 + t * 4;
-            let is_cur = self.mixer_col == t;
-            // Meter bar (80px tall from y=45..125)
-            let bx = col * 6;
-            fb.fill_rect(bx, 45, 16, 80, theme::BG_BAR);
-            let h_vol = ((project.mixer.track_volume[t] as usize) * 80) / 255;
-            let bar_col = if project.mixer.track_muted[t] {
-                theme::MUTED
-            } else {
-                Color(46, 98, 160)
-            };
-            fb.fill_rect(bx + 2, 125 - h_vol, 12, h_vol, bar_col);
-            let h_pk = ((peaks[t].clamp(0.0, 1.0) * 80.0) as usize).min(80);
-            fb.fill_rect(bx + 5, 125 - h_pk, 6, h_pk, theme::PLAYHEAD);
-
-            fb.draw_str(
-                col,
-                13,
-                &format!("{:02X}", project.mixer.track_volume[t]),
-                if is_cur { theme::CURSOR_FG } else { theme::FG },
-                if is_cur { Some(theme::CURSOR_BG) } else { None },
-            );
-            let flag = if project.mixer.track_muted[t] {
-                "M"
-            } else if project.mixer.track_solo[t] {
-                "S"
-            } else {
-                "-"
-            };
-            fb.draw_str(col, 14, &format!("T{}{}", t + 1, flag), theme::FG_DIM, None);
-        }
-
-        let fx_items = [
-            (8, "MASTER", format!("{:02X}", project.mixer.master_volume)),
-            (9, "CHO DP", format!("{:02X}", project.mixer.chorus_depth)),
-            (10, "DLY TM", format!("{:02} ST", project.mixer.delay_time)),
-            (11, "DLY FB", format!("{:02X}", project.mixer.delay_feedback)),
-            (12, "RVB SZ", format!("{:02X}", project.mixer.reverb_size)),
-            (13, "RVB DM", format!("{:02X}", project.mixer.reverb_damp)),
-        ];
-        for (i, (idx, name, val)) in fx_items.iter().enumerate() {
-            let y = 16 + i;
-            let is_cur = self.mixer_col == *idx;
-            fb.draw_str(2, y, name, theme::FG_DIM, None);
-            fb.draw_str(
-                10,
-                y,
-                val,
-                if is_cur { theme::CURSOR_FG } else { theme::ACCENT },
-                if is_cur { Some(theme::CURSOR_BG) } else { None },
-            );
-        }
-    }
-
-    fn render_project(&self, fb: &mut Framebuffer, project: &Project) {
-        fb.draw_str(1, 2, "DOMTRACKER PROJECT", theme::FG_DIM, None);
-        fb.fill_rect(6, 33, 210, 1, theme::BORDER);
-        let items = [
-            ("BPM", format!("{:3.0}", project.bpm)),
-            ("SAVE", "WRITE domtracker.dtr (PRESS Z/A)".to_string()),
-            ("LOAD", "LOAD  domtracker.dtr (PRESS Z/A)".to_string()),
-            ("DEMO", "RESET BUILT-IN BRAIDS + BREAKBEAT DEMO".to_string()),
-            ("INFO", "BRAIDS + WAVSYNTH + BEAT-SYNC SAMPLER".to_string()),
-        ];
-        for (i, (k, v)) in items.iter().enumerate() {
-            let y = 5 + i * 2;
-            let is_cur = self.project_row == i;
-            fb.draw_str(2, y, k, theme::FG_DIM, None);
-            fb.draw_str(
-                9,
-                y,
-                v,
-                if is_cur { theme::CURSOR_FG } else { theme::ACCENT },
-                if is_cur { Some(theme::CURSOR_BG) } else { None },
-            );
-        }
-        let _ = COLS;
-    }
-
-    fn render_fx_picker(&self, fb: &mut Framebuffer, project: &Project) {
-        // Full-screen high-contrast FX Command Picker (fits all 66 commands across 6 color-coded columns!)
-        fb.clear(Color(10, 12, 18));
-
-        // Top header bar (y = 0..19, optically centered at py = 6)
-        fb.fill_rect(0, 0, FB_W, 19, theme::BG_BAR);
-        fb.fill_rect(0, 19, FB_W, 1, theme::BORDER);
-        fb.draw_str_px(7, 6, "FX PICKER", theme::FG_HEADER, None);
-        fb.fill_rect(68, 6, 1, 8, theme::BORDER_HI);
-
-        let inst_kind = self.picker_inst_kind(project);
-        let ctx_label = match (self.fx_picker.in_table, self.fx_picker.resolved_inst, inst_kind) {
-            (true, Some(id), Some(kind)) => format!(
-                "TBL {:02X} FX{} | I{:02X} {}",
-                self.table_id,
-                self.fx_picker.fx_index + 1,
-                id,
-                kind.name()
-            ),
-            (true, _, _) => format!(
-                "TBL {:02X} FX{} | ANY INST",
-                self.table_id,
-                self.fx_picker.fx_index + 1
-            ),
-            (false, Some(id), Some(kind)) => format!(
-                "PHR {:02X} FX{} | I{:02X} {}",
-                self.phrase_id,
-                self.fx_picker.fx_index + 1,
-                id,
-                kind.name()
-            ),
-            (false, _, _) => format!(
-                "PHR {:02X} FX{} | ANY INST",
-                self.phrase_id,
-                self.fx_picker.fx_index + 1
-            ),
-        };
-        let ctx_color = match inst_kind {
-            Some(InstrumentKind::Sampler) => theme::ACCENT_2,
-            Some(InstrumentKind::Macrosynth) | Some(InstrumentKind::Wavsynth) => theme::ACCENT,
-            Some(InstrumentKind::None) => theme::MUTED,
-            None => theme::FG_DIM,
-        };
-        fb.draw_str_px(76, 6, &ctx_label, ctx_color, None);
-
-        // 6 Category columns across 53 cols (x-positions in character cells)
-        const COL_X: [usize; 6] = [1, 10, 19, 28, 37, 45];
-        const CAT_COLORS: [Color; 6] = [
-            Color(110, 224, 255), // SEQ: Cyan
-            Color(138, 240, 148), // PT/SM: Mint
-            Color(255, 210, 96),  // MIX: Gold
-            Color(216, 148, 255), // SYNTH: Violet
-            Color(255, 162, 88),  // RL:TM: Orange
-            Color(255, 122, 178), // RL:CL: Coral
-        ];
-        const GREYED_OUT: Color = Color(50, 56, 70);
-        const DISQ_CURSOR_BG: Color = Color(86, 36, 44);
-        const DISQ_CURSOR_FG: Color = Color(210, 140, 148);
-
-        for (ci, &cat) in FxCategory::ALL.iter().enumerate() {
-            let cx = COL_X[ci];
-            let px_col = cx * 6;
-            let is_active_col = ci == self.fx_picker.cat_idx;
-
-            // Subtle column highlight behind the active category
-            if is_active_col {
-                let col_px = px_col.saturating_sub(5);
-                fb.fill_rect(col_px, 20, 48, 179, Color(15, 19, 28));
-                fb.fill_rect(col_px, 32, 48, 1, CAT_COLORS[ci]);
-            }
-
-            // Category header (py = 23, cleanly spaced below header divider)
-            fb.draw_str_px(
-                px_col,
-                23,
-                cat.short_title(),
-                if is_active_col {
-                    CAT_COLORS[ci]
-                } else {
-                    Color(
-                        CAT_COLORS[ci].0 / 2 + 25,
-                        CAT_COLORS[ci].1 / 2 + 25,
-                        CAT_COLORS[ci].2 / 2 + 25,
-                    )
-                },
-                None,
-            );
-
-            // Command entries (py = 36 + ri * 9, fits all 17 items cleanly inside y=36..190!)
-            let cmds = FxCmd::in_category(cat);
-            for (ri, &cmd) in cmds.iter().enumerate() {
-                let py = 36 + ri * 9;
-                if py + 8 > 196 {
-                    break;
-                }
-                let avail = cmd.check_available(inst_kind, self.fx_picker.in_table).is_ok();
-                let is_cur = is_active_col && ri == self.fx_picker.row_idx;
-                let is_orig = cmd == self.fx_picker.original_cmd && cmd != FxCmd::None;
-
-                let (fg, bg) = if is_cur {
-                    if avail {
-                        (theme::CURSOR_FG, Some(theme::CURSOR_BG))
-                    } else {
-                        (DISQ_CURSOR_FG, Some(DISQ_CURSOR_BG))
-                    }
-                } else if !avail {
-                    (GREYED_OUT, None)
-                } else if is_orig {
-                    (theme::PLAYHEAD, None)
-                } else {
-                    (theme::FG, None)
-                };
-
-                if is_cur {
-                    let marker = if avail { ">" } else { "X" };
-                    fb.draw_str_px(
-                        px_col.saturating_sub(6),
-                        py,
-                        marker,
-                        if avail { CAT_COLORS[ci] } else { theme::MUTED },
-                        None,
-                    );
-                } else if is_orig {
-                    fb.draw_str_px(px_col.saturating_sub(6), py, "*", theme::PLAYHEAD, None);
-                }
-                fb.draw_str_px(px_col, py, cmd.code(), fg, bg);
-            }
-        }
-
-        // Bottom inspector card (y = 198..240)
-        fb.fill_rect(0, 198, FB_W, 1, theme::BORDER);
-        fb.fill_rect(0, 199, FB_W, 41, theme::BG_BAR);
-
-        let selected = self.picker_selected_cmd();
-        let cat = selected.category();
-        let avail = selected.check_available(inst_kind, self.fx_picker.in_table);
-
-        fb.draw_str_px(
-            7,
-            204,
-            selected.code(),
-            if avail.is_ok() {
-                CAT_COLORS[self.fx_picker.cat_idx]
-            } else {
-                theme::MUTED
-            },
-            None,
-        );
-        fb.draw_str_px(34, 204, cat.full_title(), theme::FG_DIM, None);
-
-        match avail {
-            Ok(()) => {
-                let tag = if selected == FxCmd::None {
-                    "[CLEAR SLOT]".to_string()
-                } else {
-                    format!("[OK  DEF:{:02X}]", selected.default_val())
-                };
-                let tx = FB_W.saturating_sub(7 + tag.len() * 6);
-                fb.draw_str_px(tx, 204, &tag, theme::PLAYHEAD, None);
-            }
-            Err(reason) => {
-                let tag = format!("[DISABLED: {}]", reason);
-                let tx = FB_W.saturating_sub(7 + tag.len() * 6);
-                fb.draw_str_px(tx, 204, &tag, theme::MUTED, None);
-            }
-        }
-
-        fb.draw_str_px(
-            7,
-            216,
-            selected.help(),
-            if avail.is_ok() { theme::FG } else { theme::FG_DIM },
-            None,
-        );
-        fb.draw_str_px(
-            7,
-            229,
-            "HOLD Z+DPAD:SELECT  RELEASE Z:APPLY  X:CLEAR",
-            theme::FG_DIM,
-            None,
-        );
-    }
-
-    fn render_sample_browser(&self, fb: &mut Framebuffer) {
-        fb.clear(theme::BG);
-
-        // Top header bar (y = 0..19)
-        fb.fill_rect(0, 0, FB_W, 19, theme::BG_BAR);
-        fb.fill_rect(0, 19, FB_W, 1, theme::BORDER);
-        fb.draw_str_px(7, 6, "SAMPLES", theme::FG_HEADER, None);
-        fb.fill_rect(54, 6, 1, 8, theme::BORDER_HI);
-        fb.draw_str_px(
-            61,
-            6,
-            &format!("I{:02X}", self.sample_browser.target_inst),
-            theme::ACCENT,
-            None,
-        );
-
-        // Truncated current directory path on the right
-        let dir_str = self.sample_browser.dir.to_string_lossy();
-        let max_chars = 35usize;
-        let display_dir = if dir_str.len() > max_chars {
-            format!("...{}", &dir_str[dir_str.len() - (max_chars - 3)..])
-        } else {
-            dir_str.into_owned()
-        };
-        fb.draw_str_px(86, 6, &display_dir, theme::FG_DIM, None);
-
-        // Scrollable entry list (16 visible rows, y = 26..186, step = 10px)
-        const VISIBLE: usize = 16;
-        if let Some(ref err) = self.sample_browser.error {
-            fb.draw_str_px(12, 40, err, theme::MUTED, None);
-        } else if self.sample_browser.entries.is_empty() {
-            fb.draw_str_px(12, 40, "EMPTY DIRECTORY", theme::FG_DIM, None);
-        } else {
-            let total = self.sample_browser.entries.len();
-            let has_wav = self.sample_browser.entries.iter().any(|e| !e.is_dir);
-
-            for i in 0..VISIBLE {
-                let idx = self.sample_browser.scroll + i;
-                if idx >= total {
-                    break;
-                }
-                let ent = &self.sample_browser.entries[idx];
-                let py = 26 + i * 10;
-                let is_cur = idx == self.sample_browser.cursor;
-
-                if is_cur {
-                    fb.fill_rect(6, py.saturating_sub(1), FB_W - 18, 9, theme::CURSOR_BG);
-                } else if i % 4 == 0 {
-                    fb.fill_rect(6, py.saturating_sub(1), FB_W - 18, 9, theme::BG_ROW_ALT);
-                }
-
-                let badge = if ent.is_parent {
-                    "UP "
-                } else if ent.is_dir {
-                    "DIR"
-                } else {
-                    "WAV"
-                };
-                let badge_col = if is_cur {
-                    theme::CURSOR_FG
-                } else if ent.is_dir {
-                    theme::ACCENT
-                } else {
-                    theme::ACCENT_2
-                };
-                fb.draw_str_px(10, py, badge, badge_col, None);
-
-                let max_name = 34usize;
-                let short_name: String = if ent.name.len() > max_name {
-                    format!("{}...", &ent.name[..max_name - 3])
-                } else {
-                    ent.name.clone()
-                };
-                let name_col = if is_cur {
-                    theme::CURSOR_FG
-                } else if ent.is_dir {
-                    theme::FG
-                } else {
-                    Color(232, 238, 248)
-                };
-                fb.draw_str_px(34, py, &short_name, name_col, None);
-
-                if !ent.is_dir {
-                    let sz = if ent.size_bytes >= 1024 * 1024 {
-                        format!("{:.1}M", ent.size_bytes as f64 / (1024.0 * 1024.0))
-                    } else {
-                        format!("{}K", (ent.size_bytes / 1024).max(1))
-                    };
-                    let sx = FB_W.saturating_sub(14 + sz.len() * 6);
-                    fb.draw_str_px(
-                        sx,
-                        py,
-                        &sz,
-                        if is_cur { theme::CURSOR_FG } else { theme::FG_DIM },
-                        None,
-                    );
-                }
-            }
-
-            if !has_wav {
-                fb.draw_str_px(10, 188, "NO .WAV FILES HERE - ENTER A DIR", theme::FG_DIM, None);
-            }
-
-            // Crisp 3px right scrollbar when entries overflow
-            if total > VISIBLE {
-                let track_y = 26usize;
-                let track_h = 160usize;
-                fb.fill_rect(FB_W - 8, track_y, 2, track_h, theme::BORDER);
-                let thumb_h = ((VISIBLE * track_h) / total).max(12);
-                let max_scroll = total - VISIBLE;
-                let thumb_y =
-                    track_y + (self.sample_browser.scroll * (track_h - thumb_h)) / max_scroll.max(1);
-                fb.fill_rect(FB_W - 8, thumb_y, 2, thumb_h, theme::FG_HEADER);
-            }
-        }
-
-        // Bottom inspector card (y = 198..240)
-        fb.fill_rect(0, 198, FB_W, 1, theme::BORDER);
-        fb.fill_rect(0, 199, FB_W, 41, theme::BG_BAR);
-
-        if let Some(ent) = self.sample_browser.selected() {
-            let kind_lbl = if ent.is_parent {
-                "PARENT FOLDER"
-            } else if ent.is_dir {
-                "FOLDER (Z/RT TO OPEN)"
-            } else {
-                "WAV SAMPLE (RT/R1:PREVIEW  Z:LOAD)"
-            };
-            fb.draw_str_px(
-                7,
-                204,
-                kind_lbl,
-                if ent.is_dir { theme::ACCENT } else { theme::ACCENT_2 },
-                None,
-            );
-            let short: String = ent.name.chars().take(50).collect();
-            fb.draw_str_px(7, 215, &short, theme::FG, None);
-        }
-        fb.draw_str_px(
-            7,
-            228,
-            "UP/DN:MOVE  LT:UP  RT/R1:PLAY  Z:LOAD  X:BACK",
-            theme::FG_DIM,
-            None,
-        );
-    }
 }
