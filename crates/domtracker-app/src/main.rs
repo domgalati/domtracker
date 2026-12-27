@@ -32,8 +32,10 @@ unsafe extern "C" fn audio_callback(userdata: *mut c_void, stream: *mut u8, len:
     // Enable hardware FTZ + DAZ on x86_64 so subnormal filter tails can never cause CPU spikes.
     #[cfg(target_arch = "x86_64")]
     {
-        let mxcsr = std::arch::x86_64::_mm_getcsr();
-        std::arch::x86_64::_mm_setcsr(mxcsr | 0x8040);
+        let mut mxcsr: u32 = 0;
+        std::arch::asm!("stmxcsr [{}]", in(reg) &mut mxcsr, options(nostack));
+        mxcsr |= 0x8040;
+        std::arch::asm!("ldmxcsr [{}]", in(reg) &mxcsr, options(nostack));
     }
 
     let shared = &*(userdata as *const Mutex<SharedState>);
