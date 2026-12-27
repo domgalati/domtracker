@@ -1,4 +1,4 @@
-//! Crisp 5x7 ASCII bitmap pixel font + software RGBA8888 framebuffer (320x240).
+//! Crisp 5x7 ASCII + 3x5 micro pixel fonts and software RGBA8888 framebuffer (320x240).
 
 pub const FB_W: usize = 320;
 pub const FB_H: usize = 240;
@@ -12,22 +12,26 @@ pub struct Color(pub u8, pub u8, pub u8);
 
 pub mod theme {
     use super::Color;
-    // Dirtywave M8-inspired dark high-contrast palette (crisp on handheld IPS screens)
-    pub const BG: Color = Color(12, 14, 20);
-    pub const BG_BAR: Color = Color(20, 24, 34);
-    pub const BG_ROW_ALT: Color = Color(17, 20, 28);
-    pub const FG: Color = Color(218, 226, 242);
-    pub const FG_DIM: Color = Color(92, 104, 128);
-    pub const FG_HEADER: Color = Color(110, 224, 255);
-    pub const ACCENT: Color = Color(255, 198, 72);
-    pub const ACCENT_2: Color = Color(138, 240, 148);
-    pub const FX_COLOR: Color = Color(255, 130, 178);
-    pub const CURSOR_BG: Color = Color(58, 136, 255);
+    // Refined matte hardware OLED/IPS palette (high legibility, low visual noise)
+    pub const BG: Color = Color(10, 11, 15);
+    pub const BG_BAR: Color = Color(14, 16, 22);
+    pub const BG_CARD: Color = Color(13, 15, 21);
+    pub const BG_ROW_ALT: Color = Color(14, 16, 22);
+    pub const FG: Color = Color(224, 229, 238);
+    pub const FG_DIM: Color = Color(80, 89, 108);
+    pub const FG_MUTED: Color = Color(52, 59, 74);
+    pub const FG_HEADER: Color = Color(116, 212, 238);
+    pub const ACCENT: Color = Color(240, 188, 92);
+    pub const ACCENT_2: Color = Color(118, 220, 164);
+    pub const FX_COLOR: Color = Color(236, 128, 170);
+    pub const CURSOR_BG: Color = Color(46, 112, 212);
     pub const CURSOR_FG: Color = Color(255, 255, 255);
-    pub const PLAYHEAD: Color = Color(102, 242, 152);
-    pub const MUTED: Color = Color(235, 86, 102);
-    pub const SCOPE: Color = Color(110, 240, 210);
-    pub const BORDER: Color = Color(42, 50, 70);
+    pub const PLAYHEAD: Color = Color(108, 232, 160);
+    pub const MUTED: Color = Color(224, 92, 108);
+    pub const SCOPE_TRACE: Color = Color(48, 168, 162);
+    pub const SCOPE_FILL: Color = Color(24, 72, 76);
+    pub const BORDER: Color = Color(30, 36, 48);
+    pub const BORDER_HI: Color = Color(54, 66, 88);
 }
 
 pub struct Framebuffer {
@@ -67,6 +71,22 @@ impl Framebuffer {
         }
     }
 
+    /// Alpha-blends `c` onto the existing pixel (`alpha` in `0..=255`).
+    #[inline]
+    pub fn blend_pixel(&mut self, x: usize, y: usize, c: Color, alpha: u8) {
+        if x < FB_W && y < FB_H {
+            let idx = (y * FB_W + x) * 4;
+            let a = alpha as u16;
+            let inv = 255 - a;
+            self.pixels[idx] = ((self.pixels[idx] as u16 * inv + c.0 as u16 * a) / 255) as u8;
+            self.pixels[idx + 1] =
+                ((self.pixels[idx + 1] as u16 * inv + c.1 as u16 * a) / 255) as u8;
+            self.pixels[idx + 2] =
+                ((self.pixels[idx + 2] as u16 * inv + c.2 as u16 * a) / 255) as u8;
+            self.pixels[idx + 3] = 255;
+        }
+    }
+
     pub fn fill_rect(&mut self, x: usize, y: usize, w: usize, h: usize, c: Color) {
         let x_end = (x + w).min(FB_W);
         let y_end = (y + h).min(FB_H);
@@ -82,11 +102,53 @@ impl Framebuffer {
         }
     }
 
+    pub fn draw_rect_outline(&mut self, x: usize, y: usize, w: usize, h: usize, c: Color) {
+        if w == 0 || h == 0 {
+            return;
+        }
+        self.fill_rect(x, y, w, 1, c);
+        self.fill_rect(x, y + h - 1, w, 1, c);
+        self.fill_rect(x, y, 1, h, c);
+        self.fill_rect(x + w - 1, y, 1, h, c);
+    }
+
     pub fn draw_line_v(&mut self, x: usize, y0: usize, y1: usize, c: Color) {
         let lo = y0.min(y1).min(FB_H - 1);
         let hi = y0.max(y1).min(FB_H - 1);
         for y in lo..=hi {
             self.set_pixel(x, y, c);
+        }
+    }
+
+    pub fn blend_line_v(&mut self, x: usize, y0: usize, y1: usize, c: Color, alpha: u8) {
+        let lo = y0.min(y1).min(FB_H - 1);
+        let hi = y0.max(y1).min(FB_H - 1);
+        for y in lo..=hi {
+            self.blend_pixel(x, y, c, alpha);
+        }
+    }
+
+    pub fn draw_char_px(&mut self, px: usize, py: usize, ch: char, fg: Color, bg: Option<Color>) {
+        if let Some(b) = bg {
+            self.fill_rect(px, py.saturating_sub(1), CELL_W, 9, b);
+        }
+        let glyph = glyph_5x7(ch);
+        for (gy, &bits) in glyph.iter().enumerate() {
+            for gx in 0..5 {
+                if (bits & (1 << (4 - gx))) != 0 {
+                    self.set_pixel(px + gx, py + gy, fg);
+                }
+            }
+        }
+    }
+
+    pub fn draw_str_px(&mut self, px: usize, py: usize, s: &str, fg: Color, bg: Option<Color>) {
+        for (i, ch) in s.chars().enumerate() {
+            let x = px + i * CELL_W;
+            if x + 5 > FB_W {
+                break;
+            }
+            self.draw_char_px(x, py, ch, fg, bg);
         }
     }
 
@@ -114,6 +176,33 @@ impl Framebuffer {
             }
             self.draw_char(c, row, ch, fg, bg);
         }
+    }
+
+    /// Ultra-crisp 3x5 micro glyph renderer for compact hardware badges & screen map nodes.
+    pub fn draw_micro_char(&mut self, px: usize, py: usize, ch: char, fg: Color) {
+        let g = glyph_3x5(ch);
+        for (gy, &bits) in g.iter().enumerate() {
+            for gx in 0..3 {
+                if (bits & (1 << (2 - gx))) != 0 {
+                    self.set_pixel(px + gx, py + gy, fg);
+                }
+            }
+        }
+    }
+}
+
+fn glyph_3x5(ch: char) -> [u8; 5] {
+    match ch.to_ascii_uppercase() {
+        'S' => [0b011, 0b100, 0b010, 0b001, 0b110],
+        'C' => [0b011, 0b100, 0b100, 0b100, 0b011],
+        'P' => [0b110, 0b101, 0b110, 0b100, 0b100],
+        'I' => [0b111, 0b010, 0b010, 0b010, 0b111],
+        'T' => [0b111, 0b010, 0b010, 0b010, 0b010],
+        'G' => [0b011, 0b100, 0b101, 0b101, 0b011],
+        'M' => [0b101, 0b111, 0b111, 0b101, 0b101],
+        'R' => [0b110, 0b101, 0b110, 0b101, 0b101],
+        'F' => [0b111, 0b100, 0b110, 0b100, 0b100],
+        _ => [0; 5],
     }
 }
 

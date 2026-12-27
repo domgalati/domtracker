@@ -983,47 +983,87 @@ impl UiState {
     ) {
         fb.clear(theme::BG);
 
-        // Top header bar (rows 0..2 = 20px)
+        // --- Full-width Header Bar (y = 0..20) with Background Waveform ---
         fb.fill_rect(0, 0, FB_W, 20, theme::BG_BAR);
-        fb.draw_str(1, 0, self.screen.title(), theme::FG_HEADER, None);
-        let id_str = match self.screen {
-            Screen::Chain => format!(" {:02X}", self.chain_id),
-            Screen::Phrase => format!(" {:02X}", self.phrase_id),
-            Screen::Instrument => format!(" {:02X}", self.inst_id),
-            Screen::Table => format!(" {:02X}", self.table_id),
-            Screen::Groove => format!(" {:02X}", self.groove_id),
-            _ => format!(" {}", project.name),
-        };
-        fb.draw_str(8, 0, &id_str, theme::ACCENT, None);
+        fb.fill_rect(0, 10, FB_W, 1, Color(19, 23, 32)); // subtle zero-crossing hairline
 
-        let play_tag = match play_mode {
-            PlayMode::Stopped => "STOP",
-            PlayMode::Song => "PLAY",
-            PlayMode::Chain { .. } => "CHN>",
-            PlayMode::Phrase { .. } => "PHR>",
-        };
-        let play_col = if play_mode == PlayMode::Stopped {
-            theme::FG_DIM
-        } else {
-            theme::PLAYHEAD
-        };
-        fb.draw_str(18, 0, play_tag, play_col, None);
-        fb.draw_str(
-            23,
-            0,
-            &format!("BPM:{:3.0}", project.bpm),
-            theme::FG,
-            None,
-        );
-
-        // Live M8-style waveform oscilloscope in top-right (x=196..316, y=2..18)
-        fb.fill_rect(196, 2, 120, 16, Color(8, 10, 15));
-        for x in 0..120usize {
-            let si = (x * SCOPE_LEN) / 120;
-            let sample = scope[si].clamp(-1.0, 1.0);
-            let y = (10.0 - sample * 7.5).clamp(2.0, 17.0) as usize;
-            fb.set_pixel(196 + x, y, theme::SCOPE);
+        // Continuous full-width waveform trace behind all header text
+        let mut prev_y: usize = 10;
+        for x in 0..FB_W {
+            let pos = (x as f32 * (SCOPE_LEN - 1) as f32) / (FB_W - 1) as f32;
+            let i0 = pos.floor() as usize;
+            let i1 = (i0 + 1).min(SCOPE_LEN - 1);
+            let frac = pos - i0 as f32;
+            let s = ((scope[i0] * (1.0 - frac) + scope[i1] * frac) * 1.45).clamp(-1.0, 1.0);
+            let y = (10.0 - s * 8.5).clamp(1.0, 18.0).round() as usize;
+            if y != 10 {
+                fb.blend_line_v(x, 10, y, theme::SCOPE_FILL, 115);
+            }
+            if x > 0 {
+                fb.blend_line_v(x, prev_y, y, theme::SCOPE_TRACE, 175);
+            } else {
+                fb.blend_pixel(x, y, theme::SCOPE_TRACE, 175);
+            }
+            prev_y = y;
         }
+        fb.fill_rect(0, 20, FB_W, 1, theme::BORDER);
+
+        // Clean, optically centered header typography (py = 6 inside 20px bar)
+        let title = self.screen.title();
+        let mut x_cur = 7usize;
+        fb.draw_str_px(x_cur, 6, title, theme::FG_HEADER, None);
+        x_cur += title.len() * 6;
+
+        let sub_id: Option<String> = match self.screen {
+            Screen::Chain => Some(format!("{:02X}", self.chain_id)),
+            Screen::Phrase => Some(format!("{:02X}", self.phrase_id)),
+            Screen::Instrument => Some(format!("{:02X}", self.inst_id)),
+            Screen::Table => Some(format!("{:02X}", self.table_id)),
+            Screen::Groove => Some(format!("{:02X}", self.groove_id)),
+            _ => None,
+        };
+        if let Some(id) = sub_id {
+            x_cur += 5;
+            fb.draw_str_px(x_cur, 6, &id, theme::ACCENT, None);
+            x_cur += id.len() * 6;
+        }
+
+        // Subtle divider + project name
+        x_cur += 7;
+        fb.fill_rect(x_cur, 6, 1, 8, theme::BORDER_HI);
+        x_cur += 7;
+        let proj_col = if self.screen == Screen::Song {
+            theme::FG
+        } else {
+            Color(160, 170, 190)
+        };
+        fb.draw_str_px(x_cur, 6, &project.name, proj_col, None);
+
+        // Right-aligned transport + BPM cluster
+        let (play_tag, play_col, is_playing) = match play_mode {
+            PlayMode::Stopped => ("STOP", theme::FG_DIM, false),
+            PlayMode::Song => ("PLAY", theme::PLAYHEAD, true),
+            PlayMode::Chain { .. } => ("CHN", theme::PLAYHEAD, true),
+            PlayMode::Phrase { .. } => ("PHR", theme::PLAYHEAD, true),
+        };
+        // Status indicator dot/pip (symmetric 7px right margin matching left margin)
+        if is_playing {
+            // Tiny crisp 3x5 play arrow
+            fb.fill_rect(228, 7, 1, 5, play_col);
+            fb.fill_rect(229, 8, 1, 3, play_col);
+            fb.fill_rect(230, 9, 1, 1, play_col);
+        } else {
+            fb.fill_rect(228, 8, 3, 3, theme::FG_MUTED);
+        }
+        fb.draw_str_px(235, 6, play_tag, play_col, None);
+
+        // Vertical hairline between transport and BPM
+        fb.fill_rect(266, 6, 1, 8, theme::BORDER_HI);
+
+        // Right-aligned BPM readout (ends cleanly at x=313, matching 7px left margin)
+        let bpm_num = format!("{:3.0}", project.bpm);
+        fb.draw_str_px(274, 6, &bpm_num, theme::FG, None);
+        fb.draw_str_px(295, 6, "BPM", theme::FG_DIM, None);
 
         // Main view area (rows 2..20)
         match self.screen {
@@ -1043,19 +1083,20 @@ impl UiState {
             return;
         }
 
-        // Right-side M8 Screen Map Minimap (cols 42..53, rows 15..21)
+        // Compact hardware screen map in bottom-right corner
         self.render_minimap(fb);
 
-        // Bottom status & context help bar (rows 22..24)
-        fb.fill_rect(0, 220, FB_W, 20, theme::BG_BAR);
+        // Refined bottom status & context help bar (y = 217..240)
+        fb.fill_rect(0, 217, FB_W, 1, theme::BORDER);
+        fb.fill_rect(0, 218, FB_W, 22, theme::BG_BAR);
         let help = self.context_help(project);
-        fb.draw_str(1, 22, &help, theme::ACCENT_2, None);
+        fb.draw_str_px(7, 221, &help, theme::ACCENT_2, None);
         if self.status_ttl > 0 {
-            fb.draw_str(1, 23, &self.status_msg, theme::FG_DIM, None);
+            fb.draw_str_px(7, 231, &self.status_msg, theme::FG_DIM, None);
         } else {
-            fb.draw_str(
-                1,
-                23,
+            fb.draw_str_px(
+                7,
+                231,
                 "SHIFT+DPAD:MAP  Z+DPAD:EDIT  X+Z:CLR  SPC:PLAY",
                 theme::FG_DIM,
                 None,
@@ -1064,26 +1105,66 @@ impl UiState {
     }
 
     fn render_minimap(&self, fb: &mut Framebuffer) {
-        let map = [
-            (44, 16, "P", Screen::Project),
-            (48, 16, "G", Screen::Groove),
-            (42, 18, "S", Screen::Song),
-            (44, 18, "C", Screen::Chain),
-            (46, 18, "P", Screen::Phrase),
-            (48, 18, "I", Screen::Instrument),
-            (50, 18, "T", Screen::Table),
-            (46, 20, "M", Screen::Mixer),
+        // Compact 49x35 px hardware node-tile map in the bottom-right corner
+        let box_x = 264usize;
+        let box_y = 176usize;
+        let box_w = 49usize;
+        let box_h = 35usize;
+        fb.fill_rect(box_x, box_y, box_w, box_h, theme::BG_CARD);
+        fb.draw_rect_outline(box_x, box_y, box_w, box_h, theme::BORDER);
+
+        // 5x3 grid of 7x7 node tiles (step_x = 9, step_y = 10)
+        let ox = box_x + 4;
+        let oy = box_y + 4;
+        let pos = |col: usize, row: usize| -> (usize, usize) { (ox + col * 9, oy + row * 10) };
+
+        let nodes: [(usize, usize, char, Screen); 8] = [
+            (0, 0, 'P', Screen::Project),
+            (2, 0, 'G', Screen::Groove),
+            (0, 1, 'S', Screen::Song),
+            (1, 1, 'C', Screen::Chain),
+            (2, 1, 'P', Screen::Phrase),
+            (3, 1, 'I', Screen::Instrument),
+            (4, 1, 'T', Screen::Table),
+            (2, 2, 'M', Screen::Mixer),
         ];
-        fb.draw_str(42, 15, "MAP", theme::FG_DIM, None);
-        for (c, r, lbl, scr) in map {
-            let active = self.screen == scr;
-            fb.draw_str(
-                c,
-                r,
-                lbl,
-                if active { theme::CURSOR_FG } else { theme::FG_DIM },
-                if active { Some(theme::CURSOR_BG) } else { None },
-            );
+
+        // Draw crisp 1px circuit connectors between adjacent Shift+D-pad neighbors
+        let edges: [(Screen, Screen, usize, usize, usize, usize); 8] = [
+            // Top horizontal: Project <-> Groove
+            (Screen::Project, Screen::Groove, ox + 7, oy + 3, 11, 1),
+            // Main horizontal spine: S-C, C-P, P-I, I-T
+            (Screen::Song, Screen::Chain, ox + 7, oy + 13, 2, 1),
+            (Screen::Chain, Screen::Phrase, ox + 16, oy + 13, 2, 1),
+            (Screen::Phrase, Screen::Instrument, ox + 25, oy + 13, 2, 1),
+            (Screen::Instrument, Screen::Table, ox + 34, oy + 13, 2, 1),
+            // Vertical links: Project-Song, Groove-Phrase, Phrase-Mixer
+            (Screen::Project, Screen::Song, ox + 3, oy + 7, 1, 3),
+            (Screen::Groove, Screen::Phrase, ox + 21, oy + 7, 1, 3),
+            (Screen::Phrase, Screen::Mixer, ox + 21, oy + 17, 1, 3),
+        ];
+
+        for (a, b, ex, ey, ew, eh) in edges {
+            let lit = self.screen == a || self.screen == b;
+            let col = if lit {
+                Color(64, 118, 140)
+            } else {
+                Color(34, 40, 56)
+            };
+            fb.fill_rect(ex, ey, ew, eh, col);
+        }
+
+        // Draw 7x7 node tiles with centered 3x5 micro glyphs
+        for (nc, nr, ch, scr) in nodes {
+            let (nx, ny) = pos(nc, nr);
+            if self.screen == scr {
+                fb.fill_rect(nx, ny, 7, 7, theme::FG_HEADER);
+                fb.draw_micro_char(nx + 2, ny + 1, ch, theme::BG);
+            } else {
+                fb.fill_rect(nx, ny, 7, 7, Color(19, 22, 31));
+                fb.draw_rect_outline(nx, ny, 7, 7, Color(42, 50, 68));
+                fb.draw_micro_char(nx + 2, ny + 1, ch, Color(108, 120, 144));
+            }
         }
     }
 
@@ -1144,7 +1225,8 @@ impl UiState {
         project: &Project,
         playheads: &[TrackPlayhead; TRACK_COUNT],
     ) {
-        fb.draw_str(1, 2, "ROW  1   2   3   4   5   6   7   8", theme::FG_HEADER, None);
+        fb.draw_str(1, 2, "ROW  1   2   3   4   5   6   7   8", theme::FG_DIM, None);
+        fb.fill_rect(6, 33, 212, 1, theme::BORDER);
         for t in 0..TRACK_COUNT {
             if project.mixer.track_muted[t] {
                 fb.draw_str(5 + t * 4, 2, "M", theme::MUTED, None);
@@ -1159,7 +1241,7 @@ impl UiState {
             }
             let y = 4 + i;
             if i % 4 == 0 {
-                fb.fill_rect(0, y * 10, 235, 10, theme::BG_ROW_ALT);
+                fb.fill_rect(6, y * 10, 212, 10, theme::BG_ROW_ALT);
             }
             fb.draw_str(1, y, &format!("{:02X}", r), theme::FG_DIM, None);
             for t in 0..TRACK_COUNT {
@@ -1195,7 +1277,8 @@ impl UiState {
         project: &Project,
         playheads: &[TrackPlayhead; TRACK_COUNT],
     ) {
-        fb.draw_str(1, 2, "STEP  PHR  TRN", theme::FG_HEADER, None);
+        fb.draw_str(1, 2, "STEP  PHR  TRN", theme::FG_DIM, None);
+        fb.fill_rect(6, 33, 120, 1, theme::BORDER);
         let chain = &project.chains[self.chain_id as usize];
         for r in 0..CHAIN_STEPS {
             let y = 4 + r;
@@ -1248,14 +1331,15 @@ impl UiState {
             1,
             2,
             "ST NOTE VL IN FX1    FX2    FX3",
-            theme::FG_HEADER,
+            theme::FG_DIM,
             None,
         );
+        fb.fill_rect(6, 33, 210, 1, theme::BORDER);
         let ph = &project.phrases[self.phrase_id as usize];
         for r in 0..PHRASE_STEPS {
             let y = 4 + r;
             if r % 4 == 0 {
-                fb.fill_rect(0, y * 10, 248, 10, theme::BG_ROW_ALT);
+                fb.fill_rect(6, y * 10, 210, 10, theme::BG_ROW_ALT);
             }
             let row = ph.rows[r];
             let playing = playheads
@@ -1311,8 +1395,12 @@ impl UiState {
                 ),
                 (
                     19,
-                    format!("{:02X}", row.fx[0].val),
-                    if row.fx[0].is_empty() { theme::FG_DIM } else { theme::FG },
+                    if row.fx[0].is_empty() {
+                        "--".to_string()
+                    } else {
+                        format!("{:02X}", row.fx[0].val)
+                    },
+                    if row.fx[0].is_empty() { theme::FG_MUTED } else { theme::FG },
                 ),
                 (
                     22,
@@ -1321,8 +1409,12 @@ impl UiState {
                 ),
                 (
                     26,
-                    format!("{:02X}", row.fx[1].val),
-                    if row.fx[1].is_empty() { theme::FG_DIM } else { theme::FG },
+                    if row.fx[1].is_empty() {
+                        "--".to_string()
+                    } else {
+                        format!("{:02X}", row.fx[1].val)
+                    },
+                    if row.fx[1].is_empty() { theme::FG_MUTED } else { theme::FG },
                 ),
                 (
                     29,
@@ -1331,8 +1423,12 @@ impl UiState {
                 ),
                 (
                     33,
-                    format!("{:02X}", row.fx[2].val),
-                    if row.fx[2].is_empty() { theme::FG_DIM } else { theme::FG },
+                    if row.fx[2].is_empty() {
+                        "--".to_string()
+                    } else {
+                        format!("{:02X}", row.fx[2].val)
+                    },
+                    if row.fx[2].is_empty() { theme::FG_MUTED } else { theme::FG },
                 ),
             ];
 
@@ -1402,9 +1498,10 @@ impl UiState {
             1,
             2,
             &format!("INSTRUMENT {:02X}  {}", self.inst_id, inst.name),
-            theme::FG_HEADER,
+            theme::FG_DIM,
             None,
         );
+        fb.fill_rect(6, 33, 210, 1, theme::BORDER);
 
         for (i, (label, val)) in rows.iter().enumerate() {
             let y = 4 + i;
@@ -1421,7 +1518,8 @@ impl UiState {
     }
 
     fn render_table(&self, fb: &mut Framebuffer, project: &Project) {
-        fb.draw_str(1, 2, "ST TRN VL FX1    FX2    FX3", theme::FG_HEADER, None);
+        fb.draw_str(1, 2, "ST TRN VL FX1    FX2    FX3", theme::FG_DIM, None);
+        fb.fill_rect(6, 33, 210, 1, theme::BORDER);
         let tbl = &project.tables[self.table_id as usize];
         for r in 0..TABLE_STEPS {
             let y = 4 + r;
@@ -1458,7 +1556,8 @@ impl UiState {
     }
 
     fn render_groove(&self, fb: &mut Framebuffer, project: &Project) {
-        fb.draw_str(1, 2, "STEP  TICKS", theme::FG_HEADER, None);
+        fb.draw_str(1, 2, "STEP  TICKS", theme::FG_DIM, None);
+        fb.fill_rect(6, 33, 96, 1, theme::BORDER);
         let g = &project.grooves[self.groove_id as usize];
         for r in 0..16 {
             let y = 4 + r;
@@ -1480,7 +1579,8 @@ impl UiState {
     }
 
     fn render_mixer(&self, fb: &mut Framebuffer, project: &Project, peaks: &[f32; TRACK_COUNT]) {
-        fb.draw_str(1, 2, "TRACK MIXER & SEND FX", theme::FG_HEADER, None);
+        fb.draw_str(1, 2, "TRACK MIXER & SEND FX", theme::FG_DIM, None);
+        fb.fill_rect(6, 33, 210, 1, theme::BORDER);
         for t in 0..TRACK_COUNT {
             let col = 2 + t * 4;
             let is_cur = self.mixer_col == t;
@@ -1537,7 +1637,8 @@ impl UiState {
     }
 
     fn render_project(&self, fb: &mut Framebuffer, project: &Project) {
-        fb.draw_str(1, 2, "DOMTRACKER PROJECT", theme::FG_HEADER, None);
+        fb.draw_str(1, 2, "DOMTRACKER PROJECT", theme::FG_DIM, None);
+        fb.fill_rect(6, 33, 210, 1, theme::BORDER);
         let items = [
             ("BPM", format!("{:3.0}", project.bpm)),
             ("SAVE", "WRITE domtracker.dtr (PRESS Z/A)".to_string()),
@@ -1564,10 +1665,11 @@ impl UiState {
         // Full-screen high-contrast FX Command Picker (fits all 66 commands across 6 color-coded columns!)
         fb.clear(Color(10, 12, 18));
 
-        // Top header bar (row 0..2, 18 px)
-        fb.fill_rect(0, 0, FB_W, 18, theme::BG_BAR);
-        fb.fill_rect(0, 18, FB_W, 1, theme::BORDER);
-        fb.draw_str(1, 0, "FX PICKER", theme::FG_HEADER, None);
+        // Top header bar (y = 0..19, optically centered at py = 6)
+        fb.fill_rect(0, 0, FB_W, 19, theme::BG_BAR);
+        fb.fill_rect(0, 19, FB_W, 1, theme::BORDER);
+        fb.draw_str_px(7, 6, "FX PICKER", theme::FG_HEADER, None);
+        fb.fill_rect(68, 6, 1, 8, theme::BORDER_HI);
 
         let inst_kind = self.picker_inst_kind(project);
         let ctx_label = match (self.fx_picker.in_table, self.fx_picker.resolved_inst, inst_kind) {
@@ -1602,7 +1704,7 @@ impl UiState {
             Some(InstrumentKind::None) => theme::MUTED,
             None => theme::FG_DIM,
         };
-        fb.draw_str(13, 0, &ctx_label, ctx_color, None);
+        fb.draw_str_px(76, 6, &ctx_label, ctx_color, None);
 
         // 6 Category columns across 53 cols (x-positions in character cells)
         const COL_X: [usize; 6] = [1, 10, 19, 28, 37, 45];
@@ -1620,19 +1722,20 @@ impl UiState {
 
         for (ci, &cat) in FxCategory::ALL.iter().enumerate() {
             let cx = COL_X[ci];
+            let px_col = cx * 6;
             let is_active_col = ci == self.fx_picker.cat_idx;
 
             // Subtle column highlight behind the active category
             if is_active_col {
-                let col_px = cx.saturating_sub(1) * 6 + 3;
-                fb.fill_rect(col_px, 20, 48, 179, Color(16, 20, 30));
-                fb.fill_rect(col_px, 29, 48, 1, CAT_COLORS[ci]);
+                let col_px = px_col.saturating_sub(5);
+                fb.fill_rect(col_px, 20, 48, 179, Color(15, 19, 28));
+                fb.fill_rect(col_px, 32, 48, 1, CAT_COLORS[ci]);
             }
 
-            // Category header (row 2)
-            fb.draw_str(
-                cx,
-                2,
+            // Category header (py = 23, cleanly spaced below header divider)
+            fb.draw_str_px(
+                px_col,
+                23,
                 cat.short_title(),
                 if is_active_col {
                     CAT_COLORS[ci]
@@ -1646,11 +1749,11 @@ impl UiState {
                 None,
             );
 
-            // Command entries (rows 3..20, up to 17 entries — fits every single command with zero scroll!)
+            // Command entries (py = 36 + ri * 9, fits all 17 items cleanly inside y=36..190!)
             let cmds = FxCmd::in_category(cat);
             for (ri, &cmd) in cmds.iter().enumerate() {
-                let y = 3 + ri;
-                if y >= 20 {
+                let py = 36 + ri * 9;
+                if py + 8 > 196 {
                     break;
                 }
                 let avail = cmd.check_available(inst_kind, self.fx_picker.in_table).is_ok();
@@ -1673,31 +1776,31 @@ impl UiState {
 
                 if is_cur {
                     let marker = if avail { ">" } else { "X" };
-                    fb.draw_str(
-                        cx.saturating_sub(1),
-                        y,
+                    fb.draw_str_px(
+                        px_col.saturating_sub(6),
+                        py,
                         marker,
                         if avail { CAT_COLORS[ci] } else { theme::MUTED },
                         None,
                     );
                 } else if is_orig {
-                    fb.draw_str(cx.saturating_sub(1), y, "*", theme::PLAYHEAD, None);
+                    fb.draw_str_px(px_col.saturating_sub(6), py, "*", theme::PLAYHEAD, None);
                 }
-                fb.draw_str(cx, y, cmd.code(), fg, bg);
+                fb.draw_str_px(px_col, py, cmd.code(), fg, bg);
             }
         }
 
-        // Bottom inspector card (rows 20..24 = 40 px)
-        fb.fill_rect(0, 199, FB_W, 1, theme::BORDER);
-        fb.fill_rect(0, 200, FB_W, 40, theme::BG_BAR);
+        // Bottom inspector card (y = 198..240)
+        fb.fill_rect(0, 198, FB_W, 1, theme::BORDER);
+        fb.fill_rect(0, 199, FB_W, 41, theme::BG_BAR);
 
         let selected = self.picker_selected_cmd();
         let cat = selected.category();
         let avail = selected.check_available(inst_kind, self.fx_picker.in_table);
 
-        fb.draw_str(
-            1,
-            20,
+        fb.draw_str_px(
+            7,
+            204,
             selected.code(),
             if avail.is_ok() {
                 CAT_COLORS[self.fx_picker.cat_idx]
@@ -1706,7 +1809,7 @@ impl UiState {
             },
             None,
         );
-        fb.draw_str(6, 20, cat.full_title(), theme::FG_DIM, None);
+        fb.draw_str_px(34, 204, cat.full_title(), theme::FG_DIM, None);
 
         match avail {
             Ok(()) => {
@@ -1715,23 +1818,26 @@ impl UiState {
                 } else {
                     format!("[OK  DEF:{:02X}]", selected.default_val())
                 };
-                fb.draw_str(36, 20, &tag, theme::PLAYHEAD, None);
+                let tx = FB_W.saturating_sub(7 + tag.len() * 6);
+                fb.draw_str_px(tx, 204, &tag, theme::PLAYHEAD, None);
             }
             Err(reason) => {
-                fb.draw_str(28, 20, &format!("[DISABLED: {}]", reason), theme::MUTED, None);
+                let tag = format!("[DISABLED: {}]", reason);
+                let tx = FB_W.saturating_sub(7 + tag.len() * 6);
+                fb.draw_str_px(tx, 204, &tag, theme::MUTED, None);
             }
         }
 
-        fb.draw_str(
-            1,
-            21,
+        fb.draw_str_px(
+            7,
+            216,
             selected.help(),
             if avail.is_ok() { theme::FG } else { theme::FG_DIM },
             None,
         );
-        fb.draw_str(
-            1,
-            23,
+        fb.draw_str_px(
+            7,
+            229,
             "HOLD Z+DPAD:SELECT  RELEASE Z:APPLY  X:CLEAR",
             theme::FG_DIM,
             None,

@@ -159,16 +159,65 @@ fn run_headless_render(project: &Project, out_path: &PathBuf, secs: f32) -> Resu
     Ok(())
 }
 
+fn write_ppm(path: &std::path::Path, pixels: &[u8], w: usize, h: usize) -> std::io::Result<()> {
+    let mut out = format!("P6\n{} {}\n255\n", w, h).into_bytes();
+    out.reserve(w * h * 3);
+    for px in pixels.chunks_exact(4) {
+        out.push(px[0]);
+        out.push(px[1]);
+        out.push(px[2]);
+    }
+    std::fs::write(path, out)
+}
+
+fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut engine = AudioEngine::new(SAMPLE_RATE);
+    engine.start_song(project, 0);
+    // Advance ~1200 frames right into the opening kick + Braids bass transient so the header scope shines!
+    let mut audio = vec![0.0f32; 1200 * 2];
+    engine.render(project, &mut audio);
+
+    let mut fb = Framebuffer::new();
+    let mut ui = UiState::default();
+    let heads = engine.playheads();
+
+    // 1. Song screen while playing
+    ui.render(&mut fb, project, engine.sequencer.mode, &heads, &engine.track_peaks, &engine.scope);
+    write_ppm(&dir.join("song.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
+
+    // 2. Phrase 05 screen while playing
+    ui.screen = domtracker_ui::state::Screen::Phrase;
+    ui.phrase_id = 5;
+    ui.phrase_row = 12;
+    ui.phrase_col = 5;
+    ui.render(&mut fb, project, engine.sequencer.mode, &heads, &engine.track_peaks, &engine.scope);
+    write_ppm(&dir.join("phrase.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
+
+    // 3. Hold-Z FX Picker on Phrase 05 (Sampler -> Synth commands greyed out!)
+    let mut proj_copy = project.clone();
+    ui.set_button(Button::Edit, true, &mut proj_copy);
+    ui.render(&mut fb, &proj_copy, engine.sequencer.mode, &heads, &engine.track_peaks, &engine.scope);
+    write_ppm(&dir.join("fx_picker.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
+
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     let mut project_path = PathBuf::from(DEFAULT_PROJECT_FILE);
     let mut render_out: Option<(PathBuf, f32)> = None;
     let mut custom_sample: Option<PathBuf> = None;
     let mut max_frames: Option<u32> = None;
+    let mut dump_dir: Option<PathBuf> = None;
 
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--dump-ui" if i + 1 < args.len() => {
+                dump_dir = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
             "--render" if i + 1 < args.len() => {
                 let path = PathBuf::from(&args[i + 1]);
                 let secs = args
@@ -229,6 +278,14 @@ fn main() {
             }
             Err(e) => eprintln!("Failed to load WAV {}: {e}", wav_path.display()),
         }
+    }
+
+    if let Some(dir) = dump_dir {
+        if let Err(e) = dump_ui_screens(&project, &dir) {
+            eprintln!("UI dump failed: {e}");
+            std::process::exit(1);
+        }
+        return;
     }
 
     if let Some((out_path, secs)) = render_out {
