@@ -1,5 +1,7 @@
 //! Song, Chain, Phrase, Table, Groove, and Instrument data model (LSDJ/M8 lineage + Renoise features).
 
+use std::sync::Arc;
+
 use crate::fx::FxSlot;
 
 pub const TRACK_COUNT: usize = 8;
@@ -514,7 +516,7 @@ impl Default for MixerSettings {
 pub struct SampleBuffer {
     pub name: String,
     pub sample_rate: u32,
-    pub data: Vec<f32>, // mono or interleaved? Let's store stereo pairs [L, R, L, R...]!
+    pub data: Arc<Vec<f32>>, // interleaved stereo [L, R, L, R...] shared via Arc for O(1) snapshot clones
 }
 
 impl SampleBuffer {
@@ -531,7 +533,7 @@ impl SampleBuffer {
         Self {
             name: name.into(),
             sample_rate,
-            data,
+            data: Arc::new(data),
         }
     }
 }

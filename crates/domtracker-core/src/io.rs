@@ -359,7 +359,7 @@ pub fn load_wav(path: &Path) -> io::Result<SampleBuffer> {
     Ok(SampleBuffer {
         name,
         sample_rate,
-        data: out,
+        data: std::sync::Arc::new(out),
     })
 }
 

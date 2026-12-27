@@ -456,6 +456,19 @@ impl RollerRack {
             || self.reverb_throw_target > 0.0
     }
 
+    #[inline]
+    fn is_completely_idle(&self) -> bool {
+        self.current.kind == TimeEffect::None
+            && self.switch_fade_left == 0
+            && self.preamp.drive_db <= 0.0
+            && self.preamp.tone < 1e-6
+            && self.echo_throw_target == 0.0
+            && self.echo_throw_amt == 0.0
+            && self.reverb_throw_target == 0.0
+            && self.reverb_throw_amt == 0.0
+            && !self.colour.iter().any(|c| c.active || c.amount > 0.0)
+    }
+
     /// Applies a latched Roller tracker command (`val == 0` disables that effect; `FXO` clears all).
     pub fn apply_command(&mut self, cmd: FxCmd, val: u8, bpm: f32) {
         let spb = self.sr * 60.0 / (bpm.max(40.0) as f64);
@@ -1015,7 +1028,8 @@ impl RollerRack {
             ColourSlot::Drive if amt <= 0.0 => {
                 let a = (1.0 - (-1.0 / (0.25 * self.sr)).exp()) as f32;
                 let pwr = *l * *l + *r * *r;
-                self.colour[idx].env_in += a * (pwr - self.colour[idx].env_in);
+                let next = self.colour[idx].env_in + a * (pwr - self.colour[idx].env_in);
+                self.colour[idx].env_in = if next.abs() < 1e-20 { 0.0 } else { next };
             }
             _ => {}
         }
@@ -1305,12 +1319,19 @@ impl RollerRack {
         bpm: f32,
         beats: f64,
     ) -> [f32; 6] {
-        let spb = self.sr * 60.0 / (bpm.max(40.0) as f64);
-
         // Always record into history buffer so Time FX capture seamlessly
         let w_idx = (self.now as usize) & self.hist_mask;
         self.hist_l[w_idx] = in_l;
         self.hist_r[w_idx] = in_r;
+
+        // Fast-path bypass when no Roller FX are active or fading out:
+        // skips all 14 colour processors & prevents subnormal/denormal spikes on silent tracks!
+        if self.is_completely_idle() {
+            self.now += 1;
+            return [in_l, in_r, 0.0, 0.0, 0.0, 0.0];
+        }
+
+        let spb = self.sr * 60.0 / (bpm.max(40.0) as f64);
 
         // 1. Time effect (with 3 ms crossfade when switching)
         let (mut l, mut r) = if self.switch_fade_left > 0 {

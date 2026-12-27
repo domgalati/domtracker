@@ -142,4 +142,31 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn sparse_one_track_pattern_has_no_denormal_cpu_spike() {
+        use domtracker_core::model::{InstrumentKind, Project};
+        let mut p = Project::default();
+        p.song[0][0] = 0;
+        p.chains[0].rows[0].phrase = 0;
+        p.instruments[0].kind = InstrumentKind::Macrosynth;
+        p.instruments[0].reverb_send = 0x50;
+        p.instruments[0].delay_send = 0x50;
+        // Just 1 short note on step 0, followed by 15 steps of silence (classic denormal trap!)
+        p.phrases[0].rows[0].note = 48;
+        p.phrases[0].rows[0].instrument = 0;
+        p.phrases[0].rows[0].velocity = 0x60;
+
+        let mut engine = AudioEngine::new(44100);
+        engine.start_song(&p, 0);
+        let mut buf = vec![0.0f32; 44100 * 2 * 4]; // 4 full seconds (lots of decaying silence!)
+        let t0 = std::time::Instant::now();
+        engine.render(&p, &mut buf);
+        let elapsed_ms = t0.elapsed().as_millis();
+        // Even in debug mode, 4 seconds of sparse audio must render way faster than real time
+        assert!(
+            elapsed_ms < 800,
+            "sparse pattern rendered too slowly ({elapsed_ms} ms for 4s audio — denormal spike?)"
+        );
+    }
 }

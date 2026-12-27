@@ -26,8 +26,8 @@ impl DcBlocker {
     pub fn process(&mut self, x: f32) -> f32 {
         let y = x - self.x1 + self.r * self.y1;
         self.x1 = x;
-        self.y1 = y;
-        y
+        self.y1 = if y.abs() < 1e-20 { 0.0 } else { y };
+        self.y1
     }
 }
 
@@ -74,8 +74,10 @@ impl StereoSvf {
             let v3 = v0 - *ic2;
             let v1 = a1 * *ic1 + a2 * v3;
             let v2 = *ic2 + a2 * *ic1 + a3 * v3;
-            *ic1 = 2.0 * v1 - *ic1;
-            *ic2 = 2.0 * v2 - *ic2;
+            let n1 = 2.0 * v1 - *ic1;
+            let n2 = 2.0 * v2 - *ic2;
+            *ic1 = if n1.abs() < 1e-20 { 0.0 } else { n1 };
+            *ic2 = if n2.abs() < 1e-20 { 0.0 } else { n2 };
             match mode {
                 FilterMode::Off => v0,
                 FilterMode::LowPass => v2,

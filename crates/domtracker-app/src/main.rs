@@ -29,6 +29,13 @@ struct SharedState {
 }
 
 unsafe extern "C" fn audio_callback(userdata: *mut c_void, stream: *mut u8, len: c_int) {
+    // Enable hardware FTZ + DAZ on x86_64 so subnormal filter tails can never cause CPU spikes.
+    #[cfg(target_arch = "x86_64")]
+    {
+        let mxcsr = std::arch::x86_64::_mm_getcsr();
+        std::arch::x86_64::_mm_setcsr(mxcsr | 0x8040);
+    }
+
     let shared = &*(userdata as *const Mutex<SharedState>);
     let floats = std::slice::from_raw_parts_mut(stream as *mut f32, (len as usize) / 4);
     if let Ok(mut guard) = shared.lock() {
@@ -126,6 +133,7 @@ fn sanitize_filename(name: &str) -> String {
 
 fn apply_ui_action(
     action: UiAction,
+    ui_project: &mut Project,
     shared: &Mutex<SharedState>,
     project_path: &mut PathBuf,
     ui: &mut UiState,
@@ -173,12 +181,11 @@ fn apply_ui_action(
         UiAction::LoadWav { instrument, path } => match load_wav(&path) {
             Ok(sample) => {
                 let sname = sample.name.clone();
-                let mut g = shared.lock().unwrap();
-                let slot = g.project.samples.len() as u16;
-                g.project.samples.push(sample);
-                let inst_idx = (instrument as usize).min(g.project.instruments.len() - 1);
+                let slot = ui_project.samples.len() as u16;
+                ui_project.samples.push(sample);
+                let inst_idx = (instrument as usize).min(ui_project.instruments.len() - 1);
                 {
-                    let inst = &mut g.project.instruments[inst_idx];
+                    let inst = &mut ui_project.instruments[inst_idx];
                     inst.kind = InstrumentKind::Sampler;
                     inst.sample_slot = Some(slot);
                     inst.sample_name = sname.clone();
@@ -187,32 +194,42 @@ fn apply_ui_action(
                         inst.name = sname.clone();
                     }
                 }
-                g.engine.stop_preview();
-                let SharedState { project, engine } = &mut *g;
-                engine.audition_note(project, ui.song_track, instrument, 60);
+                let updated = ui_project.clone();
+                {
+                    let mut g = shared.lock().unwrap();
+                    g.project = updated;
+                    g.engine.stop_preview();
+                    let SharedState { project, engine } = &mut *g;
+                    engine.audition_note(project, ui.song_track, instrument, 60);
+                }
                 ui.set_status(format!("LOADED {} -> I{:02X}", sname, instrument));
             }
             Err(e) => ui.set_status(format!("LOAD WAV ERR: {e}")),
         },
         UiAction::SaveProject => {
-            let mut g = shared.lock().unwrap();
-            let fname = format!("{}.dtr", sanitize_filename(&g.project.name));
+            let fname = format!("{}.dtr", sanitize_filename(&ui_project.name));
             *project_path = PathBuf::from(&fname);
-            let mut snapshot = g.project.clone();
-            snapshot.playtime_secs = snapshot.playtime_secs.saturating_add(ui.sys_stats.session_secs);
+            let mut snapshot = ui_project.clone();
+            snapshot.playtime_secs = snapshot
+                .playtime_secs
+                .saturating_add(ui.sys_stats.session_secs);
+            // Disk write happens completely outside the audio mutex!
             if let Err(e) = save_project(&snapshot, project_path) {
                 ui.set_status(format!("SAVE ERR: {e}"));
             } else {
+                ui_project.playtime_secs = snapshot.playtime_secs;
+                let mut g = shared.lock().unwrap();
                 g.project.playtime_secs = snapshot.playtime_secs;
                 ui.set_status(format!("SAVED {fname}"));
             }
         }
         UiAction::LoadProject => match load_project(project_path) {
             Ok(mut loaded) => {
-                let mut g = shared.lock().unwrap();
                 if loaded.samples.is_empty() {
-                    loaded.samples = g.project.samples.clone();
+                    loaded.samples = ui_project.samples.clone();
                 }
+                *ui_project = loaded.clone();
+                let mut g = shared.lock().unwrap();
                 g.project = loaded;
                 g.engine.sequencer.bpm = g.project.bpm;
             }
@@ -220,20 +237,23 @@ fn apply_ui_action(
         },
         UiAction::LoadProjectFile { path } => match load_project(&path) {
             Ok(loaded) => {
-                let mut g = shared.lock().unwrap();
-                g.project = loaded;
-                g.engine.sequencer.bpm = g.project.bpm;
+                let name = loaded.name.clone();
+                *ui_project = loaded.clone();
+                {
+                    let mut g = shared.lock().unwrap();
+                    g.project = loaded;
+                    g.engine.sequencer.bpm = g.project.bpm;
+                }
                 *project_path = path.clone();
-                ui.set_status(format!("LOADED {}", g.project.name));
+                ui.set_status(format!("LOADED {name}"));
             }
             Err(e) => ui.set_status(format!("LOAD ERR: {e}")),
         },
         UiAction::BundleProject => {
-            let mut snapshot = {
-                let g = shared.lock().unwrap();
-                g.project.clone()
-            };
-            snapshot.playtime_secs = snapshot.playtime_secs.saturating_add(ui.sys_stats.session_secs);
+            let mut snapshot = ui_project.clone();
+            snapshot.playtime_secs = snapshot
+                .playtime_secs
+                .saturating_add(ui.sys_stats.session_secs);
             let dir_name = format!("{}_bundle", sanitize_filename(&snapshot.name));
             let bundle_dir = PathBuf::from(&dir_name);
             match bundle_project(&snapshot, &bundle_dir) {
@@ -242,19 +262,20 @@ fn apply_ui_action(
             }
         }
         UiAction::NewBlankProject => {
-            let mut g = shared.lock().unwrap();
-            let SharedState { project, engine } = &mut *g;
-            engine.stop(project);
-            *project = Project::default();
-            engine.sequencer.bpm = project.bpm;
+            *ui_project = Project::default();
+            let fresh = ui_project.clone();
+            {
+                let mut g = shared.lock().unwrap();
+                let SharedState { project, engine } = &mut *g;
+                engine.stop(project);
+                *project = fresh;
+                engine.sequencer.bpm = project.bpm;
+            }
             *project_path = PathBuf::from("UNTITLED.dtr");
             ui.set_status("CREATED NEW BLANK SONG");
         }
         UiAction::RenderExport { mode, bars } => {
-            let snapshot = {
-                let g = shared.lock().unwrap();
-                g.project.clone()
-            };
+            let snapshot = ui_project.clone();
             let base = sanitize_filename(&snapshot.name);
             match mode {
                 RenderMode::StereoMix => {
@@ -281,11 +302,33 @@ fn apply_ui_action(
             }
         }
         UiAction::ResetDemo => {
+            *ui_project = create_demo_project(SAMPLE_RATE);
+            let demo = ui_project.clone();
             let mut g = shared.lock().unwrap();
-            g.project = create_demo_project(SAMPLE_RATE);
+            g.project = demo;
             g.engine.sequencer.bpm = g.project.bpm;
         }
     }
+}
+
+fn dispatch_button(
+    btn: Button,
+    down: bool,
+    ui: &mut UiState,
+    ui_project: &mut Project,
+    shared: &Mutex<SharedState>,
+    project_path: &mut PathBuf,
+) {
+    // Run UI state & any directory browsing completely OUTSIDE the real-time audio mutex!
+    let action = ui.set_button(btn, down, ui_project);
+    // Sync cheap Arc-shared project snapshot to audio thread only on key press/release
+    {
+        let snap = ui_project.clone();
+        let mut g = shared.lock().unwrap();
+        g.project = snap;
+        g.engine.sequencer.bpm = g.project.bpm;
+    }
+    apply_ui_action(action, ui_project, shared, project_path, ui);
 }
 
 fn run_headless_render(project: &Project, out_path: &PathBuf, secs: f32) -> Result<(), String> {
@@ -587,17 +630,24 @@ fn main() {
         }
     }
 
-    // Initialize shared audio state & open SDL2 audio device
+    // Initialize shared audio state & UI-owned project mirror (Arc-shared WAVs = zero audio lock during UI render!)
+    let mut ui_project = project.clone();
     let shared = Arc::new(Mutex::new(SharedState {
         project,
         engine: AudioEngine::new(SAMPLE_RATE),
     }));
 
+    let audio_buf_samples = env::var("DOMTRACKER_AUDIO_BUF")
+        .ok()
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(1024)
+        .clamp(256, 4096);
+
     let desired = SDL_AudioSpec {
         freq: SAMPLE_RATE as c_int,
         format: AUDIO_F32LSB,
         channels: 2,
-        samples: 512,
+        samples: audio_buf_samples,
         callback: Some(audio_callback),
         userdata: Arc::as_ptr(&shared) as *mut c_void,
         ..Default::default()
@@ -651,26 +701,14 @@ fn main() {
                             Button::Up | Button::Down | Button::Left | Button::Right
                         );
                         if !is_repeat || allow_repeat {
-                            let action = {
-                                let mut g = shared.lock().unwrap();
-                                let act = ui.set_button(btn, down, &mut g.project);
-                                g.engine.sequencer.bpm = g.project.bpm;
-                                act
-                            };
-                            apply_ui_action(action, &shared, &mut project_path, &mut ui);
+                            dispatch_button(btn, down, &mut ui, &mut ui_project, &shared, &mut project_path);
                         }
                     }
                 }
                 SDL_CONTROLLERBUTTONDOWN | SDL_CONTROLLERBUTTONUP => {
                     let down = ev.event_type() == SDL_CONTROLLERBUTTONDOWN;
                     if let Some(btn) = map_controller_button(ev.joy_button()) {
-                        let action = {
-                            let mut g = shared.lock().unwrap();
-                            let act = ui.set_button(btn, down, &mut g.project);
-                            g.engine.sequencer.bpm = g.project.bpm;
-                            act
-                        };
-                        apply_ui_action(action, &shared, &mut project_path, &mut ui);
+                        dispatch_button(btn, down, &mut ui, &mut ui_project, &shared, &mut project_path);
                     }
                 }
                 SDL_JOYBUTTONDOWN | SDL_JOYBUTTONUP => {
@@ -678,13 +716,7 @@ fn main() {
                     if !controller_ids.contains(&ev.joy_which()) {
                         let down = ev.event_type() == SDL_JOYBUTTONDOWN;
                         if let Some(btn) = map_raw_joy_button(ev.joy_button()) {
-                            let action = {
-                                let mut g = shared.lock().unwrap();
-                                let act = ui.set_button(btn, down, &mut g.project);
-                                g.engine.sequencer.bpm = g.project.bpm;
-                                act
-                            };
-                            apply_ui_action(action, &shared, &mut project_path, &mut ui);
+                            dispatch_button(btn, down, &mut ui, &mut ui_project, &shared, &mut project_path);
                         }
                     }
                 }
@@ -701,13 +733,7 @@ fn main() {
                             let was = (prev_hat & bit) != 0;
                             let now = (val & bit) != 0;
                             if was != now {
-                                let action = {
-                                    let mut g = shared.lock().unwrap();
-                                    let act = ui.set_button(btn, now, &mut g.project);
-                                    g.engine.sequencer.bpm = g.project.bpm;
-                                    act
-                                };
-                                apply_ui_action(action, &shared, &mut project_path, &mut ui);
+                                dispatch_button(btn, now, &mut ui, &mut ui_project, &shared, &mut project_path);
                             }
                         }
                         prev_hat = val;
@@ -725,18 +751,18 @@ fn main() {
             ui.sys_stats.battery_status = bstat;
             last_bat_poll = Instant::now();
         }
-        {
+
+        // Take a ~1-microsecond telemetry snapshot, then render the entire UI completely unlocked!
+        let (play_mode, heads, peaks, scope) = {
             let g = shared.lock().unwrap();
-            let heads = g.engine.playheads();
-            ui.render(
-                &mut fb,
-                &g.project,
+            (
                 g.engine.sequencer.mode,
-                &heads,
-                &g.engine.track_peaks,
-                &g.engine.scope,
-            );
-        }
+                g.engine.playheads(),
+                g.engine.track_peaks,
+                g.engine.scope,
+            )
+        };
+        ui.render(&mut fb, &ui_project, play_mode, &heads, &peaks, &scope);
 
         unsafe {
             (sdl.update_texture)(

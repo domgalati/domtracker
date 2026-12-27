@@ -29,6 +29,15 @@ struct CombFilter {
     lp: f32,
 }
 
+#[inline]
+fn flush_denormal(x: f32) -> f32 {
+    if x.abs() < 1e-20 {
+        0.0
+    } else {
+        x
+    }
+}
+
 impl CombFilter {
     fn new(len: usize) -> Self {
         Self {
@@ -41,8 +50,8 @@ impl CombFilter {
     #[inline]
     fn process(&mut self, input: f32, feedback: f32, damp: f32) -> f32 {
         let out = self.buf[self.idx];
-        self.lp = out * (1.0 - damp) + self.lp * damp;
-        self.buf[self.idx] = input + self.lp * feedback;
+        self.lp = flush_denormal(out * (1.0 - damp) + self.lp * damp);
+        self.buf[self.idx] = flush_denormal(input + self.lp * feedback);
         self.idx = (self.idx + 1) % self.buf.len();
         out
     }
@@ -65,7 +74,7 @@ impl AllpassFilter {
     fn process(&mut self, input: f32) -> f32 {
         let delayed = self.buf[self.idx];
         let out = -input + delayed;
-        self.buf[self.idx] = input + delayed * 0.5;
+        self.buf[self.idx] = flush_denormal(input + delayed * 0.5);
         self.idx = (self.idx + 1) % self.buf.len();
         out
     }
@@ -148,9 +157,9 @@ impl FxBus {
         let dl = self.delay_buf_l[d_read];
         let dr = self.delay_buf_r[d_read];
         let fb = (mixer.delay_feedback as f32 / 255.0) * 0.85;
-        // Cross-feed for ping-pong stereo bounce
-        self.delay_buf_l[self.delay_idx] = (dly_l + dr * fb).clamp(-2.0, 2.0);
-        self.delay_buf_r[self.delay_idx] = (dly_r + dl * fb).clamp(-2.0, 2.0);
+        // Cross-feed for ping-pong stereo bounce (denormal-safe)
+        self.delay_buf_l[self.delay_idx] = flush_denormal((dly_l + dr * fb).clamp(-2.0, 2.0));
+        self.delay_buf_r[self.delay_idx] = flush_denormal((dly_r + dl * fb).clamp(-2.0, 2.0));
         self.delay_idx = (self.delay_idx + 1) % dlen;
 
         // --- Reverb ---
