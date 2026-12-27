@@ -502,6 +502,9 @@ pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
             inst.delay_send,
             inst.reverb_send,
         ));
+        if let Some(ref spath) = inst.sample_path {
+            out.push_str(&format!("SP {:02X} {}\n", ii, spath));
+        }
     }
 
     fs::write(path, out)
@@ -624,6 +627,26 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
                         inst.chorus_send = parts[17].parse().unwrap_or(0);
                         inst.delay_send = parts[18].parse().unwrap_or(0);
                         inst.reverb_send = parts[19].parse().unwrap_or(0);
+                    }
+                }
+            }
+            "SP" if parts.len() >= 3 => {
+                if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
+                    if ii < p.instruments.len() {
+                        // Preserve spaces in file paths by slicing after "SP XX "
+                        if let Some(rest) = line.get(6..) {
+                            let path_str = rest.trim().to_string();
+                            if !path_str.is_empty() {
+                                if let Ok(buf) = load_wav(Path::new(&path_str)) {
+                                    let slot = p.samples.len() as u16;
+                                    let sname = buf.name.clone();
+                                    p.samples.push(buf);
+                                    p.instruments[ii].sample_slot = Some(slot);
+                                    p.instruments[ii].sample_name = sname;
+                                }
+                                p.instruments[ii].sample_path = Some(path_str);
+                            }
+                        }
                     }
                 }
             }

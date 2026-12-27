@@ -414,6 +414,7 @@ pub struct Instrument {
     // Sampler parameters
     pub sample_slot: Option<u16>,
     pub sample_name: String,
+    pub sample_path: Option<String>,
     pub play_mode: SamplePlayMode,
     pub beat_sync: BeatSyncMode,
     pub sync_lines: u16, // Renoise beat-sync length in tracker lines (e.g. 16 = 1 bar)
@@ -450,6 +451,7 @@ impl Default for Instrument {
             color: 0x80,
             sample_slot: None,
             sample_name: String::new(),
+            sample_path: None,
             play_mode: SamplePlayMode::Forward,
             beat_sync: BeatSyncMode::Off,
             sync_lines: 16,

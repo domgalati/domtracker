@@ -122,4 +122,45 @@ mod tests {
         assert_eq!(proj.phrases[0].rows[1].fx[0].cmd, FxCmd::None);
         assert_eq!(proj.phrases[0].rows[1].fx[0].val, 0);
     }
+
+    #[test]
+    fn sample_browser_opens_from_sampler_row_previews_and_loads_wav() {
+        use crate::state::UiAction;
+        let tmp_dir = std::env::temp_dir().join("domtracker_sb_test");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(tmp_dir.join("breaks")).unwrap();
+        let wav_path = tmp_dir.join("breaks").join("amen.wav");
+        domtracker_core::io::write_wav_stereo_i16(&wav_path, 44100, &[0.0; 256]).unwrap();
+
+        let mut proj = create_demo_project(44100);
+        let mut ui = UiState::default();
+        let mut fb = Framebuffer::new();
+        let heads = [TrackPlayhead::default(); 8];
+        let peaks = [0.0f32; 8];
+        let scope = [0.0f32; SCOPE_LEN];
+
+        ui.screen = Screen::Instrument;
+        ui.inst_id = 3; // Sampler
+        ui.inst_row = 1; // SAMPLE row
+        ui.open_sample_browser(3, Some(&tmp_dir));
+        assert!(ui.sample_browser.open);
+        ui.render(&mut fb, &proj, PlayMode::Stopped, &heads, &peaks, &scope);
+
+        // Move down past ".." onto "breaks" folder and press Edit to enter
+        ui.set_button(Button::Down, true, &mut proj);
+        ui.set_button(Button::Edit, true, &mut proj);
+        assert!(ui.sample_browser.dir.ends_with("breaks"));
+
+        // Move down onto "amen.wav", press Right to preview, then Edit to load!
+        ui.set_button(Button::Down, true, &mut proj);
+        ui.render(&mut fb, &proj, PlayMode::Stopped, &heads, &peaks, &scope);
+        let act_prev = ui.set_button(Button::Right, true, &mut proj);
+        assert!(matches!(act_prev, UiAction::PreviewWav { .. }));
+
+        let act_load = ui.set_button(Button::Edit, true, &mut proj);
+        assert!(matches!(act_load, UiAction::LoadWav { instrument: 3, .. }));
+        assert!(!ui.sample_browser.open);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
 }

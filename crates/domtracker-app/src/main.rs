@@ -118,6 +118,41 @@ fn apply_ui_action(
             let SharedState { project, engine } = &mut *g;
             engine.audition_note(project, track, instrument, note);
         }
+        UiAction::PreviewWav { path } => match load_wav(&path) {
+            Ok(sample) => {
+                let mut g = shared.lock().unwrap();
+                g.engine.preview_sample(sample);
+            }
+            Err(e) => ui.set_status(format!("WAV ERR: {e}")),
+        },
+        UiAction::StopPreview => {
+            let mut g = shared.lock().unwrap();
+            g.engine.stop_preview();
+        }
+        UiAction::LoadWav { instrument, path } => match load_wav(&path) {
+            Ok(sample) => {
+                let sname = sample.name.clone();
+                let mut g = shared.lock().unwrap();
+                let slot = g.project.samples.len() as u16;
+                g.project.samples.push(sample);
+                let inst_idx = (instrument as usize).min(g.project.instruments.len() - 1);
+                {
+                    let inst = &mut g.project.instruments[inst_idx];
+                    inst.kind = InstrumentKind::Sampler;
+                    inst.sample_slot = Some(slot);
+                    inst.sample_name = sname.clone();
+                    inst.sample_path = Some(path.to_string_lossy().into_owned());
+                    if inst.name.is_empty() {
+                        inst.name = sname.clone();
+                    }
+                }
+                g.engine.stop_preview();
+                let SharedState { project, engine } = &mut *g;
+                engine.audition_note(project, ui.song_track, instrument, 60);
+                ui.set_status(format!("LOADED {} -> I{:02X}", sname, instrument));
+            }
+            Err(e) => ui.set_status(format!("LOAD WAV ERR: {e}")),
+        },
         UiAction::SaveProject => {
             let g = shared.lock().unwrap();
             if let Err(e) = save_project(&g.project, project_path) {
@@ -127,8 +162,9 @@ fn apply_ui_action(
         UiAction::LoadProject => match load_project(project_path) {
             Ok(mut loaded) => {
                 let mut g = shared.lock().unwrap();
-                // Preserve loaded sample buffers if any
-                loaded.samples = g.project.samples.clone();
+                if loaded.samples.is_empty() {
+                    loaded.samples = g.project.samples.clone();
+                }
                 g.project = loaded;
                 g.engine.sequencer.bpm = g.project.bpm;
             }
@@ -199,6 +235,18 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
     ui.set_button(Button::Edit, true, &mut proj_copy);
     ui.render(&mut fb, &proj_copy, engine.sequencer.mode, &heads, &engine.track_peaks, &engine.scope);
     write_ppm(&dir.join("fx_picker.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
+
+    // 4. Sample Browser screen (using a temp showcase dir or current dir)
+    let mut ui_sb = UiState::default();
+    ui_sb.screen = domtracker_ui::state::Screen::Instrument;
+    ui_sb.inst_id = 3;
+    ui_sb.inst_row = 1;
+    ui_sb.render(&mut fb, project, engine.sequencer.mode, &heads, &engine.track_peaks, &engine.scope);
+    write_ppm(&dir.join("sampler_inst.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
+
+    ui_sb.open_sample_browser(3, None);
+    ui_sb.render(&mut fb, project, engine.sequencer.mode, &heads, &engine.track_peaks, &engine.scope);
+    write_ppm(&dir.join("sample_browser.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
 
     Ok(())
 }
@@ -272,6 +320,7 @@ fn main() {
                 inst.kind = InstrumentKind::Sampler;
                 inst.sample_slot = Some(slot);
                 inst.sample_name = sname;
+                inst.sample_path = Some(wav_path.to_string_lossy().into_owned());
                 inst.beat_sync = BeatSyncMode::Repitch;
                 inst.sync_lines = 16;
                 inst.slices = 16;

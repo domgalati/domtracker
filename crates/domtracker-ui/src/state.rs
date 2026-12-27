@@ -1,5 +1,7 @@
 //! M8 / LSDJ D-pad state machine, screen map, chorded editor, and pixel screen renderer.
 
+use std::path::{Path, PathBuf};
+
 use braids_sys::SHAPE_NAMES;
 use domtracker_core::fx::{FxCategory, FxCmd};
 use domtracker_core::model::{
@@ -70,6 +72,9 @@ pub enum UiAction {
     TogglePlaySong { start_row: usize },
     TogglePlayPhrase { track: usize, phrase: u8 },
     Audition { track: usize, instrument: u8, note: u8 },
+    PreviewWav { path: PathBuf },
+    LoadWav { instrument: u8, path: PathBuf },
+    StopPreview,
     SaveProject,
     LoadProject,
     ResetDemo,
@@ -118,6 +123,113 @@ pub struct UiState {
     pub status_ttl: u16,
     // Hold-Edit (Z / A) categorized FX Command Picker modal
     pub fx_picker: FxPickerState,
+    // In-app D-pad Sample Browser modal
+    pub sample_browser: SampleBrowserState,
+}
+
+#[derive(Debug, Clone)]
+pub struct BrowserEntry {
+    pub name: String,
+    pub path: PathBuf,
+    pub is_dir: bool,
+    pub is_parent: bool,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SampleBrowserState {
+    pub open: bool,
+    pub target_inst: u8,
+    pub dir: PathBuf,
+    pub entries: Vec<BrowserEntry>,
+    pub cursor: usize,
+    pub scroll: usize,
+    pub error: Option<String>,
+}
+
+impl SampleBrowserState {
+    pub fn scan_dir(&mut self, dir: PathBuf) {
+        self.dir = dir;
+        self.entries.clear();
+        self.cursor = 0;
+        self.scroll = 0;
+        self.error = None;
+
+        if let Some(parent) = self.dir.parent() {
+            self.entries.push(BrowserEntry {
+                name: "..".to_string(),
+                path: parent.to_path_buf(),
+                is_dir: true,
+                is_parent: true,
+                size_bytes: 0,
+            });
+        }
+
+        match std::fs::read_dir(&self.dir) {
+            Ok(rd) => {
+                let mut dirs = Vec::new();
+                let mut wavs = Vec::new();
+                for entry in rd.flatten() {
+                    let path = entry.path();
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if name.starts_with('.') {
+                        continue;
+                    }
+                    let Ok(meta) = entry.metadata() else {
+                        continue;
+                    };
+                    if meta.is_dir() {
+                        dirs.push(BrowserEntry {
+                            name,
+                            path,
+                            is_dir: true,
+                            is_parent: false,
+                            size_bytes: 0,
+                        });
+                    } else if meta.is_file() {
+                        let is_wav = path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .map(|e| e.eq_ignore_ascii_case("wav"))
+                            .unwrap_or(false);
+                        if is_wav {
+                            wavs.push(BrowserEntry {
+                                name,
+                                path,
+                                is_dir: false,
+                                is_parent: false,
+                                size_bytes: meta.len(),
+                            });
+                        }
+                    }
+                }
+                dirs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+                wavs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+                self.entries.extend(dirs);
+                self.entries.extend(wavs);
+            }
+            Err(e) => {
+                self.error = Some(format!("READ ERR: {e}"));
+            }
+        }
+    }
+
+    pub fn selected(&self) -> Option<&BrowserEntry> {
+        self.entries.get(self.cursor)
+    }
+
+    pub fn move_cursor(&mut self, delta: i32, visible_rows: usize) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let max_idx = (self.entries.len() - 1) as i32;
+        self.cursor = (self.cursor as i32 + delta).clamp(0, max_idx) as usize;
+        if self.cursor < self.scroll {
+            self.scroll = self.cursor;
+        } else if self.cursor >= self.scroll + visible_rows {
+            self.scroll = self.cursor + 1 - visible_rows;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -164,6 +276,7 @@ impl Default for UiState {
             status_msg: "SPACE/START:PLAY  SHIFT+DPAD:NAV  Z/A:EDIT".to_string(),
             status_ttl: 300,
             fx_picker: FxPickerState::default(),
+            sample_browser: SampleBrowserState::default(),
         }
     }
 }
@@ -321,7 +434,83 @@ impl UiState {
         }
     }
 
+    pub fn open_sample_browser(&mut self, target_inst: u8, start_dir: Option<&Path>) {
+        let dir = if let Some(d) = start_dir {
+            d.to_path_buf()
+        } else if !self.sample_browser.dir.as_os_str().is_empty() && self.sample_browser.dir.exists()
+        {
+            self.sample_browser.dir.clone()
+        } else {
+            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+            let samples_sub = cwd.join("samples");
+            if samples_sub.is_dir() {
+                samples_sub
+            } else {
+                cwd
+            }
+        };
+        self.sample_browser.target_inst = target_inst;
+        self.sample_browser.open = true;
+        self.sample_browser.scan_dir(dir);
+    }
+
     fn on_press(&mut self, btn: Button, project: &mut Project) -> UiAction {
+        // --- In-app Sample Browser modal ---
+        if self.sample_browser.open {
+            const VISIBLE: usize = 16;
+            match btn {
+                Button::Up => {
+                    let step = if self.held.shift { -8 } else { -1 };
+                    self.sample_browser.move_cursor(step, VISIBLE);
+                }
+                Button::Down => {
+                    let step = if self.held.shift { 8 } else { 1 };
+                    self.sample_browser.move_cursor(step, VISIBLE);
+                }
+                Button::Left => {
+                    if let Some(parent) = self.sample_browser.dir.parent().map(|p| p.to_path_buf()) {
+                        self.sample_browser.scan_dir(parent);
+                    }
+                }
+                Button::Right | Button::Alt => {
+                    if let Some(ent) = self.sample_browser.selected().cloned() {
+                        if !ent.is_dir {
+                            self.set_status(format!("PREVIEW: {}", ent.name));
+                            return UiAction::PreviewWav { path: ent.path };
+                        } else if btn == Button::Right {
+                            self.sample_browser.scan_dir(ent.path);
+                        }
+                    }
+                }
+                Button::Edit => {
+                    if let Some(ent) = self.sample_browser.selected().cloned() {
+                        if ent.is_dir {
+                            self.sample_browser.scan_dir(ent.path);
+                        } else {
+                            let inst = self.sample_browser.target_inst;
+                            self.sample_browser.open = false;
+                            self.set_status(format!("LOADING {}", ent.name));
+                            return UiAction::LoadWav {
+                                instrument: inst,
+                                path: ent.path,
+                            };
+                        }
+                    }
+                }
+                Button::Opt => {
+                    self.sample_browser.open = false;
+                    return UiAction::StopPreview;
+                }
+                Button::Play => {
+                    return UiAction::TogglePlaySong {
+                        start_row: self.song_row,
+                    };
+                }
+                _ => {}
+            }
+            return UiAction::None;
+        }
+
         // While the hold-Z FX Picker is open, D-pad browses the 6-column categorized grid & Opt clears!
         if self.fx_picker.open {
             match btn {
@@ -375,6 +564,17 @@ impl UiState {
             }
             if self.screen == Screen::Table && matches!(self.table_col, 2 | 4 | 6) {
                 self.open_fx_picker(project, true, (self.table_col - 2) / 2);
+                return UiAction::None;
+            }
+            if self.screen == Screen::Instrument
+                && self.inst_row == 1
+                && project.instruments[self.inst_id as usize].kind == InstrumentKind::Sampler
+            {
+                let start_dir = project.instruments[self.inst_id as usize]
+                    .sample_path
+                    .as_deref()
+                    .and_then(|p| Path::new(p).parent());
+                self.open_sample_browser(self.inst_id, start_dir);
                 return UiAction::None;
             }
         }
@@ -458,10 +658,10 @@ impl UiState {
 
         // Plain D-pad cursor movement
         match btn {
-            Button::Up => self.move_cursor(0, -1),
-            Button::Down => self.move_cursor(0, 1),
-            Button::Left => self.move_cursor(-1, 0),
-            Button::Right => self.move_cursor(1, 0),
+            Button::Up => self.move_cursor(0, -1, project),
+            Button::Down => self.move_cursor(0, 1, project),
+            Button::Left => self.move_cursor(-1, 0, project),
+            Button::Right => self.move_cursor(1, 0, project),
             _ => {}
         }
         UiAction::None
@@ -521,7 +721,7 @@ impl UiState {
         };
     }
 
-    fn move_cursor(&mut self, dx: i32, dy: i32) {
+    fn move_cursor(&mut self, dx: i32, dy: i32, project: &Project) {
         match self.screen {
             Screen::Song => {
                 self.song_track = (self.song_track as i32 + dx).rem_euclid(TRACK_COUNT as i32) as usize;
@@ -544,7 +744,12 @@ impl UiState {
                 if dx != 0 {
                     self.inst_id = (self.inst_id as i32 + dx).rem_euclid(INSTRUMENT_COUNT as i32) as u8;
                 }
-                self.inst_row = (self.inst_row as i32 + dy).clamp(0, 15) as usize;
+                let max_row = if project.instruments[self.inst_id as usize].kind == InstrumentKind::Sampler {
+                    16
+                } else {
+                    15
+                };
+                self.inst_row = (self.inst_row as i32 + dy).clamp(0, max_row) as usize;
             }
             Screen::Table => {
                 self.table_col = (self.table_col as i32 + dx).clamp(0, 7) as usize;
@@ -767,57 +972,73 @@ impl UiState {
                 let adj_u8 = |v: &mut u8| {
                     *v = (*v as i32 + step).clamp(0, 255) as u8;
                 };
-                match self.inst_row {
-                    0 => {
-                        inst.kind = inst.kind.step(sign);
-                        if inst.kind == InstrumentKind::Sampler && inst.sample_slot.is_none() && !project.samples.is_empty() {
-                            inst.sample_slot = Some(0);
-                            inst.sample_name = project.samples[0].name.clone();
+                if inst.kind == InstrumentKind::Sampler {
+                    match self.inst_row {
+                        0 => inst.kind = inst.kind.step(sign),
+                        1 => {
+                            // Row 1 = SAMPLE (pressing Z opens Sample Browser; no-op on Z+arrows)
                         }
-                    }
-                    1 => match inst.kind {
-                        InstrumentKind::Macrosynth => {
-                            let d = if coarse { sign * 8 } else { sign };
-                            inst.shape = (inst.shape as i32 + d).rem_euclid(48) as u8;
-                        }
-                        InstrumentKind::Wavsynth => {
-                            inst.shape = (inst.shape as i32 + sign).rem_euclid(8) as u8;
-                        }
-                        InstrumentKind::Sampler => {
-                            inst.beat_sync = inst.beat_sync.step(sign);
-                        }
-                        InstrumentKind::None => {}
-                    },
-                    2 => match inst.kind {
-                        InstrumentKind::Sampler => {
+                        2 => inst.beat_sync = inst.beat_sync.step(sign),
+                        3 => {
                             let d = if coarse { sign * 16 } else { sign };
                             inst.sync_lines = (inst.sync_lines as i32 + d).clamp(1, 512) as u16;
                         }
-                        _ => adj_u8(&mut inst.timbre),
-                    },
-                    3 => match inst.kind {
-                        InstrumentKind::Sampler => {
+                        4 => {
                             let d = if coarse { sign * 8 } else { sign };
                             inst.slices = (inst.slices as i32 + d).clamp(0, 64) as u8;
                         }
-                        _ => adj_u8(&mut inst.color),
-                    },
-                    4 => match inst.kind {
-                        InstrumentKind::Sampler => inst.play_mode = inst.play_mode.step(sign),
-                        _ => inst.transpose = (inst.transpose as i32 + sign).clamp(-48, 48) as i8,
-                    },
-                    5 => adj_u8(&mut inst.env_attack),
-                    6 => adj_u8(&mut inst.env_hold),
-                    7 => adj_u8(&mut inst.env_decay),
-                    8 => inst.filter_mode = inst.filter_mode.step(sign),
-                    9 => adj_u8(&mut inst.cutoff),
-                    10 => adj_u8(&mut inst.resonance),
-                    11 => adj_u8(&mut inst.volume),
-                    12 => adj_u8(&mut inst.pan),
-                    13 => adj_u8(&mut inst.chorus_send),
-                    14 => adj_u8(&mut inst.delay_send),
-                    15 => adj_u8(&mut inst.reverb_send),
-                    _ => {}
+                        5 => inst.play_mode = inst.play_mode.step(sign),
+                        6 => adj_u8(&mut inst.env_attack),
+                        7 => adj_u8(&mut inst.env_hold),
+                        8 => adj_u8(&mut inst.env_decay),
+                        9 => inst.filter_mode = inst.filter_mode.step(sign),
+                        10 => adj_u8(&mut inst.cutoff),
+                        11 => adj_u8(&mut inst.resonance),
+                        12 => adj_u8(&mut inst.volume),
+                        13 => adj_u8(&mut inst.pan),
+                        14 => adj_u8(&mut inst.chorus_send),
+                        15 => adj_u8(&mut inst.delay_send),
+                        16 => adj_u8(&mut inst.reverb_send),
+                        _ => {}
+                    }
+                } else {
+                    match self.inst_row {
+                        0 => {
+                            inst.kind = inst.kind.step(sign);
+                            if inst.kind == InstrumentKind::Sampler
+                                && inst.sample_slot.is_none()
+                                && !project.samples.is_empty()
+                            {
+                                inst.sample_slot = Some(0);
+                                inst.sample_name = project.samples[0].name.clone();
+                            }
+                        }
+                        1 => match inst.kind {
+                            InstrumentKind::Macrosynth => {
+                                let d = if coarse { sign * 8 } else { sign };
+                                inst.shape = (inst.shape as i32 + d).rem_euclid(48) as u8;
+                            }
+                            InstrumentKind::Wavsynth => {
+                                inst.shape = (inst.shape as i32 + sign).rem_euclid(8) as u8;
+                            }
+                            _ => {}
+                        },
+                        2 => adj_u8(&mut inst.timbre),
+                        3 => adj_u8(&mut inst.color),
+                        4 => inst.transpose = (inst.transpose as i32 + sign).clamp(-48, 48) as i8,
+                        5 => adj_u8(&mut inst.env_attack),
+                        6 => adj_u8(&mut inst.env_hold),
+                        7 => adj_u8(&mut inst.env_decay),
+                        8 => inst.filter_mode = inst.filter_mode.step(sign),
+                        9 => adj_u8(&mut inst.cutoff),
+                        10 => adj_u8(&mut inst.resonance),
+                        11 => adj_u8(&mut inst.volume),
+                        12 => adj_u8(&mut inst.pan),
+                        13 => adj_u8(&mut inst.chorus_send),
+                        14 => adj_u8(&mut inst.delay_send),
+                        15 => adj_u8(&mut inst.reverb_send),
+                        _ => {}
+                    }
                 }
                 return UiAction::Audition {
                     track: self.song_track,
@@ -1077,6 +1298,12 @@ impl UiState {
             Screen::Project => self.render_project(fb, project),
         }
 
+        // If the Sample Browser modal is open, render it full-screen!
+        if self.sample_browser.open {
+            self.render_sample_browser(fb);
+            return;
+        }
+
         // If the hold-Z FX Picker modal is open, render it full-screen over the tracker!
         if self.fx_picker.open {
             self.render_fx_picker(fb, project);
@@ -1200,11 +1427,17 @@ impl UiState {
                             SHAPE_NAMES[(inst.shape as usize) % SHAPE_NAMES.len()]
                         )
                     }
-                    InstrumentKind::Sampler => format!(
-                        "RENOISE BEAT SYNC: {} ({} LINES)",
-                        inst.beat_sync.name(),
-                        inst.sync_lines
-                    ),
+                    InstrumentKind::Sampler => {
+                        if self.inst_row == 1 {
+                            "PRESS Z/A: BROWSE .WAV SAMPLES  (R1: AUDITION)".to_string()
+                        } else {
+                            format!(
+                                "RENOISE BEAT SYNC: {} ({} LINES)",
+                                inst.beat_sync.name(),
+                                inst.sync_lines
+                            )
+                        }
+                    }
                     _ => "L/R:SWITCH INST  Z+DPAD:EDIT  ALT:AUDITION".to_string(),
                 }
             }
@@ -1447,9 +1680,21 @@ impl UiState {
 
     fn render_instrument(&self, fb: &mut Framebuffer, project: &Project) {
         let inst = &project.instruments[self.inst_id as usize];
-        let rows: Vec<(&str, String)> = vec![
-            ("TYPE", inst.kind.name().to_string()),
-            match inst.kind {
+        let mut rows: Vec<(&str, String)> = Vec::with_capacity(17);
+        rows.push(("TYPE", inst.kind.name().to_string()));
+        if inst.kind == InstrumentKind::Sampler {
+            let sname = if inst.sample_name.is_empty() {
+                "(NONE)".to_string()
+            } else {
+                inst.sample_name.clone()
+            };
+            rows.push(("SAMPLE", format!("{}  [Z:BROWSE]", sname)));
+            rows.push(("BEATSYNC", inst.beat_sync.name().to_string()));
+            rows.push(("SYNCLINE", format!("{:03} LINES", inst.sync_lines)));
+            rows.push(("SLICES", format!("{:02}", inst.slices)));
+            rows.push(("PLAYMODE", inst.play_mode.name().to_string()));
+        } else {
+            rows.push(match inst.kind {
                 InstrumentKind::Macrosynth => (
                     "SHAPE",
                     format!(
@@ -1466,33 +1711,23 @@ impl UiState {
                         WAVSYNTH_SHAPES[(inst.shape as usize) % WAVSYNTH_SHAPES.len()]
                     ),
                 ),
-                InstrumentKind::Sampler => ("BEATSYNC", inst.beat_sync.name().to_string()),
-                InstrumentKind::None => ("SHAPE", "--".to_string()),
-            },
-            match inst.kind {
-                InstrumentKind::Sampler => ("SYNCLINE", format!("{:03} LINES", inst.sync_lines)),
-                _ => ("TIMBRE", format!("{:02X}", inst.timbre)),
-            },
-            match inst.kind {
-                InstrumentKind::Sampler => ("SLICES", format!("{:02} ({})", inst.slices, inst.sample_name)),
-                _ => ("COLOR", format!("{:02X}", inst.color)),
-            },
-            match inst.kind {
-                InstrumentKind::Sampler => ("PLAYMODE", inst.play_mode.name().to_string()),
-                _ => ("TRANSPOS", format!("{:+03}", inst.transpose)),
-            },
-            ("ATTACK", format!("{:02X}", inst.env_attack)),
-            ("HOLD", format!("{:02X}", inst.env_hold)),
-            ("DECAY", format!("{:02X}", inst.env_decay)),
-            ("FILTER", inst.filter_mode.name().to_string()),
-            ("CUTOFF", format!("{:02X}", inst.cutoff)),
-            ("RES", format!("{:02X}", inst.resonance)),
-            ("VOLUME", format!("{:02X}", inst.volume)),
-            ("PAN", format!("{:02X}", inst.pan)),
-            ("CHORUS", format!("{:02X}", inst.chorus_send)),
-            ("DELAY", format!("{:02X}", inst.delay_send)),
-            ("REVERB", format!("{:02X}", inst.reverb_send)),
-        ];
+                _ => ("SHAPE", "--".to_string()),
+            });
+            rows.push(("TIMBRE", format!("{:02X}", inst.timbre)));
+            rows.push(("COLOR", format!("{:02X}", inst.color)));
+            rows.push(("TRANSPOS", format!("{:+03}", inst.transpose)));
+        }
+        rows.push(("ATTACK", format!("{:02X}", inst.env_attack)));
+        rows.push(("HOLD", format!("{:02X}", inst.env_hold)));
+        rows.push(("DECAY", format!("{:02X}", inst.env_decay)));
+        rows.push(("FILTER", inst.filter_mode.name().to_string()));
+        rows.push(("CUTOFF", format!("{:02X}", inst.cutoff)));
+        rows.push(("RES", format!("{:02X}", inst.resonance)));
+        rows.push(("VOLUME", format!("{:02X}", inst.volume)));
+        rows.push(("PAN", format!("{:02X}", inst.pan)));
+        rows.push(("CHORUS", format!("{:02X}", inst.chorus_send)));
+        rows.push(("DELAY", format!("{:02X}", inst.delay_send)));
+        rows.push(("REVERB", format!("{:02X}", inst.reverb_send)));
 
         fb.draw_str(
             1,
@@ -1504,14 +1739,21 @@ impl UiState {
         fb.fill_rect(6, 33, 210, 1, theme::BORDER);
 
         for (i, (label, val)) in rows.iter().enumerate() {
-            let y = 4 + i;
+            let py = 38 + i * 10;
             let is_cur = i == self.inst_row;
-            fb.draw_str(2, y, label, theme::FG_DIM, None);
-            fb.draw_str(
-                13,
-                y,
+            fb.draw_str_px(12, py, label, theme::FG_DIM, None);
+            let val_fg = if is_cur {
+                theme::CURSOR_FG
+            } else if inst.kind == InstrumentKind::Sampler && i == 1 {
+                theme::ACCENT_2
+            } else {
+                theme::ACCENT
+            };
+            fb.draw_str_px(
+                78,
+                py,
                 val,
-                if is_cur { theme::CURSOR_FG } else { theme::ACCENT },
+                val_fg,
                 if is_cur { Some(theme::CURSOR_BG) } else { None },
             );
         }
@@ -1839,6 +2081,153 @@ impl UiState {
             7,
             229,
             "HOLD Z+DPAD:SELECT  RELEASE Z:APPLY  X:CLEAR",
+            theme::FG_DIM,
+            None,
+        );
+    }
+
+    fn render_sample_browser(&self, fb: &mut Framebuffer) {
+        fb.clear(theme::BG);
+
+        // Top header bar (y = 0..19)
+        fb.fill_rect(0, 0, FB_W, 19, theme::BG_BAR);
+        fb.fill_rect(0, 19, FB_W, 1, theme::BORDER);
+        fb.draw_str_px(7, 6, "SAMPLES", theme::FG_HEADER, None);
+        fb.fill_rect(54, 6, 1, 8, theme::BORDER_HI);
+        fb.draw_str_px(
+            61,
+            6,
+            &format!("I{:02X}", self.sample_browser.target_inst),
+            theme::ACCENT,
+            None,
+        );
+
+        // Truncated current directory path on the right
+        let dir_str = self.sample_browser.dir.to_string_lossy();
+        let max_chars = 35usize;
+        let display_dir = if dir_str.len() > max_chars {
+            format!("...{}", &dir_str[dir_str.len() - (max_chars - 3)..])
+        } else {
+            dir_str.into_owned()
+        };
+        fb.draw_str_px(86, 6, &display_dir, theme::FG_DIM, None);
+
+        // Scrollable entry list (16 visible rows, y = 26..186, step = 10px)
+        const VISIBLE: usize = 16;
+        if let Some(ref err) = self.sample_browser.error {
+            fb.draw_str_px(12, 40, err, theme::MUTED, None);
+        } else if self.sample_browser.entries.is_empty() {
+            fb.draw_str_px(12, 40, "EMPTY DIRECTORY", theme::FG_DIM, None);
+        } else {
+            let total = self.sample_browser.entries.len();
+            let has_wav = self.sample_browser.entries.iter().any(|e| !e.is_dir);
+
+            for i in 0..VISIBLE {
+                let idx = self.sample_browser.scroll + i;
+                if idx >= total {
+                    break;
+                }
+                let ent = &self.sample_browser.entries[idx];
+                let py = 26 + i * 10;
+                let is_cur = idx == self.sample_browser.cursor;
+
+                if is_cur {
+                    fb.fill_rect(6, py.saturating_sub(1), FB_W - 18, 9, theme::CURSOR_BG);
+                } else if i % 4 == 0 {
+                    fb.fill_rect(6, py.saturating_sub(1), FB_W - 18, 9, theme::BG_ROW_ALT);
+                }
+
+                let badge = if ent.is_parent {
+                    "UP "
+                } else if ent.is_dir {
+                    "DIR"
+                } else {
+                    "WAV"
+                };
+                let badge_col = if is_cur {
+                    theme::CURSOR_FG
+                } else if ent.is_dir {
+                    theme::ACCENT
+                } else {
+                    theme::ACCENT_2
+                };
+                fb.draw_str_px(10, py, badge, badge_col, None);
+
+                let max_name = 34usize;
+                let short_name: String = if ent.name.len() > max_name {
+                    format!("{}...", &ent.name[..max_name - 3])
+                } else {
+                    ent.name.clone()
+                };
+                let name_col = if is_cur {
+                    theme::CURSOR_FG
+                } else if ent.is_dir {
+                    theme::FG
+                } else {
+                    Color(232, 238, 248)
+                };
+                fb.draw_str_px(34, py, &short_name, name_col, None);
+
+                if !ent.is_dir {
+                    let sz = if ent.size_bytes >= 1024 * 1024 {
+                        format!("{:.1}M", ent.size_bytes as f64 / (1024.0 * 1024.0))
+                    } else {
+                        format!("{}K", (ent.size_bytes / 1024).max(1))
+                    };
+                    let sx = FB_W.saturating_sub(14 + sz.len() * 6);
+                    fb.draw_str_px(
+                        sx,
+                        py,
+                        &sz,
+                        if is_cur { theme::CURSOR_FG } else { theme::FG_DIM },
+                        None,
+                    );
+                }
+            }
+
+            if !has_wav {
+                fb.draw_str_px(10, 188, "NO .WAV FILES HERE - ENTER A DIR", theme::FG_DIM, None);
+            }
+
+            // Crisp 3px right scrollbar when entries overflow
+            if total > VISIBLE {
+                let track_y = 26usize;
+                let track_h = 160usize;
+                fb.fill_rect(FB_W - 8, track_y, 2, track_h, theme::BORDER);
+                let thumb_h = ((VISIBLE * track_h) / total).max(12);
+                let max_scroll = total - VISIBLE;
+                let thumb_y =
+                    track_y + (self.sample_browser.scroll * (track_h - thumb_h)) / max_scroll.max(1);
+                fb.fill_rect(FB_W - 8, thumb_y, 2, thumb_h, theme::FG_HEADER);
+            }
+        }
+
+        // Bottom inspector card (y = 198..240)
+        fb.fill_rect(0, 198, FB_W, 1, theme::BORDER);
+        fb.fill_rect(0, 199, FB_W, 41, theme::BG_BAR);
+
+        if let Some(ent) = self.sample_browser.selected() {
+            let kind_lbl = if ent.is_parent {
+                "PARENT FOLDER"
+            } else if ent.is_dir {
+                "FOLDER (Z/RT TO OPEN)"
+            } else {
+                "WAV SAMPLE (RT/R1:PREVIEW  Z:LOAD)"
+            };
+            fb.draw_str_px(
+                7,
+                204,
+                kind_lbl,
+                if ent.is_dir { theme::ACCENT } else { theme::ACCENT_2 },
+                None,
+            );
+            let short: String = ent.name.chars().take(50).collect();
+            fb.draw_str_px(7, 215, &short, theme::FG, None);
+        }
+        fb.draw_str_px(
+            7,
+            228,
+            "UP/DN:MOVE  LT:UP  RT/R1:PLAY  Z:LOAD  X:BACK",
             theme::FG_DIM,
             None,
         );

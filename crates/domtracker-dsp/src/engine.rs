@@ -1,6 +1,6 @@
 //! Top-level real-time audio engine driving Sequencer -> 8 Voices -> 8 Roller FX Racks -> Stereo FX Bus.
 
-use domtracker_core::model::{Project, TRACK_COUNT};
+use domtracker_core::model::{Project, SampleBuffer, TRACK_COUNT};
 use domtracker_core::sequencer::{SeqEvent, Sequencer, TrackPlayhead};
 
 use crate::fx_bus::FxBus;
@@ -17,6 +17,8 @@ pub struct AudioEngine {
     fx_bus: FxBus,
     events: Vec<SeqEvent>,
     beat_pos: f64,
+    preview_buf: Option<SampleBuffer>,
+    preview_pos: f64,
     pub track_peaks: [f32; TRACK_COUNT],
     pub scope: [f32; SCOPE_LEN],
     scope_pos: usize,
@@ -33,6 +35,8 @@ impl AudioEngine {
             fx_bus: FxBus::new(sample_rate),
             events: Vec::with_capacity(64),
             beat_pos: 0.0,
+            preview_buf: None,
+            preview_pos: 0.0,
             track_peaks: [0.0; TRACK_COUNT],
             scope: [0.0; SCOPE_LEN],
             scope_pos: 0,
@@ -81,6 +85,16 @@ impl AudioEngine {
     pub fn audition_note(&mut self, project: &Project, track: usize, instrument: u8, note: u8) {
         let t = track.min(TRACK_COUNT - 1);
         self.voices[t].note_on(project, instrument, note as f32, 0.85, None, None, None);
+    }
+
+    pub fn preview_sample(&mut self, buf: SampleBuffer) {
+        self.preview_buf = Some(buf);
+        self.preview_pos = 0.0;
+    }
+
+    pub fn stop_preview(&mut self) {
+        self.preview_buf = None;
+        self.preview_pos = 0.0;
     }
 
     fn dispatch_events(&mut self, project: &Project) {
@@ -190,6 +204,23 @@ impl AudioEngine {
                 }
 
                 self.beat_pos += beats_per_sample;
+
+                // Mix in-app Sample Browser live preview cleanly onto dry bus
+                if let Some(ref pbuf) = self.preview_buf {
+                    let frames = pbuf.frames();
+                    let idx = self.preview_pos as usize;
+                    if idx + 1 < frames {
+                        let frac = (self.preview_pos - idx as f64) as f32;
+                        let pl = pbuf.data[idx * 2] * (1.0 - frac) + pbuf.data[(idx + 1) * 2] * frac;
+                        let pr = pbuf.data[idx * 2 + 1] * (1.0 - frac)
+                            + pbuf.data[(idx + 1) * 2 + 1] * frac;
+                        dry_l += pl * 0.75;
+                        dry_r += pr * 0.75;
+                        self.preview_pos += (pbuf.sample_rate as f64) / (self.sample_rate as f64);
+                    } else {
+                        self.preview_buf = None;
+                    }
+                }
 
                 let (ol, or) = self.fx_bus.process_sample(
                     dry_l,
