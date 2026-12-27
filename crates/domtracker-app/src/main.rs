@@ -7,15 +7,16 @@ use std::env;
 use std::ffi::{c_int, c_void, CStr, CString};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use domtracker_core::io::{
-    create_demo_project, load_project, load_wav, save_project, write_wav_stereo_i16,
+    bundle_project, create_demo_project, load_project, load_wav, save_project, write_wav_stereo_i16,
 };
 use domtracker_core::model::{BeatSyncMode, InstrumentKind, Project};
 use domtracker_core::sequencer::PlayMode;
-use domtracker_dsp::engine::AudioEngine;
+use domtracker_dsp::engine::{export_stems, export_stereo_mix, AudioEngine};
 use domtracker_ui::framebuffer::{Framebuffer, FB_H, FB_W};
-use domtracker_ui::state::{Button, UiAction, UiState};
+use domtracker_ui::state::{Button, ProjectSubView, RenderMode, Screen, UiAction, UiState};
 
 use crate::sdl2_dyn::*;
 
@@ -83,10 +84,50 @@ fn map_raw_joy_button(btn: u8) -> Option<Button> {
     }
 }
 
+fn read_linux_battery() -> (Option<u8>, String) {
+    let base = std::path::Path::new("/sys/class/power_supply");
+    if let Ok(rd) = std::fs::read_dir(base) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            let cap_path = p.join("capacity");
+            if cap_path.is_file() {
+                if let Ok(cap_s) = std::fs::read_to_string(&cap_path) {
+                    if let Ok(pct) = cap_s.trim().parse::<u8>() {
+                        let status = std::fs::read_to_string(p.join("status"))
+                            .unwrap_or_else(|_| "UNKNOWN".to_string())
+                            .trim()
+                            .to_uppercase();
+                        return (Some(pct.min(100)), status);
+                    }
+                }
+            }
+        }
+    }
+    (None, "AC / DESKTOP".to_string())
+}
+
+fn sanitize_filename(name: &str) -> String {
+    let s: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if s.is_empty() {
+        "UNTITLED".to_string()
+    } else {
+        s
+    }
+}
+
 fn apply_ui_action(
     action: UiAction,
     shared: &Mutex<SharedState>,
-    project_path: &PathBuf,
+    project_path: &mut PathBuf,
     ui: &mut UiState,
 ) {
     match action {
@@ -154,9 +195,16 @@ fn apply_ui_action(
             Err(e) => ui.set_status(format!("LOAD WAV ERR: {e}")),
         },
         UiAction::SaveProject => {
-            let g = shared.lock().unwrap();
-            if let Err(e) = save_project(&g.project, project_path) {
+            let mut g = shared.lock().unwrap();
+            let fname = format!("{}.dtr", sanitize_filename(&g.project.name));
+            *project_path = PathBuf::from(&fname);
+            let mut snapshot = g.project.clone();
+            snapshot.playtime_secs = snapshot.playtime_secs.saturating_add(ui.sys_stats.session_secs);
+            if let Err(e) = save_project(&snapshot, project_path) {
                 ui.set_status(format!("SAVE ERR: {e}"));
+            } else {
+                g.project.playtime_secs = snapshot.playtime_secs;
+                ui.set_status(format!("SAVED {fname}"));
             }
         }
         UiAction::LoadProject => match load_project(project_path) {
@@ -170,6 +218,68 @@ fn apply_ui_action(
             }
             Err(e) => ui.set_status(format!("LOAD ERR: {e}")),
         },
+        UiAction::LoadProjectFile { path } => match load_project(&path) {
+            Ok(loaded) => {
+                let mut g = shared.lock().unwrap();
+                g.project = loaded;
+                g.engine.sequencer.bpm = g.project.bpm;
+                *project_path = path.clone();
+                ui.set_status(format!("LOADED {}", g.project.name));
+            }
+            Err(e) => ui.set_status(format!("LOAD ERR: {e}")),
+        },
+        UiAction::BundleProject => {
+            let mut snapshot = {
+                let g = shared.lock().unwrap();
+                g.project.clone()
+            };
+            snapshot.playtime_secs = snapshot.playtime_secs.saturating_add(ui.sys_stats.session_secs);
+            let dir_name = format!("{}_bundle", sanitize_filename(&snapshot.name));
+            let bundle_dir = PathBuf::from(&dir_name);
+            match bundle_project(&snapshot, &bundle_dir) {
+                Ok(_) => ui.set_status(format!("BUNDLED -> {dir_name}/")),
+                Err(e) => ui.set_status(format!("BUNDLE ERR: {e}")),
+            }
+        }
+        UiAction::NewBlankProject => {
+            let mut g = shared.lock().unwrap();
+            let SharedState { project, engine } = &mut *g;
+            engine.stop(project);
+            *project = Project::default();
+            engine.sequencer.bpm = project.bpm;
+            *project_path = PathBuf::from("UNTITLED.dtr");
+            ui.set_status("CREATED NEW BLANK SONG");
+        }
+        UiAction::RenderExport { mode, bars } => {
+            let snapshot = {
+                let g = shared.lock().unwrap();
+                g.project.clone()
+            };
+            let base = sanitize_filename(&snapshot.name);
+            match mode {
+                RenderMode::StereoMix => {
+                    let out_name = format!("{base}_mix.wav");
+                    match export_stereo_mix(&snapshot, bars, SAMPLE_RATE, std::path::Path::new(&out_name)) {
+                        Ok(_) => {
+                            ui.render_cfg.last_export = Some(out_name.clone());
+                            ui.set_status(format!("EXPORTED {out_name}"));
+                        }
+                        Err(e) => ui.set_status(format!("RENDER ERR: {e}")),
+                    }
+                }
+                RenderMode::Stems => {
+                    let out_dir = format!("{base}_stems");
+                    match export_stems(&snapshot, bars, SAMPLE_RATE, std::path::Path::new(&out_dir)) {
+                        Ok(paths) => {
+                            let label = format!("{out_dir}/ ({} STEMS)", paths.len());
+                            ui.render_cfg.last_export = Some(label.clone());
+                            ui.set_status(format!("EXPORTED {label}"));
+                        }
+                        Err(e) => ui.set_status(format!("RENDER ERR: {e}")),
+                    }
+                }
+            }
+        }
         UiAction::ResetDemo => {
             let mut g = shared.lock().unwrap();
             g.project = create_demo_project(SAMPLE_RATE);
@@ -247,6 +357,30 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
     ui_sb.open_sample_browser(3, None);
     ui_sb.render(&mut fb, project, engine.sequencer.mode, &heads, &engine.track_peaks, &engine.scope);
     write_ppm(&dir.join("sample_browser.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
+
+    // 5. Revamped Project Hub + Sub-Views (Theme, Render, Time Stats)
+    let mut ui_prj = UiState::default();
+    ui_prj.screen = Screen::Project;
+    ui_prj.sys_stats.battery_pct = Some(86);
+    ui_prj.sys_stats.battery_status = "DISCHARGING".to_string();
+    ui_prj.sys_stats.session_secs = 742;
+    ui_prj.sys_stats.roller_ram_kb = engine.roller_mem_bytes() / 1024;
+    ui_prj.render(&mut fb, project, engine.sequencer.mode, &heads, &engine.track_peaks, &engine.scope);
+    write_ppm(&dir.join("project_main.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
+
+    ui_prj.project_sub = ProjectSubView::ThemeView;
+    ui_prj.theme_editor.cursor = 4; // Accent color
+    ui_prj.render(&mut fb, project, engine.sequencer.mode, &heads, &engine.track_peaks, &engine.scope);
+    write_ppm(&dir.join("project_theme.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
+
+    ui_prj.project_sub = ProjectSubView::RenderView;
+    ui_prj.render_cfg.mode = RenderMode::Stems;
+    ui_prj.render(&mut fb, project, engine.sequencer.mode, &heads, &engine.track_peaks, &engine.scope);
+    write_ppm(&dir.join("project_render.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
+
+    ui_prj.project_sub = ProjectSubView::TimeStats;
+    ui_prj.render(&mut fb, project, engine.sequencer.mode, &heads, &engine.track_peaks, &engine.scope);
+    write_ppm(&dir.join("project_stats.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
 
     Ok(())
 }
@@ -482,6 +616,16 @@ fn main() {
     }
 
     let mut ui = UiState::default();
+    {
+        let g = shared.lock().unwrap();
+        ui.sys_stats.roller_ram_kb = g.engine.roller_mem_bytes() / 1024;
+    }
+    let (bpct, bstat) = read_linux_battery();
+    ui.sys_stats.battery_pct = bpct;
+    ui.sys_stats.battery_status = bstat;
+    let session_start = Instant::now();
+    let mut last_bat_poll = Instant::now();
+
     let mut fb = Framebuffer::new();
     let mut ev = SDL_Event::default();
     let mut running = true;
@@ -513,7 +657,7 @@ fn main() {
                                 g.engine.sequencer.bpm = g.project.bpm;
                                 act
                             };
-                            apply_ui_action(action, &shared, &project_path, &mut ui);
+                            apply_ui_action(action, &shared, &mut project_path, &mut ui);
                         }
                     }
                 }
@@ -526,7 +670,7 @@ fn main() {
                             g.engine.sequencer.bpm = g.project.bpm;
                             act
                         };
-                        apply_ui_action(action, &shared, &project_path, &mut ui);
+                        apply_ui_action(action, &shared, &mut project_path, &mut ui);
                     }
                 }
                 SDL_JOYBUTTONDOWN | SDL_JOYBUTTONUP => {
@@ -540,7 +684,7 @@ fn main() {
                                 g.engine.sequencer.bpm = g.project.bpm;
                                 act
                             };
-                            apply_ui_action(action, &shared, &project_path, &mut ui);
+                            apply_ui_action(action, &shared, &mut project_path, &mut ui);
                         }
                     }
                 }
@@ -563,7 +707,7 @@ fn main() {
                                     g.engine.sequencer.bpm = g.project.bpm;
                                     act
                                 };
-                                apply_ui_action(action, &shared, &project_path, &mut ui);
+                                apply_ui_action(action, &shared, &mut project_path, &mut ui);
                             }
                         }
                         prev_hat = val;
@@ -574,6 +718,13 @@ fn main() {
         }
 
         ui.tick_frame();
+        ui.sys_stats.session_secs = session_start.elapsed().as_secs();
+        if last_bat_poll.elapsed().as_secs() >= 5 {
+            let (bpct, bstat) = read_linux_battery();
+            ui.sys_stats.battery_pct = bpct;
+            ui.sys_stats.battery_status = bstat;
+            last_bat_poll = Instant::now();
+        }
         {
             let g = shared.lock().unwrap();
             let heads = g.engine.playheads();

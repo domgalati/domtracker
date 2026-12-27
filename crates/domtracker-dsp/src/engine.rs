@@ -1,6 +1,10 @@
 //! Top-level real-time audio engine driving Sequencer -> 8 Voices -> 8 Roller FX Racks -> Stereo FX Bus.
 
-use domtracker_core::model::{Project, SampleBuffer, TRACK_COUNT};
+use std::io;
+use std::path::{Path, PathBuf};
+
+use domtracker_core::io::write_wav_stereo_i16;
+use domtracker_core::model::{Project, SampleBuffer, EMPTY_U8, TRACK_COUNT};
 use domtracker_core::sequencer::{SeqEvent, Sequencer, TrackPlayhead};
 
 use crate::fx_bus::FxBus;
@@ -246,4 +250,57 @@ impl AudioEngine {
             frame += chunk;
         }
     }
+}
+
+/// Offline export of the full song stereo mix for an exact number of 4-beat bars.
+pub fn export_stereo_mix(
+    project: &Project,
+    bars: u16,
+    sample_rate: u32,
+    out_wav: &Path,
+) -> io::Result<usize> {
+    let bars = bars.clamp(1, 128) as f64;
+    let secs = bars * 4.0 * 60.0 / (project.bpm.max(40.0) as f64);
+    let total_frames = (secs * sample_rate as f64).round() as usize;
+    let mut engine = AudioEngine::new(sample_rate);
+    engine.start_song(project, 0);
+    let mut buf = vec![0.0f32; total_frames * 2];
+    engine.render(project, &mut buf);
+    write_wav_stereo_i16(out_wav, sample_rate, &buf)?;
+    Ok(total_frames)
+}
+
+/// Offline export of individual stereo stems (`trk1.wav`..`trk8.wav`) for all active tracks.
+pub fn export_stems(
+    project: &Project,
+    bars: u16,
+    sample_rate: u32,
+    out_dir: &Path,
+) -> io::Result<Vec<PathBuf>> {
+    std::fs::create_dir_all(out_dir)?;
+    let bars_f = bars.clamp(1, 128) as f64;
+    let secs = bars_f * 4.0 * 60.0 / (project.bpm.max(40.0) as f64);
+    let total_frames = (secs * sample_rate as f64).round() as usize;
+
+    let mut written = Vec::new();
+    for tr in 0..TRACK_COUNT {
+        let track_has_data = project.song.iter().any(|row| row[tr] != EMPTY_U8);
+        if !track_has_data {
+            continue;
+        }
+        let mut isolated = project.clone();
+        isolated.mixer.track_muted = [false; TRACK_COUNT];
+        isolated.mixer.track_solo = [false; TRACK_COUNT];
+        isolated.mixer.track_solo[tr] = true;
+
+        let mut engine = AudioEngine::new(sample_rate);
+        engine.start_song(&isolated, 0);
+        let mut buf = vec![0.0f32; total_frames * 2];
+        engine.render(&isolated, &mut buf);
+
+        let path = out_dir.join(format!("trk{}.wav", tr + 1));
+        write_wav_stereo_i16(&path, sample_rate, &buf)?;
+        written.push(path);
+    }
+    Ok(written)
 }

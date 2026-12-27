@@ -424,6 +424,7 @@ pub struct Instrument {
     pub base_note: u8,   // default 60 (C-4)
     // Common voice parameters
     pub transpose: i8,
+    pub transpose_enabled: bool,
     pub fine_tune: i8,
     pub env_attack: u8,  // 0..=255
     pub env_hold: u8,    // 0..=255
@@ -460,6 +461,7 @@ impl Default for Instrument {
             slices: 0,
             base_note: 60,
             transpose: 0,
+            transpose_enabled: true,
             fine_tune: 0,
             env_attack: 0x02,
             env_hold: 0x10,
@@ -538,6 +540,8 @@ impl SampleBuffer {
 pub struct Project {
     pub name: String,
     pub bpm: f32,
+    pub transpose: i8,
+    pub playtime_secs: u64,
     pub song: [[u8; TRACK_COUNT]; SONG_ROWS],
     pub chains: Vec<Chain>,
     pub phrases: Vec<Phrase>,
@@ -553,6 +557,8 @@ impl Default for Project {
         Self {
             name: "UNTITLED".to_string(),
             bpm: 128.0,
+            transpose: 0,
+            playtime_secs: 0,
             song: [[EMPTY_U8; TRACK_COUNT]; SONG_ROWS],
             chains: vec![Chain::default(); CHAIN_COUNT],
             phrases: vec![Phrase::default(); PHRASE_COUNT],

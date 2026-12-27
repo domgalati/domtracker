@@ -176,6 +176,7 @@ pub fn create_demo_project(sample_rate: u32) -> Project {
         beat_sync: BeatSyncMode::Repitch,
         sync_lines: 16, // 16 lines = 1 bar locked to song BPM!
         slices: 16,     // 16 equal slices for OFS 00..0F chopping
+        transpose_enabled: false, // keep breakbeats immune to global song transpose by default
         env_attack: 0x00,
         env_hold: 0xFF,
         env_decay: 0xFF,
@@ -393,6 +394,9 @@ pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
     out.push_str("DOMTRACKER 1\n");
     out.push_str(&format!("NAME {}\n", project.name));
     out.push_str(&format!("BPM {:.2}\n", project.bpm));
+    out.push_str(&format!("TRANSPOSE {}\n", project.transpose));
+    out.push_str(&format!("OUTVOL {}\n", project.mixer.master_volume));
+    out.push_str(&format!("PLAYTIME {}\n", project.playtime_secs));
 
     for r in 0..SONG_ROWS {
         if project.song[r].iter().any(|&c| c != EMPTY_U8) {
@@ -481,7 +485,7 @@ pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
             FilterMode::LpHp => 4,
         };
         out.push_str(&format!(
-            "IN {:02X} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+            "IN {:02X} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
             ii,
             kind_id,
             inst.shape,
@@ -501,6 +505,7 @@ pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
             inst.chorus_send,
             inst.delay_send,
             inst.reverb_send,
+            if inst.transpose_enabled { 1 } else { 0 },
         ));
         if let Some(ref spath) = inst.sample_path {
             out.push_str(&format!("SP {:02X} {}\n", ii, spath));
@@ -510,8 +515,60 @@ pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
     fs::write(path, out)
 }
 
-/// Loads a `.dtr` text project file.
+/// Bundles the project and copies/exports every used sample into a self-contained folder:
+/// `<bundle_dir>/<NAME>.dtr` + `<bundle_dir>/samples/<sample>.wav` with portable relative paths.
+pub fn bundle_project(project: &Project, bundle_dir: &Path) -> io::Result<std::path::PathBuf> {
+    let samples_dir = bundle_dir.join("samples");
+    fs::create_dir_all(&samples_dir)?;
+
+    let mut bundled = project.clone();
+    for (ii, inst) in bundled.instruments.iter_mut().enumerate() {
+        if inst.kind != InstrumentKind::Sampler {
+            continue;
+        }
+        let Some(slot) = inst.sample_slot else {
+            continue;
+        };
+        let Some(buf) = project.samples.get(slot as usize) else {
+            continue;
+        };
+        let safe_name: String = buf
+            .name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+            .collect();
+        let file_name = format!(
+            "{:02X}_{}.wav",
+            ii,
+            if safe_name.is_empty() { "SAMPLE" } else { &safe_name }
+        );
+        let dst_wav = samples_dir.join(&file_name);
+        if let Some(ref src_path) = inst.sample_path {
+            if Path::new(src_path).is_file() {
+                fs::copy(src_path, &dst_wav)?;
+            } else {
+                write_wav_stereo_i16(&dst_wav, buf.sample_rate, &buf.data)?;
+            }
+        } else {
+            write_wav_stereo_i16(&dst_wav, buf.sample_rate, &buf.data)?;
+        }
+        inst.sample_path = Some(format!("samples/{file_name}"));
+    }
+
+    let safe_proj: String = bundled
+        .name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    let dtr_name = format!("{}.dtr", if safe_proj.is_empty() { "UNTITLED" } else { &safe_proj });
+    let dtr_path = bundle_dir.join(dtr_name);
+    save_project(&bundled, &dtr_path)?;
+    Ok(dtr_path)
+}
+
+/// Loads a `.dtr` text project file (resolving relative sample paths against the `.dtr` folder).
 pub fn load_project(path: &Path) -> io::Result<Project> {
+    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
     let text = fs::read_to_string(path)?;
     let mut p = Project::default();
     for line in text.lines() {
@@ -524,6 +581,21 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
             "BPM" if parts.len() >= 2 => {
                 if let Ok(b) = parts[1].parse::<f32>() {
                     p.bpm = b.clamp(40.0, 300.0);
+                }
+            }
+            "TRANSPOSE" if parts.len() >= 2 => {
+                if let Ok(tr) = parts[1].parse::<i8>() {
+                    p.transpose = tr.clamp(-24, 24);
+                }
+            }
+            "OUTVOL" if parts.len() >= 2 => {
+                if let Ok(v) = parts[1].parse::<u8>() {
+                    p.mixer.master_volume = v;
+                }
+            }
+            "PLAYTIME" if parts.len() >= 2 => {
+                if let Ok(s) = parts[1].parse::<u64>() {
+                    p.playtime_secs = s;
                 }
             }
             "SONG" if parts.len() >= 2 + TRACK_COUNT => {
@@ -627,17 +699,27 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
                         inst.chorus_send = parts[17].parse().unwrap_or(0);
                         inst.delay_send = parts[18].parse().unwrap_or(0);
                         inst.reverb_send = parts[19].parse().unwrap_or(0);
+                        inst.transpose_enabled = if parts.len() >= 21 {
+                            parts[20].parse::<u8>().unwrap_or(1) != 0
+                        } else {
+                            inst.kind != InstrumentKind::Sampler
+                        };
                     }
                 }
             }
             "SP" if parts.len() >= 3 => {
                 if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
                     if ii < p.instruments.len() {
-                        // Preserve spaces in file paths by slicing after "SP XX "
                         if let Some(rest) = line.get(6..) {
                             let path_str = rest.trim().to_string();
                             if !path_str.is_empty() {
-                                if let Ok(buf) = load_wav(Path::new(&path_str)) {
+                                let candidate = Path::new(&path_str);
+                                let resolved = if candidate.is_absolute() {
+                                    candidate.to_path_buf()
+                                } else {
+                                    base_dir.join(candidate)
+                                };
+                                if let Ok(buf) = load_wav(&resolved) {
                                     let slot = p.samples.len() as u16;
                                     let sname = buf.name.clone();
                                     p.samples.push(buf);

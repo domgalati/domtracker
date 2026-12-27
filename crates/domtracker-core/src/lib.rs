@@ -69,4 +69,26 @@ mod tests {
         assert_eq!(loaded.instruments[3].sync_lines, 16);
         assert_eq!(loaded.song[1][0], EMPTY_U8);
     }
+
+    #[test]
+    fn bundle_project_exports_samples_and_reloads_portably() {
+        let mut p = create_demo_project(44100);
+        p.transpose = -3;
+        p.playtime_secs = 420;
+        let dir = std::env::temp_dir().join("domtracker_bundle_test");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dtr = super::io::bundle_project(&p, &dir).expect("bundle failed");
+        assert!(dtr.is_file());
+        assert!(dir.join("samples").join("03_BRK140.wav").is_file());
+
+        let reloaded = load_project(&dtr).expect("reload bundle failed");
+        assert_eq!(reloaded.transpose, -3);
+        assert_eq!(reloaded.playtime_secs, 420);
+        assert_eq!(reloaded.samples.len(), 1);
+        assert!(reloaded.samples[0].frames() > 10000);
+        assert_eq!(reloaded.instruments[3].sample_slot, Some(0));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

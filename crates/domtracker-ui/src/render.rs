@@ -11,7 +11,14 @@ use domtracker_dsp::engine::SCOPE_LEN;
 use domtracker_dsp::wavsynth::WAVSYNTH_SHAPES;
 
 use crate::framebuffer::{Color, Framebuffer, Theme, FB_W};
-use crate::state::{Screen, UiState};
+use crate::state::{BrowserMode, ProjectSubView, RenderMode, Screen, UiState};
+
+fn format_hms(secs: u64) -> String {
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    format!("{:02}:{:02}:{:02}", h, m, s)
+}
 
 impl UiState {
     pub fn render(
@@ -23,7 +30,7 @@ impl UiState {
         peaks: &[f32; TRACK_COUNT],
         scope: &[f32; SCOPE_LEN],
     ) {
-        let t = self.theme_id.palette();
+        let t = self.custom_theme;
 
         // Full-screen modals take priority while keeping the active theme!
         if self.sample_browser.open {
@@ -223,7 +230,13 @@ impl UiState {
                 }
             }
             Screen::Mixer => "Z+DPAD:LEVEL  X/B:MUTE  SHIFT+X:SOLO".to_string(),
-            Screen::Project => "Z+LT/RT:CHANGE BPM / THEME  Z:RUN ACTION".to_string(),
+            Screen::Project => match self.project_sub {
+                ProjectSubView::Main => "Z+DPAD:EDIT  Z:OPEN/RUN  SHIFT+LT/RT:TABS".to_string(),
+                ProjectSubView::NameEdit => "UP/DN:CHAR  LT/RT:POS  R1:DEL  Z:OK  X:BACK".to_string(),
+                ProjectSubView::ThemeView => "UP/DN:COLOR  LT/RT:R/G/B  Z+DPAD:TUNE  X:BACK".to_string(),
+                ProjectSubView::RenderView => "Z+LT/RT:CHANGE  Z ON START:EXPORT  X:BACK".to_string(),
+                ProjectSubView::TimeStats => "LIVE BATTERY & PROJECT PLAYTIME  X:BACK".to_string(),
+            },
             _ => "SHIFT+LT/RT:TABS  Z+DPAD:EDIT  X+Z:CLR  SPC:PLAY".to_string(),
         }
     }
@@ -1009,51 +1022,433 @@ impl UiState {
     }
 
     fn render_project(&self, fb: &mut Framebuffer, project: &Project, t: &Theme) {
-        fb.draw_str_px(8, 26, "PROJECT SETTINGS", t.dim, None);
-        fb.fill_rect(6, 36, 200, 1, t.border);
-        let items = [
-            ("BPM", format!("{:3.0}", project.bpm)),
-            ("THEME", format!("{} (Z+LT/RT)", self.theme_id.name())),
-            ("SAVE", "WRITE domtracker.dtr".to_string()),
-            ("LOAD", "LOAD  domtracker.dtr".to_string()),
-            ("DEMO", "RESET BUILT-IN DEMO".to_string()),
-            ("ENGINE", "BRAIDS + ROLLER + SYNC".to_string()),
+        match self.project_sub {
+            ProjectSubView::Main => self.render_project_main(fb, project, t),
+            ProjectSubView::NameEdit => self.render_project_name_edit(fb, t),
+            ProjectSubView::ThemeView => self.render_theme_view(fb, t),
+            ProjectSubView::RenderView => self.render_render_view(fb, project, t),
+            ProjectSubView::TimeStats => self.render_time_stats(fb, project, t),
+        }
+    }
+
+    fn render_project_main(&self, fb: &mut Framebuffer, project: &Project, t: &Theme) {
+        // Section 1: Global Song Parameters
+        fb.draw_str_px(8, 25, "GLOBAL SONG", t.cyan, None);
+        fb.fill_rect(6, 34, 190, 1, t.border);
+
+        let global_rows: [(usize, &str, String); 3] = [
+            (0, "TEMPO", format!("{:3.0} BPM", project.bpm)),
+            (1, "TRANSPOSE", format!("{:+03} ST", project.transpose)),
+            (2, "OUT VOL", format!("{:02X}", project.mixer.master_volume)),
         ];
-        for (i, (k, v)) in items.iter().enumerate() {
-            let py = 46 + i * 20;
-            let is_cur = self.project_row == i;
-            fb.draw_str_px(10, py, k, t.dim, None);
+        for (idx, lbl, val) in global_rows {
+            let py = 38 + idx * 11;
+            let is_cur = self.project_row == idx;
+            fb.draw_str_px(10, py, lbl, t.dim, None);
             fb.draw_str_px(
-                62,
+                76,
                 py,
-                v,
+                &val,
+                if is_cur { t.on_accent } else { t.fg },
+                if is_cur { Some(t.accent) } else { None },
+            );
+            if idx == 2 {
+                fb.draw_blocks(
+                    102,
+                    py + 1,
+                    12,
+                    project.mixer.master_volume as f32 / 255.0,
+                    5,
+                    5,
+                    t.green,
+                    t.border,
+                );
+            }
+        }
+
+        // Section 2: File Management
+        fb.draw_str_px(8, 74, "FILE MANAGEMENT", t.cyan, None);
+        fb.fill_rect(6, 83, 190, 1, t.border);
+
+        let file_rows: [(usize, &str, String); 5] = [
+            (3, "NAME", format!("{} [Z]", project.name)),
+            (4, "LOAD", "BROWSE .DTR >".to_string()),
+            (5, "SAVE", format!("{}.DTR", project.name)),
+            (6, "BUNDLE", "SONG + SAMPLES".to_string()),
+            (7, "NEW SONG", "BLANK PROJECT".to_string()),
+        ];
+        for (i, (idx, lbl, val)) in file_rows.iter().enumerate() {
+            let py = 87 + i * 11;
+            let is_cur = self.project_row == *idx;
+            fb.draw_str_px(10, py, lbl, t.dim, None);
+            fb.draw_str_px(
+                76,
+                py,
+                val,
                 if is_cur { t.on_accent } else { t.fg },
                 if is_cur { Some(t.accent) } else { None },
             );
         }
 
-        // Right Split Pane: Theme Swatch Preview!
-        self.draw_split_pane(fb, 214, 25, 100, 179, t);
-        fb.draw_str_px(220, 31, "PALETTE", t.accent, None);
-        fb.fill_rect(220, 41, 88, 1, t.border);
-        fb.draw_str_px(220, 48, self.theme_id.name(), t.fg, None);
+        // Section 3: Sub-Views & Utilities
+        fb.draw_str_px(8, 146, "UTILITIES", t.cyan, None);
+        fb.fill_rect(6, 155, 190, 1, t.border);
 
-        let swatches = [t.accent, t.cyan, t.green, t.pink, t.orange, t.red];
-        for (i, &c) in swatches.iter().enumerate() {
-            fb.fill_rect(220 + i * 14, 62, 11, 11, c);
-        }
-
-        fb.draw_str_px(220, 84, "THEMES:", t.dim, None);
-        for (i, &tid) in crate::framebuffer::ThemeId::ALL.iter().enumerate() {
-            let act = tid == self.theme_id;
+        let util_rows: [(usize, &str, String); 3] = [
+            (8, "THEME VIEW", format!("{} >", self.theme_id.name())),
+            (9, "RENDER VIEW", format!("{} >", self.render_cfg.mode.name())),
+            (10, "TIME STATS", format_hms(project.playtime_secs + self.sys_stats.session_secs)),
+        ];
+        for (i, (idx, lbl, val)) in util_rows.iter().enumerate() {
+            let py = 159 + i * 11;
+            let is_cur = self.project_row == *idx;
+            fb.draw_str_px(10, py, lbl, t.dim, None);
             fb.draw_str_px(
-                220,
-                96 + i * 11,
-                tid.name(),
-                if act { t.on_accent } else { t.dim },
-                if act { Some(t.accent) } else { None },
+                84,
+                py,
+                val,
+                if is_cur { t.on_accent } else { t.accent },
+                if is_cur { Some(t.accent) } else { None },
             );
         }
+
+        // Right Split Lookahead Pane (x=202..314, y=25..204): Context-aware preview!
+        self.draw_split_pane(fb, 202, 25, 112, 179, t);
+        match self.project_row {
+            0..=2 => {
+                fb.draw_str_px(208, 31, "SONG GLOBALS", t.accent, None);
+                fb.fill_rect(208, 41, 100, 1, t.border);
+                let trn_on = project
+                    .instruments
+                    .iter()
+                    .filter(|i| i.kind != InstrumentKind::None && i.transpose_enabled)
+                    .count();
+                let inst_tot = project
+                    .instruments
+                    .iter()
+                    .filter(|i| i.kind != InstrumentKind::None)
+                    .count();
+                fb.draw_str_px(208, 48, &format!("BPM    {:3.0}", project.bpm), t.fg, None);
+                fb.draw_str_px(208, 60, &format!("TRN    {:+03} ST", project.transpose), t.fg, None);
+                fb.draw_str_px(208, 72, &format!("LINKED {}/{}", trn_on, inst_tot), t.dim, None);
+                fb.draw_str_px(208, 90, "OUTPUT VOL", t.dim, None);
+                fb.draw_blocks(
+                    208,
+                    100,
+                    15,
+                    project.mixer.master_volume as f32 / 255.0,
+                    5,
+                    6,
+                    t.green,
+                    t.border,
+                );
+                fb.draw_str_px(208, 116, "SYNCED WITH", t.dim, None);
+                fb.draw_str_px(208, 126, "MIXER VIEW", t.cyan, None);
+            }
+            3..=7 => {
+                fb.draw_str_px(208, 31, "PROJECT FILES", t.accent, None);
+                fb.fill_rect(208, 41, 100, 1, t.border);
+                fb.draw_str_px(208, 48, &project.name, t.fg, None);
+                let used_s = project
+                    .instruments
+                    .iter()
+                    .filter(|i| i.kind == InstrumentKind::Sampler && i.sample_slot.is_some())
+                    .count();
+                fb.draw_str_px(208, 62, &format!("SAMPLES: {}", used_s), t.green, None);
+                fb.draw_str_px(208, 78, "BUNDLE WRITES:", t.dim, None);
+                fb.draw_str_px(208, 89, &format!("{}_BND/", &project.name.chars().take(8).collect::<String>()), t.cyan, None);
+                fb.draw_str_px(208, 100, " + SONG .DTR", t.dim, None);
+                fb.draw_str_px(208, 110, " + SAMPLES/*", t.dim, None);
+                fb.draw_str_px(208, 132, "PRESS Z TO RUN", t.accent, None);
+            }
+            8 => {
+                fb.draw_str_px(208, 31, "THEME PREVIEW", t.accent, None);
+                fb.fill_rect(208, 41, 100, 1, t.border);
+                fb.draw_str_px(208, 48, self.theme_id.name(), t.fg, None);
+                let swatches = [t.accent, t.cyan, t.green, t.pink, t.orange, t.red];
+                for (i, &c) in swatches.iter().enumerate() {
+                    fb.fill_rect(208 + i * 16, 62, 13, 13, c);
+                }
+                fb.draw_str_px(208, 86, "PRESS Z TO", t.dim, None);
+                fb.draw_str_px(208, 96, "CUSTOMIZE RGB", t.cyan, None);
+                fb.draw_str_px(208, 106, "OR PRESETS", t.cyan, None);
+            }
+            9 => {
+                fb.draw_str_px(208, 31, "WAV EXPORT", t.accent, None);
+                fb.fill_rect(208, 41, 100, 1, t.border);
+                fb.draw_str_px(208, 48, self.render_cfg.mode.name(), t.green, None);
+                let secs = self.render_cfg.bars as f32 * 4.0 * 60.0 / project.bpm.max(40.0);
+                fb.draw_str_px(208, 60, &format!("{:02} BARS", self.render_cfg.bars), t.fg, None);
+                fb.draw_str_px(208, 70, &format!("{:.1} SECS", secs), t.dim, None);
+                fb.draw_str_px(208, 88, "44.1K 16B WAV", t.dim, None);
+                fb.draw_str_px(208, 106, "PRESS Z FOR", t.dim, None);
+                fb.draw_str_px(208, 116, "RENDER VIEW", t.cyan, None);
+            }
+            _ => {
+                fb.draw_str_px(208, 31, "TIME & POWER", t.accent, None);
+                fb.fill_rect(208, 41, 100, 1, t.border);
+                let bat_str = match self.sys_stats.battery_pct {
+                    Some(p) => format!("BAT {}%", p),
+                    None => "AC POWER".to_string(),
+                };
+                fb.draw_str_px(208, 48, &bat_str, t.green, None);
+                if let Some(p) = self.sys_stats.battery_pct {
+                    fb.draw_blocks(208, 59, 14, p as f32 / 100.0, 5, 5, t.green, t.border);
+                }
+                fb.draw_str_px(208, 76, "SESSION", t.dim, None);
+                fb.draw_str_px(208, 86, &format_hms(self.sys_stats.session_secs), t.fg, None);
+                fb.draw_str_px(208, 102, "PROJECT", t.dim, None);
+                fb.draw_str_px(
+                    208,
+                    112,
+                    &format_hms(project.playtime_secs + self.sys_stats.session_secs),
+                    t.cyan,
+                    None,
+                );
+            }
+        }
+    }
+
+    fn render_project_name_edit(&self, fb: &mut Framebuffer, t: &Theme) {
+        self.draw_split_pane(fb, 20, 44, 280, 128, t);
+        fb.draw_str_px(30, 52, "RENAME SONG", t.accent, None);
+        fb.fill_rect(30, 62, 260, 1, t.border);
+
+        // Large spaced character slots
+        let start_x = 36usize;
+        let slot_y = 94usize;
+        for i in 0..12usize {
+            let sx = start_x + i * 20;
+            let is_cur = i == self.name_editor.cursor;
+            let ch = self.name_editor.chars.get(i).copied().unwrap_or(' ');
+            fb.fill_rect(sx, slot_y, 16, 18, if is_cur { t.accent } else { t.bg });
+            fb.draw_rect_outline(sx, slot_y, 16, 18, if is_cur { t.accent } else { t.border });
+            if ch != ' ' {
+                fb.draw_char_px(
+                    sx + 5,
+                    slot_y + 5,
+                    ch,
+                    if is_cur { t.on_accent } else { t.fg },
+                    None,
+                );
+            }
+            if is_cur {
+                fb.draw_str_px(sx + 5, slot_y - 11, "+", t.accent, None);
+                fb.draw_str_px(sx + 5, slot_y + 22, "-", t.accent, None);
+            }
+        }
+
+        fb.draw_str_px(30, 146, "UP/DN:CHAR  LT/RT:MOVE  R1:DEL", t.dim, None);
+        fb.draw_str_px(30, 157, "Z:CONFIRM   X:CANCEL", t.green, None);
+    }
+
+    fn render_theme_view(&self, fb: &mut Framebuffer, t: &Theme) {
+        fb.draw_str_px(8, 25, "THEME VIEW  (X:BACK)", t.cyan, None);
+        fb.fill_rect(6, 34, 194, 1, t.border);
+
+        // Row 0: Preset
+        let cur0 = self.theme_editor.cursor == 0;
+        fb.draw_str_px(10, 40, "PRESET", t.dim, None);
+        fb.draw_str_px(
+            62,
+            40,
+            &format!("< {} >", self.theme_id.name()),
+            if cur0 { t.on_accent } else { t.accent },
+            if cur0 { Some(t.accent) } else { None },
+        );
+
+        let slots: [(usize, &str, Color); 7] = [
+            (1, "BG", t.bg),
+            (2, "PANEL", t.panel),
+            (3, "TEXT", t.fg),
+            (4, "ACCENT", t.accent),
+            (5, "CYAN", t.cyan),
+            (6, "GREEN", t.green),
+            (7, "FX", t.pink),
+        ];
+        for (idx, name, col) in slots {
+            let py = 46 + idx * 16;
+            let is_row = self.theme_editor.cursor == idx;
+            fb.draw_str_px(10, py, name, if is_row { t.fg } else { t.dim }, None);
+            fb.fill_rect(52, py, 10, 8, col);
+            fb.draw_rect_outline(52, py, 10, 8, t.border_hi);
+
+            let vals = [("R", col.0, 68), ("G", col.1, 106), ("B", col.2, 144)];
+            for (ci, (ch_lbl, v, vx)) in vals.iter().enumerate() {
+                let is_ch = is_row && self.theme_editor.channel == ci;
+                fb.draw_str_px(
+                    *vx,
+                    py,
+                    &format!("{}{:02X}", ch_lbl, v),
+                    if is_ch { t.on_accent } else { t.fg },
+                    if is_ch { Some(t.accent) } else { None },
+                );
+            }
+        }
+
+        let cur8 = self.theme_editor.cursor == 8;
+        fb.draw_str_px(
+            10,
+            180,
+            "[RESET TO PRESET]",
+            if cur8 { t.on_accent } else { t.red },
+            if cur8 { Some(t.accent) } else { None },
+        );
+
+        // Right Split Pane: Live RGB bars & palette swatches
+        self.draw_split_pane(fb, 206, 25, 108, 179, t);
+        fb.draw_str_px(212, 31, "LIVE PREVIEW", t.accent, None);
+        fb.fill_rect(212, 41, 96, 1, t.border);
+
+        let active_col = match self.theme_editor.cursor {
+            1 => t.bg,
+            2 => t.panel,
+            3 => t.fg,
+            4 => t.accent,
+            5 => t.cyan,
+            6 => t.green,
+            7 => t.pink,
+            _ => t.accent,
+        };
+        fb.fill_rect(212, 48, 96, 22, active_col);
+        fb.draw_rect_outline(212, 48, 96, 22, t.border_hi);
+
+        fb.draw_str_px(212, 78, &format!("R {:03}", active_col.0), t.dim, None);
+        fb.draw_blocks(246, 79, 10, active_col.0 as f32 / 255.0, 5, 5, t.red, t.border);
+        fb.draw_str_px(212, 91, &format!("G {:03}", active_col.1), t.dim, None);
+        fb.draw_blocks(246, 92, 10, active_col.1 as f32 / 255.0, 5, 5, t.green, t.border);
+        fb.draw_str_px(212, 104, &format!("B {:03}", active_col.2), t.dim, None);
+        fb.draw_blocks(246, 105, 10, active_col.2 as f32 / 255.0, 5, 5, t.cyan, t.border);
+
+        fb.fill_rect(212, 120, 96, 1, t.border);
+        fb.draw_str_px(212, 127, "C-4 78 03", t.fg, None);
+        fb.draw_str_px(212, 138, "AKA 68  PRE 38", t.pink, None);
+        fb.draw_str_px(212, 152, "LT/RT: R/G/B", t.dim, None);
+        fb.draw_str_px(212, 163, "Z+DPAD: TUNE", t.dim, None);
+    }
+
+    fn render_render_view(&self, fb: &mut Framebuffer, project: &Project, t: &Theme) {
+        fb.draw_str_px(8, 25, "RENDER VIEW  (X:BACK)", t.cyan, None);
+        fb.fill_rect(6, 34, 190, 1, t.border);
+
+        let secs = self.render_cfg.bars as f32 * 4.0 * 60.0 / project.bpm.max(40.0);
+        let items: [(usize, &str, String); 3] = [
+            (0, "MODE", self.render_cfg.mode.name().to_string()),
+            (1, "LENGTH", format!("{:02} BARS ({:.1}S)", self.render_cfg.bars, secs)),
+            (2, "ACTION", "[START RENDER]".to_string()),
+        ];
+        for (idx, lbl, val) in items {
+            let py = 46 + idx * 22;
+            let is_cur = self.render_cfg.cursor == idx;
+            fb.draw_str_px(10, py, lbl, t.dim, None);
+            fb.draw_str_px(
+                62,
+                py,
+                &val,
+                if is_cur {
+                    t.on_accent
+                } else if idx == 2 {
+                    t.green
+                } else {
+                    t.fg
+                },
+                if is_cur { Some(t.accent) } else { None },
+            );
+        }
+
+        if let Some(ref last) = self.render_cfg.last_export {
+            fb.fill_rect(6, 128, 190, 1, t.border);
+            fb.draw_str_px(10, 136, "LAST EXPORT:", t.dim, None);
+            let short: String = last.chars().take(30).collect();
+            fb.draw_str_px(10, 148, &short, t.green, None);
+        }
+
+        // Right Split Pane: Output & Active Stems summary
+        self.draw_split_pane(fb, 202, 25, 112, 179, t);
+        fb.draw_str_px(208, 31, "EXPORT TARGET", t.accent, None);
+        fb.fill_rect(208, 41, 100, 1, t.border);
+
+        let target_lbl = match self.render_cfg.mode {
+            RenderMode::StereoMix => format!("{}_MIX.WAV", &project.name.chars().take(8).collect::<String>()),
+            RenderMode::Stems => format!("{}_STEMS/", &project.name.chars().take(8).collect::<String>()),
+        };
+        fb.draw_str_px(208, 48, &target_lbl, t.fg, None);
+        fb.draw_str_px(208, 62, "44.1KHZ 16-BIT", t.dim, None);
+        fb.draw_str_px(208, 72, "STEREO PCM WAV", t.dim, None);
+
+        fb.fill_rect(208, 88, 100, 1, t.border);
+        fb.draw_str_px(208, 95, "ACTIVE TRACKS", t.dim, None);
+        for tr in 0..TRACK_COUNT {
+            let active = project.song.iter().any(|row| row[tr] != EMPTY_U8);
+            let tx = 208 + (tr % 4) * 24;
+            let ty = 108 + (tr / 4) * 14;
+            fb.draw_str_px(
+                tx,
+                ty,
+                &format!("T{}", tr + 1),
+                if active { t.on_accent } else { t.faint },
+                if active { Some(t.green) } else { None },
+            );
+        }
+    }
+
+    fn render_time_stats(&self, fb: &mut Framebuffer, project: &Project, t: &Theme) {
+        fb.draw_str_px(8, 25, "TIME & POWER STATS  (X:BACK)", t.cyan, None);
+        fb.fill_rect(6, 34, 190, 1, t.border);
+
+        // Battery block
+        fb.draw_str_px(10, 44, "BATTERY", t.dim, None);
+        let bat_txt = match self.sys_stats.battery_pct {
+            Some(p) => format!("{:3}%  {}", p, self.sys_stats.battery_status),
+            None => self.sys_stats.battery_status.clone(),
+        };
+        fb.draw_str_px(10, 56, &bat_txt, t.green, None);
+        let bat_frac = self.sys_stats.battery_pct.map(|p| p as f32 / 100.0).unwrap_or(1.0);
+        let bat_col = if bat_frac < 0.2 { t.red } else { t.green };
+        fb.draw_blocks(10, 68, 26, bat_frac, 5, 7, bat_col, t.border);
+
+        fb.fill_rect(6, 88, 190, 1, t.border);
+
+        // Playtime tracking
+        fb.draw_str_px(10, 98, "SESSION TIME", t.dim, None);
+        fb.draw_str_px(104, 98, &format_hms(self.sys_stats.session_secs), t.fg, None);
+
+        fb.draw_str_px(10, 116, "PROJECT TOTAL", t.dim, None);
+        fb.draw_str_px(
+            104,
+            116,
+            &format_hms(project.playtime_secs + self.sys_stats.session_secs),
+            t.accent,
+            None,
+        );
+
+        fb.draw_str_px(10, 144, "SAVED INSIDE .DTR", t.dim, None);
+        fb.draw_str_px(10, 156, "ON EVERY SAVE/BUNDLE", t.dim, None);
+
+        // Right Split Pane: Song Footprint
+        self.draw_split_pane(fb, 202, 25, 112, 179, t);
+        fb.draw_str_px(208, 31, "SONG METRICS", t.accent, None);
+        fb.fill_rect(208, 41, 100, 1, t.border);
+
+        let used_ch = project.chains.iter().filter(|c| !c.is_empty()).count();
+        let used_ph = project.phrases.iter().filter(|p| !p.is_empty()).count();
+        let used_in = project
+            .instruments
+            .iter()
+            .filter(|i| i.kind != InstrumentKind::None)
+            .count();
+        let used_tb = project.tables.iter().filter(|tb| !tb.is_empty()).count();
+
+        fb.draw_str_px(208, 50, &format!("CHAINS {:03}/255", used_ch), t.fg, None);
+        fb.draw_str_px(208, 64, &format!("PHRASE {:03}/255", used_ph), t.fg, None);
+        fb.draw_str_px(208, 78, &format!("INSTS  {:03}/128", used_in), t.fg, None);
+        fb.draw_str_px(208, 92, &format!("TABLES {:03}/255", used_tb), t.fg, None);
+        fb.draw_str_px(208, 106, &format!("WAVS   {:03}", project.samples.len()), t.green, None);
+
+        fb.fill_rect(208, 124, 100, 1, t.border);
+        fb.draw_str_px(208, 132, "ROLLER FX RAM", t.dim, None);
+        let mb = self.sys_stats.roller_ram_kb as f32 / 1024.0;
+        fb.draw_str_px(208, 144, &format!("{:.1} MB / 512M", mb), t.cyan, None);
     }
 
     // --- Full-Screen Themed Modals ---
@@ -1195,20 +1590,29 @@ impl UiState {
     fn render_sample_browser(&self, fb: &mut Framebuffer, t: &Theme) {
         fb.clear(t.bg);
 
+        let is_proj = self.sample_browser.mode == BrowserMode::Project;
         fb.fill_rect(0, 0, FB_W, 19, t.panel);
         fb.fill_rect(0, 19, FB_W, 1, t.border);
-        fb.draw_str_px(7, 6, "SAMPLES", t.on_accent, Some(t.accent));
-        fb.fill_rect(54, 6, 1, 8, t.border_hi);
-        fb.draw_str_px(61, 6, &format!("I{:02X}", self.sample_browser.target_inst), t.accent, None);
+        fb.draw_str_px(
+            7,
+            6,
+            if is_proj { "PROJECTS" } else { "SAMPLES" },
+            t.on_accent,
+            Some(t.accent),
+        );
+        fb.fill_rect(60, 6, 1, 8, t.border_hi);
+        if !is_proj {
+            fb.draw_str_px(67, 6, &format!("I{:02X}", self.sample_browser.target_inst), t.accent, None);
+        }
 
         let dir_str = self.sample_browser.dir.to_string_lossy();
-        let max_chars = 35usize;
+        let max_chars = 33usize;
         let display_dir = if dir_str.len() > max_chars {
             format!("...{}", &dir_str[dir_str.len() - (max_chars - 3)..])
         } else {
             dir_str.into_owned()
         };
-        fb.draw_str_px(86, 6, &display_dir, t.dim, None);
+        fb.draw_str_px(if is_proj { 67 } else { 92 }, 6, &display_dir, t.dim, None);
 
         const VISIBLE: usize = 16;
         if let Some(ref err) = self.sample_browser.error {
@@ -1238,6 +1642,8 @@ impl UiState {
                     "UP "
                 } else if ent.is_dir {
                     "DIR"
+                } else if is_proj {
+                    "DTR"
                 } else {
                     "WAV"
                 };
@@ -1270,7 +1676,12 @@ impl UiState {
             }
 
             if !has_wav {
-                fb.draw_str_px(10, 188, "NO .WAV FILES HERE - ENTER A DIR", t.dim, None);
+                let empty_msg = if is_proj {
+                    "NO .DTR PROJECTS HERE - ENTER A DIR"
+                } else {
+                    "NO .WAV FILES HERE - ENTER A DIR"
+                };
+                fb.draw_str_px(10, 188, empty_msg, t.dim, None);
             }
 
             if total > VISIBLE {
@@ -1293,6 +1704,8 @@ impl UiState {
                 "PARENT FOLDER"
             } else if ent.is_dir {
                 "FOLDER (Z/RT TO OPEN)"
+            } else if is_proj {
+                "PROJECT FILE (PRESS Z TO LOAD)"
             } else {
                 "WAV SAMPLE (RT/R1:PREVIEW  Z:LOAD)"
             };

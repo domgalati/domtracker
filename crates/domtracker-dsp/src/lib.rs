@@ -121,4 +121,25 @@ mod tests {
         rack.apply_command(FxCmd::Fxo, 0x00, 132.0);
         assert!(!rack.has_active_fx());
     }
+
+    #[test]
+    fn export_stereo_mix_and_individual_stems_work() {
+        let p = create_demo_project(44100);
+        let dir = std::env::temp_dir().join("domtracker_export_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mix_wav = dir.join("mix.wav");
+        let frames = crate::engine::export_stereo_mix(&p, 1, 44100, &mix_wav).unwrap();
+        assert!(frames > 44100);
+        assert!(mix_wav.is_file());
+
+        let stems_dir = dir.join("stems");
+        let stems = crate::engine::export_stems(&p, 1, 44100, &stems_dir).unwrap();
+        assert_eq!(stems.len(), 4, "demo song has 4 active tracks");
+        for s in &stems {
+            assert!(s.is_file());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

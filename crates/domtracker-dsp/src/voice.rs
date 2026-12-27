@@ -114,7 +114,7 @@ impl Voice {
         match inst.kind {
             InstrumentKind::Macrosynth => {
                 self.braids.set_shape(inst.shape);
-                self.braids.set_pitch_midi(self.effective_midi(inst));
+                self.braids.set_pitch_midi(self.effective_midi(inst, project.transpose));
                 self.braids.set_parameters_u8(inst.timbre, inst.color);
                 self.braids.strike();
                 self.braids_pos = BLOCK_SIZE;
@@ -226,8 +226,13 @@ impl Voice {
     }
 
     #[inline]
-    fn effective_midi(&self, inst: &Instrument) -> f32 {
-        self.note + inst.transpose as f32 + (inst.fine_tune as f32) / 100.0
+    fn effective_midi(&self, inst: &Instrument, global_transpose: i8) -> f32 {
+        let g = if inst.transpose_enabled {
+            global_transpose as f32
+        } else {
+            0.0
+        };
+        self.note + inst.transpose as f32 + g + (inst.fine_tune as f32) / 100.0
     }
 
     /// Renders one stereo frame, returning `(dry_l, dry_r, cho_l, cho_r, dly_l, dly_r, rvb_l, rvb_r)`.
@@ -276,7 +281,7 @@ impl Voice {
             }
         }
 
-        let midi = (self.effective_midi(inst) + mod_pitch).clamp(0.0, 127.0);
+        let midi = (self.effective_midi(inst, project.transpose) + mod_pitch).clamp(0.0, 127.0);
         let shape = self.shape_override.unwrap_or(inst.shape);
         let timbre = (self.timbre_override.unwrap_or(inst.timbre as f32 / 255.0) + mod_tmb)
             .clamp(0.0, 1.0);

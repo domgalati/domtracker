@@ -8,7 +8,7 @@ use domtracker_core::model::{
     SONG_ROWS, TABLE_STEPS, TRACK_COUNT,
 };
 
-use crate::framebuffer::ThemeId;
+use crate::framebuffer::{Color, Theme, ThemeId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
@@ -63,6 +63,148 @@ impl Screen {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProjectSubView {
+    #[default]
+    Main,
+    NameEdit,
+    ThemeView,
+    RenderView,
+    TimeStats,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RenderMode {
+    #[default]
+    StereoMix,
+    Stems,
+}
+
+impl RenderMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            RenderMode::StereoMix => "STEREO MIX",
+            RenderMode::Stems => "INDIV STEMS",
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            RenderMode::StereoMix => RenderMode::Stems,
+            RenderMode::Stems => RenderMode::StereoMix,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RenderSettings {
+    pub mode: RenderMode,
+    pub bars: u16,
+    pub cursor: usize, // 0=MODE, 1=BARS, 2=START RENDER
+    pub last_export: Option<String>,
+}
+
+impl Default for RenderSettings {
+    fn default() -> Self {
+        Self {
+            mode: RenderMode::StereoMix,
+            bars: 4,
+            cursor: 0,
+            last_export: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ThemeEditorState {
+    pub cursor: usize,  // 0=PRESET, 1..=7=colors, 8=RESET
+    pub channel: usize, // 0=R, 1=G, 2=B
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct NameEditorState {
+    pub chars: Vec<char>,
+    pub cursor: usize,
+}
+
+impl NameEditorState {
+    const ALPHABET: &'static [char] = &[
+        'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R',
+        'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+        '_', '-',
+    ];
+
+    pub fn start(&mut self, current: &str) {
+        self.chars = current
+            .chars()
+            .take(12)
+            .map(|c| {
+                let u = c.to_ascii_uppercase();
+                if Self::ALPHABET.contains(&u) { u } else { '_' }
+            })
+            .collect();
+        if self.chars.is_empty() {
+            self.chars.push('A');
+        }
+        self.cursor = self.chars.len().saturating_sub(1);
+    }
+
+    pub fn step_char(&mut self, delta: i32) {
+        if self.cursor >= self.chars.len() {
+            self.chars.push('A');
+        }
+        let ch = self.chars[self.cursor];
+        let idx = Self::ALPHABET.iter().position(|&c| c == ch).unwrap_or(0) as i32;
+        let len = Self::ALPHABET.len() as i32;
+        self.chars[self.cursor] = Self::ALPHABET[(idx + delta).rem_euclid(len) as usize];
+    }
+
+    pub fn move_cursor(&mut self, delta: i32) {
+        if delta > 0 {
+            if self.cursor + 1 < self.chars.len() {
+                self.cursor += 1;
+            } else if self.chars.len() < 12 {
+                self.chars.push('A');
+                self.cursor = self.chars.len() - 1;
+            }
+        } else if delta < 0 && self.cursor > 0 {
+            self.cursor -= 1;
+        }
+    }
+
+    pub fn backspace(&mut self) {
+        if self.chars.len() > 1 {
+            self.chars.remove(self.cursor);
+            if self.cursor >= self.chars.len() {
+                self.cursor = self.chars.len() - 1;
+            }
+        }
+    }
+
+    pub fn as_string(&self) -> String {
+        self.chars.iter().collect()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SystemStats {
+    pub battery_pct: Option<u8>,
+    pub battery_status: String,
+    pub session_secs: u64,
+    pub roller_ram_kb: usize,
+}
+
+impl Default for SystemStats {
+    fn default() -> Self {
+        Self {
+            battery_pct: None,
+            battery_status: "AC / DESKTOP".to_string(),
+            session_secs: 0,
+            roller_ram_kb: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum UiAction {
     TogglePlaySong { start_row: usize },
@@ -73,6 +215,10 @@ pub enum UiAction {
     StopPreview,
     SaveProject,
     LoadProject,
+    LoadProjectFile { path: PathBuf },
+    BundleProject,
+    NewBlankProject,
+    RenderExport { mode: RenderMode, bars: u16 },
     ResetDemo,
     None,
 }
@@ -80,6 +226,7 @@ pub enum UiAction {
 pub struct UiState {
     pub screen: Screen,
     pub theme_id: ThemeId,
+    pub custom_theme: Theme,
     pub held: ButtonState,
     // Song view cursors
     pub song_track: usize,
@@ -105,8 +252,13 @@ pub struct UiState {
     pub groove_row: usize,
     // Mixer view
     pub mixer_col: usize, // 0..7 = tracks, 8..13 = master/fx
-    // Project view
+    // Project view & sub-views
     pub project_row: usize,
+    pub project_sub: ProjectSubView,
+    pub name_editor: NameEditorState,
+    pub theme_editor: ThemeEditorState,
+    pub render_cfg: RenderSettings,
+    pub sys_stats: SystemStats,
     // Last-used values for LSDJ/M8 instant tap-to-insert
     pub last_chain: u8,
     pub last_phrase: u8,
@@ -133,9 +285,17 @@ pub struct BrowserEntry {
     pub size_bytes: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BrowserMode {
+    #[default]
+    Wav,
+    Project,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SampleBrowserState {
     pub open: bool,
+    pub mode: BrowserMode,
     pub target_inst: u8,
     pub dir: PathBuf,
     pub entries: Vec<BrowserEntry>,
@@ -162,10 +322,15 @@ impl SampleBrowserState {
             });
         }
 
+        let target_ext = match self.mode {
+            BrowserMode::Wav => "wav",
+            BrowserMode::Project => "dtr",
+        };
+
         match std::fs::read_dir(&self.dir) {
             Ok(rd) => {
                 let mut dirs = Vec::new();
-                let mut wavs = Vec::new();
+                let mut files = Vec::new();
                 for entry in rd.flatten() {
                     let path = entry.path();
                     let name = entry.file_name().to_string_lossy().into_owned();
@@ -184,13 +349,13 @@ impl SampleBrowserState {
                             size_bytes: 0,
                         });
                     } else if meta.is_file() {
-                        let is_wav = path
+                        let matches = path
                             .extension()
                             .and_then(|e| e.to_str())
-                            .map(|e| e.eq_ignore_ascii_case("wav"))
+                            .map(|e| e.eq_ignore_ascii_case(target_ext))
                             .unwrap_or(false);
-                        if is_wav {
-                            wavs.push(BrowserEntry {
+                        if matches {
+                            files.push(BrowserEntry {
                                 name,
                                 path,
                                 is_dir: false,
@@ -201,9 +366,9 @@ impl SampleBrowserState {
                     }
                 }
                 dirs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-                wavs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+                files.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
                 self.entries.extend(dirs);
-                self.entries.extend(wavs);
+                self.entries.extend(files);
             }
             Err(e) => {
                 self.error = Some(format!("READ ERR: {e}"));
@@ -245,6 +410,7 @@ impl Default for UiState {
         Self {
             screen: Screen::Song,
             theme_id: ThemeId::Wave,
+            custom_theme: ThemeId::Wave.palette(),
             held: ButtonState::default(),
             song_track: 0,
             song_row: 0,
@@ -264,6 +430,11 @@ impl Default for UiState {
             groove_row: 0,
             mixer_col: 0,
             project_row: 0,
+            project_sub: ProjectSubView::Main,
+            name_editor: NameEditorState::default(),
+            theme_editor: ThemeEditorState::default(),
+            render_cfg: RenderSettings::default(),
+            sys_stats: SystemStats::default(),
             last_chain: 0,
             last_phrase: 0,
             last_note: 60,
@@ -440,7 +611,9 @@ impl UiState {
     pub fn open_sample_browser(&mut self, target_inst: u8, start_dir: Option<&Path>) {
         let dir = if let Some(d) = start_dir {
             d.to_path_buf()
-        } else if !self.sample_browser.dir.as_os_str().is_empty() && self.sample_browser.dir.exists()
+        } else if self.sample_browser.mode == BrowserMode::Wav
+            && !self.sample_browser.dir.as_os_str().is_empty()
+            && self.sample_browser.dir.exists()
         {
             self.sample_browser.dir.clone()
         } else {
@@ -452,13 +625,180 @@ impl UiState {
                 cwd
             }
         };
+        self.sample_browser.mode = BrowserMode::Wav;
         self.sample_browser.target_inst = target_inst;
         self.sample_browser.open = true;
         self.sample_browser.scan_dir(dir);
     }
 
+    pub fn open_project_browser(&mut self, start_dir: Option<&Path>) {
+        let dir = start_dir
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")));
+        self.sample_browser.mode = BrowserMode::Project;
+        self.sample_browser.open = true;
+        self.sample_browser.scan_dir(dir);
+    }
+
+    pub fn set_theme_preset(&mut self, id: ThemeId) {
+        self.theme_id = id;
+        self.custom_theme = id.palette();
+    }
+
+    fn adjust_theme_color(&mut self, delta: i32) {
+        let slot: &mut Color = match self.theme_editor.cursor {
+            1 => &mut self.custom_theme.bg,
+            2 => &mut self.custom_theme.panel,
+            3 => &mut self.custom_theme.fg,
+            4 => &mut self.custom_theme.accent,
+            5 => &mut self.custom_theme.cyan,
+            6 => &mut self.custom_theme.green,
+            7 => &mut self.custom_theme.pink,
+            _ => return,
+        };
+        let ch = match self.theme_editor.channel {
+            0 => &mut slot.0,
+            1 => &mut slot.1,
+            _ => &mut slot.2,
+        };
+        *ch = (*ch as i32 + delta).clamp(0, 255) as u8;
+    }
+
+    fn handle_project_subview(&mut self, btn: Button, project: &mut Project) -> UiAction {
+        match self.project_sub {
+            ProjectSubView::Main => UiAction::None,
+            ProjectSubView::NameEdit => {
+                match btn {
+                    Button::Up => self.name_editor.step_char(1),
+                    Button::Down => self.name_editor.step_char(-1),
+                    Button::Right => self.name_editor.move_cursor(1),
+                    Button::Left => self.name_editor.move_cursor(-1),
+                    Button::Edit => {
+                        let new_name = self.name_editor.as_string();
+                        project.name = new_name.clone();
+                        self.project_sub = ProjectSubView::Main;
+                        self.set_status(format!("RENAMED SONG -> {new_name}"));
+                    }
+                    Button::Opt => {
+                        if self.held.shift {
+                            self.name_editor.backspace();
+                        } else {
+                            self.project_sub = ProjectSubView::Main;
+                            self.set_status("RENAME CANCELLED");
+                        }
+                    }
+                    Button::Alt => self.name_editor.backspace(),
+                    _ => {}
+                }
+                UiAction::None
+            }
+            ProjectSubView::ThemeView => {
+                if btn == Button::Opt {
+                    self.project_sub = ProjectSubView::Main;
+                    return UiAction::None;
+                }
+                if self.held.edit {
+                    match btn {
+                        Button::Left | Button::Right | Button::Up | Button::Down => {
+                            let sign = if matches!(btn, Button::Right | Button::Up) { 1 } else { -1 };
+                            let coarse = matches!(btn, Button::Up | Button::Down);
+                            if self.theme_editor.cursor == 0 {
+                                let next = self.theme_id.step(sign);
+                                self.set_theme_preset(next);
+                                self.set_status(format!("THEME PRESET: {}", next.name()));
+                            } else if (1..=7).contains(&self.theme_editor.cursor) {
+                                let step = if coarse { sign * 24 } else { sign * 4 };
+                                self.adjust_theme_color(step);
+                            }
+                            return UiAction::None;
+                        }
+                        Button::Edit => {
+                            if self.theme_editor.cursor == 0 {
+                                let next = self.theme_id.step(1);
+                                self.set_theme_preset(next);
+                                self.set_status(format!("THEME PRESET: {}", next.name()));
+                            } else if self.theme_editor.cursor == 8 {
+                                self.custom_theme = self.theme_id.palette();
+                                self.set_status(format!("RESET {} PALETTE", self.theme_id.name()));
+                            }
+                            return UiAction::None;
+                        }
+                        _ => {}
+                    }
+                }
+                match btn {
+                    Button::Up => {
+                        self.theme_editor.cursor = (self.theme_editor.cursor + 8) % 9;
+                    }
+                    Button::Down => {
+                        self.theme_editor.cursor = (self.theme_editor.cursor + 1) % 9;
+                    }
+                    Button::Left => {
+                        self.theme_editor.channel = (self.theme_editor.channel + 2) % 3;
+                    }
+                    Button::Right => {
+                        self.theme_editor.channel = (self.theme_editor.channel + 1) % 3;
+                    }
+                    _ => {}
+                }
+                UiAction::None
+            }
+            ProjectSubView::RenderView => {
+                if btn == Button::Opt {
+                    self.project_sub = ProjectSubView::Main;
+                    return UiAction::None;
+                }
+                if self.held.edit {
+                    match btn {
+                        Button::Left | Button::Right | Button::Up | Button::Down => {
+                            let sign = if matches!(btn, Button::Right | Button::Up) { 1 } else { -1 };
+                            let coarse = matches!(btn, Button::Up | Button::Down);
+                            match self.render_cfg.cursor {
+                                0 => self.render_cfg.mode = self.render_cfg.mode.toggle(),
+                                1 => {
+                                    let d = if coarse { sign * 8 } else { sign };
+                                    self.render_cfg.bars =
+                                        (self.render_cfg.bars as i32 + d).clamp(1, 64) as u16;
+                                }
+                                _ => {}
+                            }
+                            return UiAction::None;
+                        }
+                        Button::Edit => match self.render_cfg.cursor {
+                            0 => {
+                                self.render_cfg.mode = self.render_cfg.mode.toggle();
+                                return UiAction::None;
+                            }
+                            2 => {
+                                self.set_status("RENDERING WAV...");
+                                return UiAction::RenderExport {
+                                    mode: self.render_cfg.mode,
+                                    bars: self.render_cfg.bars,
+                                };
+                            }
+                            _ => return UiAction::None,
+                        },
+                        _ => {}
+                    }
+                }
+                match btn {
+                    Button::Up => self.render_cfg.cursor = (self.render_cfg.cursor + 2) % 3,
+                    Button::Down => self.render_cfg.cursor = (self.render_cfg.cursor + 1) % 3,
+                    _ => {}
+                }
+                UiAction::None
+            }
+            ProjectSubView::TimeStats => {
+                if matches!(btn, Button::Opt | Button::Edit) {
+                    self.project_sub = ProjectSubView::Main;
+                }
+                UiAction::None
+            }
+        }
+    }
+
     fn on_press(&mut self, btn: Button, project: &mut Project) -> UiAction {
-        // --- In-app Sample Browser modal ---
+        // --- In-app Sample / Project File Browser modal ---
         if self.sample_browser.open {
             const VISIBLE: usize = 16;
             match btn {
@@ -478,8 +818,10 @@ impl UiState {
                 Button::Right | Button::Alt => {
                     if let Some(ent) = self.sample_browser.selected().cloned() {
                         if !ent.is_dir {
-                            self.set_status(format!("PREVIEW: {}", ent.name));
-                            return UiAction::PreviewWav { path: ent.path };
+                            if self.sample_browser.mode == BrowserMode::Wav {
+                                self.set_status(format!("PREVIEW: {}", ent.name));
+                                return UiAction::PreviewWav { path: ent.path };
+                            }
                         } else if btn == Button::Right {
                             self.sample_browser.scan_dir(ent.path);
                         }
@@ -490,13 +832,21 @@ impl UiState {
                         if ent.is_dir {
                             self.sample_browser.scan_dir(ent.path);
                         } else {
-                            let inst = self.sample_browser.target_inst;
                             self.sample_browser.open = false;
-                            self.set_status(format!("LOADING {}", ent.name));
-                            return UiAction::LoadWav {
-                                instrument: inst,
-                                path: ent.path,
-                            };
+                            match self.sample_browser.mode {
+                                BrowserMode::Wav => {
+                                    let inst = self.sample_browser.target_inst;
+                                    self.set_status(format!("LOADING {}", ent.name));
+                                    return UiAction::LoadWav {
+                                        instrument: inst,
+                                        path: ent.path,
+                                    };
+                                }
+                                BrowserMode::Project => {
+                                    self.set_status(format!("LOADING {}", ent.name));
+                                    return UiAction::LoadProjectFile { path: ent.path };
+                                }
+                            }
                         }
                     }
                 }
@@ -512,6 +862,22 @@ impl UiState {
                 _ => {}
             }
             return UiAction::None;
+        }
+
+        // --- Project Sub-Views (NameEdit / ThemeView / RenderView / TimeStats) ---
+        if self.screen == Screen::Project && self.project_sub != ProjectSubView::Main {
+            if btn == Button::Play {
+                return UiAction::TogglePlaySong {
+                    start_row: self.song_row,
+                };
+            }
+            if self.held.shift && matches!(btn, Button::Left | Button::Right | Button::Up | Button::Down)
+            {
+                self.project_sub = ProjectSubView::Main;
+                self.navigate_screen(btn, project);
+                return UiAction::None;
+            }
+            return self.handle_project_subview(btn, project);
         }
 
         // While the hold-Z FX Picker is open, D-pad browses the 6-column categorized grid & Opt clears!
@@ -772,7 +1138,7 @@ impl UiState {
                 self.mixer_col = (self.mixer_col as i32 + dx + dy).clamp(0, 13) as usize;
             }
             Screen::Project => {
-                self.project_row = (self.project_row as i32 + dy).clamp(0, 5) as usize;
+                self.project_row = (self.project_row as i32 + dy).clamp(0, 10) as usize;
             }
         }
     }
@@ -874,21 +1240,33 @@ impl UiState {
                 };
             }
             Screen::Project => match self.project_row {
-                1 => {
-                    self.theme_id = self.theme_id.step(1);
-                    self.set_status(format!("THEME: {}", self.theme_id.name()));
-                }
-                2 => {
-                    self.set_status("SAVED domtracker.dtr");
-                    return UiAction::SaveProject;
-                }
                 3 => {
-                    self.set_status("LOADED domtracker.dtr");
-                    return UiAction::LoadProject;
+                    self.name_editor.start(&project.name);
+                    self.project_sub = ProjectSubView::NameEdit;
                 }
                 4 => {
-                    self.set_status("DEMO PROJECT RESTORED");
-                    return UiAction::ResetDemo;
+                    self.open_project_browser(None);
+                }
+                5 => {
+                    self.set_status(format!("SAVED {}.dtr", project.name));
+                    return UiAction::SaveProject;
+                }
+                6 => {
+                    self.set_status(format!("BUNDLING {}...", project.name));
+                    return UiAction::BundleProject;
+                }
+                7 => {
+                    self.set_status("NEW BLANK PROJECT");
+                    return UiAction::NewBlankProject;
+                }
+                8 => {
+                    self.project_sub = ProjectSubView::ThemeView;
+                }
+                9 => {
+                    self.project_sub = ProjectSubView::RenderView;
+                }
+                10 => {
+                    self.project_sub = ProjectSubView::TimeStats;
                 }
                 _ => {}
             },
@@ -1121,8 +1499,12 @@ impl UiState {
                     project.bpm = (project.bpm + delta).clamp(40.0, 255.0);
                 }
                 1 => {
-                    self.theme_id = self.theme_id.step(sign);
-                    self.set_status(format!("THEME: {}", self.theme_id.name()));
+                    let delta = if coarse { sign * 12 } else { sign };
+                    project.transpose = (project.transpose as i32 + delta).clamp(-24, 24) as i8;
+                }
+                2 => {
+                    project.mixer.master_volume =
+                        (project.mixer.master_volume as i32 + step).clamp(0, 255) as u8;
                 }
                 _ => {}
             },
