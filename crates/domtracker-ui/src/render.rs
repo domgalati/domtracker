@@ -1118,23 +1118,12 @@ impl UiState {
             0..=2 => {
                 fb.draw_str_px(208, 31, "SONG GLOBALS", t.accent, None);
                 fb.fill_rect(208, 41, 100, 1, t.border);
-                let trn_on = project
-                    .instruments
-                    .iter()
-                    .filter(|i| i.kind != InstrumentKind::None && i.transpose_enabled)
-                    .count();
-                let inst_tot = project
-                    .instruments
-                    .iter()
-                    .filter(|i| i.kind != InstrumentKind::None)
-                    .count();
                 fb.draw_str_px(208, 48, &format!("BPM    {:3.0}", project.bpm), t.fg, None);
                 fb.draw_str_px(208, 60, &format!("TRN    {:+03} ST", project.transpose), t.fg, None);
-                fb.draw_str_px(208, 72, &format!("LINKED {}/{}", trn_on, inst_tot), t.dim, None);
-                fb.draw_str_px(208, 90, "OUTPUT VOL", t.dim, None);
+                fb.draw_str_px(208, 78, "OUTPUT VOL", t.dim, None);
                 fb.draw_blocks(
                     208,
-                    100,
+                    88,
                     15,
                     project.mixer.master_volume as f32 / 255.0,
                     5,
@@ -1142,8 +1131,8 @@ impl UiState {
                     t.green,
                     t.border,
                 );
-                fb.draw_str_px(208, 116, "SYNCED WITH", t.dim, None);
-                fb.draw_str_px(208, 126, "MIXER VIEW", t.cyan, None);
+                fb.draw_str_px(208, 104, "SYNCED WITH", t.dim, None);
+                fb.draw_str_px(208, 114, "MIXER VIEW", t.cyan, None);
             }
             3..=7 => {
                 fb.draw_str_px(208, 31, "PROJECT FILES", t.accent, None);
