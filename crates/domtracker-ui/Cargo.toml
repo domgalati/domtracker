@@ -1,0 +1,10 @@
+[package]
+name = "domtracker-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+braids-sys = { path = "../braids-sys" }
+domtracker-core = { path = "../domtracker-core" }
+domtracker-dsp = { path = "../domtracker-dsp" }

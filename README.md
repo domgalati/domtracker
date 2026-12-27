@@ -1,0 +1,62 @@
+# DomTracker *(working title)*
+
+An open-source, DRM-free, Dirtywave M8 / LSDJ / Renoise-inspired music tracker built in Rust for Linux desktop and Linux ARM handhelds (TrimUI Brick, Anbernic XX/353/40XX, PortMaster).
+
+## Phase 1 Highlights
+* **Mutable Instruments Braids (48 models):** Wraps the audited, rate-rescaled C++ Braids engine (`crates/braids-sys`, compiled with `-fwrapv`) with a 15 Hz DC blocker, click-free AHD envelope, ZDF state-variable filter, and 2 per-instrument modulators.
+* **Pure-Rust Wavsynth:** 8 band-limited / digital synth shapes (`PULSE`, `SAW`, `TRI`, `SINE`, `NOISE`, `SUPRSAW`, `RING`, `FOLD`).
+* **Renoise-Style Beat Sync Sampler:** Load any PCM/Float `.wav` (or play the built-in breakbeat), set `BEATSYNC = REPITCH` and `SYNCLINE` (e.g. `16` lines = 1 bar), and the sample stays mathematically locked to your song BPM & groove—plus equal beat slicing (`SLICES`) for `OFS` breakbeat chopping and `REV` direction flips.
+* **LSDJ / M8 Sequencer + 35 Renoise-Style FX Commands:** 8 tracks, 256 song rows, 255 chains, 255 phrases (note, velocity, instrument, **3 FX columns**), 255 tables (transpose, velocity, **3 FX columns**), 32 grooves, and FX including `ARP`, `DEL`, `KIL`, `RET` (retrigger with volume ramp), `PRB` (note probability), `SLU`/`SLD`/`PRT`/`VIB`, `OFS`/`REV`/`BSY`, `TMB`/`CLR`/`TSL`/`CSL`/`TRG`, `CUT`/`RES`/`FLT`, and stereo send FX (`CHO`, `DLY`, `RVB`).
+* **D-Pad First UI & Zero-Sysroot SDL2 Runtime:** Crisp 320×240 pixel framebuffer with live oscilloscope and M8 screen map, dynamically loading system `libSDL2-2.0.so.0` (compatible with Knulli's custom `mali` SDL2 driver on the TrimUI Brick, and never disabled by handheld power/volume input devices).
+
+## Build & Run (Linux Desktop)
+Requires `cargo` and `g++` (and system runtime `libSDL2-2.0.so.0`; no `libsdl2-dev` needed):
+
+```bash
+cargo run --release
+```
+
+Offline render test (exports 6 seconds of the built-in Braids + Beat-Sync breakbeat demo to WAV):
+```bash
+cargo run --release -- --render demo.wav 6
+```
+
+Load your own breakbeat `.wav` into the Beat-Synced Sampler (Instrument `03`):
+```bash
+cargo run --release -- --sample /path/to/amen.wav
+```
+
+Run the full unit & DSP test suite:
+```bash
+cargo test
+```
+
+## Controls (D-Pad & Keyboard)
+
+| Action | Handheld / Gamepad | Desktop Keyboard |
+| --- | --- | --- |
+| Move cursor | D-Pad / Hat 0 | Arrow keys |
+| **Edit (A)** | A | `Z` or `S` |
+| **Opt (B)** | B | `X` or `A` |
+| **Shift (L1)** | L1 / X | `Shift` or `Q` |
+| **Play (Start)** | Start | `Space` or `Enter` |
+| **Audition (R1)** | R1 / Y | `Ctrl` or `W` |
+| Quit | — | `Esc` |
+
+### M8 / LSDJ Chords
+* **`Shift + D-Pad`**: Navigate screens (`SONG` ↔ `CHAIN` ↔ `PHRASE` ↔ `INST` ↔ `TABLE`, `Up` for `PROJECT`/`GROOVE`, `Down` for `MIXER`)
+* **Tap `Edit`**: Insert value / audition note
+* **`Edit + Left/Right`**: Fine adjust (`±1` / semitone)
+* **`Edit + Up/Down`**: Coarse adjust (`±16` / octave)
+* **`Opt + Edit`**: Clear/cut cell
+* **`Shift + Edit`**: Clone Chain or Phrase into next unused slot
+* **`Shift + Play`**: Loop current Phrase solo
+
+## TrimUI Brick (Knulli) Cross-Compile & Deploy
+```bash
+BRICK_HOST=<brick-ip> ./tools/brick/deploy.sh
+```
+Or build the ARM64 binary locally without deploying:
+```bash
+./tools/brick/deploy.sh
+```

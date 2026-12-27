@@ -1,0 +1,79 @@
+use std::env;
+use std::path::PathBuf;
+use std::process::Command;
+
+fn main() {
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+    let vendor_dir = manifest_dir.join("vendor");
+    let target = env::var("TARGET").unwrap_or_default();
+
+    let cxx = env::var("CXX").unwrap_or_else(|_| {
+        if target.starts_with("aarch64") {
+            "aarch64-linux-gnu-g++".to_string()
+        } else {
+            "g++".to_string()
+        }
+    });
+    let ar = env::var("AR").unwrap_or_else(|_| {
+        if target.starts_with("aarch64") {
+            "aarch64-linux-gnu-ar".to_string()
+        } else {
+            "ar".to_string()
+        }
+    });
+
+    let sources = [
+        "vendor/braids/analog_oscillator.cpp",
+        "vendor/braids/digital_oscillator.cpp",
+        "vendor/braids/host_rate.cpp",
+        "vendor/braids/macro_oscillator.cpp",
+        "vendor/braids/resources.cpp",
+        "vendor/stmlib/utils/random.cpp",
+        "src/wrapper.cpp",
+    ];
+
+    let mut objects = Vec::with_capacity(sources.len());
+    for (idx, rel) in sources.iter().enumerate() {
+        let src_path = manifest_dir.join(rel);
+        println!("cargo:rerun-if-changed={}", src_path.display());
+
+        let obj_path = out_dir.join(format!("braids_{idx}.o"));
+        let status = Command::new(&cxx)
+            .arg("-c")
+            .arg(&src_path)
+            .arg("-o")
+            .arg(&obj_path)
+            .arg("-O3")
+            .arg("-fwrapv")
+            .arg("-fno-exceptions")
+            .arg("-fno-rtti")
+            .arg("-Wno-unused-parameter")
+            .arg(format!("-I{}", vendor_dir.display()))
+            .status()
+            .unwrap_or_else(|e| panic!("failed to spawn {cxx}: {e}"));
+
+        assert!(
+            status.success(),
+            "C++ compilation failed for {}",
+            src_path.display()
+        );
+        objects.push(obj_path);
+    }
+
+    let lib_path = out_dir.join("libbraids_ffi.a");
+    let mut ar_cmd = Command::new(&ar);
+    ar_cmd.arg("rcs").arg(&lib_path);
+    for obj in &objects {
+        ar_cmd.arg(obj);
+    }
+    let status = ar_cmd
+        .status()
+        .unwrap_or_else(|e| panic!("failed to spawn {ar}: {e}"));
+    assert!(status.success(), "archiving libbraids_ffi.a failed");
+
+    println!("cargo:rustc-link-search=native={}", out_dir.display());
+    println!("cargo:rustc-link-lib=static=braids_ffi");
+    println!("cargo:rustc-link-lib=stdc++");
+    println!("cargo:rustc-link-lib=m");
+}

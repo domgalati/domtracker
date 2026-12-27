@@ -1,0 +1,522 @@
+//! DomTracker Phase 1 — Linux desktop & ARM handheld M8-class tracker.
+
+mod sdl2_dyn;
+
+use std::collections::HashSet;
+use std::env;
+use std::ffi::{c_int, c_void, CStr, CString};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use domtracker_core::io::{
+    create_demo_project, load_project, load_wav, save_project, write_wav_stereo_i16,
+};
+use domtracker_core::model::{BeatSyncMode, InstrumentKind, Project};
+use domtracker_core::sequencer::PlayMode;
+use domtracker_dsp::engine::AudioEngine;
+use domtracker_ui::framebuffer::{Framebuffer, FB_H, FB_W};
+use domtracker_ui::state::{Button, UiAction, UiState};
+
+use crate::sdl2_dyn::*;
+
+const SAMPLE_RATE: u32 = 44100;
+const DEFAULT_PROJECT_FILE: &str = "domtracker.dtr";
+
+struct SharedState {
+    project: Project,
+    engine: AudioEngine,
+}
+
+unsafe extern "C" fn audio_callback(userdata: *mut c_void, stream: *mut u8, len: c_int) {
+    let shared = &*(userdata as *const Mutex<SharedState>);
+    let floats = std::slice::from_raw_parts_mut(stream as *mut f32, (len as usize) / 4);
+    if let Ok(mut guard) = shared.lock() {
+        let SharedState { project, engine } = &mut *guard;
+        engine.render(project, floats);
+    } else {
+        floats.fill(0.0);
+    }
+}
+
+fn map_scancode(sc: i32) -> Option<Button> {
+    match sc {
+        SCANCODE_UP => Some(Button::Up),
+        SCANCODE_DOWN => Some(Button::Down),
+        SCANCODE_LEFT => Some(Button::Left),
+        SCANCODE_RIGHT => Some(Button::Right),
+        SCANCODE_Z | SCANCODE_S => Some(Button::Edit),
+        SCANCODE_X | SCANCODE_A => Some(Button::Opt),
+        SCANCODE_LSHIFT | SCANCODE_RSHIFT | SCANCODE_Q => Some(Button::Shift),
+        SCANCODE_SPACE | SCANCODE_RETURN => Some(Button::Play),
+        SCANCODE_LCTRL | SCANCODE_RCTRL | SCANCODE_W => Some(Button::Alt),
+        _ => None,
+    }
+}
+
+fn map_controller_button(btn: u8) -> Option<Button> {
+    match btn {
+        CTRL_DPAD_UP => Some(Button::Up),
+        CTRL_DPAD_DOWN => Some(Button::Down),
+        CTRL_DPAD_LEFT => Some(Button::Left),
+        CTRL_DPAD_RIGHT => Some(Button::Right),
+        CTRL_A => Some(Button::Edit),
+        CTRL_B => Some(Button::Opt),
+        CTRL_LEFTSHOULDER | CTRL_X => Some(Button::Shift),
+        CTRL_START => Some(Button::Play),
+        CTRL_RIGHTSHOULDER | CTRL_Y => Some(Button::Alt),
+        _ => None,
+    }
+}
+
+/// Raw joystick fallback tuned for TrimUI Brick (Knulli) and standard Linux handheld pads
+/// when SDL's built-in GameControllerDB doesn't recognize the controller name.
+fn map_raw_joy_button(btn: u8) -> Option<Button> {
+    match btn {
+        // TrimUI Brick (Knulli es_input.cfg): B=4, A=5, L1=8, R1=9, START=13
+        // Also support standard 0=A, 1=B, 4=L1, 5=R1, 7=START on generic USB pads via SDL_GameController
+        5 => Some(Button::Edit),
+        4 => Some(Button::Opt),
+        8 | 6 => Some(Button::Shift),
+        9 | 7 => Some(Button::Alt),
+        13 | 12 => Some(Button::Play),
+        _ => None,
+    }
+}
+
+fn apply_ui_action(
+    action: UiAction,
+    shared: &Mutex<SharedState>,
+    project_path: &PathBuf,
+    ui: &mut UiState,
+) {
+    match action {
+        UiAction::None => {}
+        UiAction::TogglePlaySong { start_row } => {
+            let mut g = shared.lock().unwrap();
+            let SharedState { project, engine } = &mut *g;
+            if engine.sequencer.mode == PlayMode::Stopped {
+                engine.start_song(project, start_row);
+            } else {
+                engine.stop(project);
+            }
+        }
+        UiAction::TogglePlayPhrase { track, phrase } => {
+            let mut g = shared.lock().unwrap();
+            let SharedState { project, engine } = &mut *g;
+            if engine.sequencer.mode == PlayMode::Stopped {
+                engine.start_phrase(project, track, phrase);
+            } else {
+                engine.stop(project);
+            }
+        }
+        UiAction::Audition {
+            track,
+            instrument,
+            note,
+        } => {
+            let mut g = shared.lock().unwrap();
+            let SharedState { project, engine } = &mut *g;
+            engine.audition_note(project, track, instrument, note);
+        }
+        UiAction::SaveProject => {
+            let g = shared.lock().unwrap();
+            if let Err(e) = save_project(&g.project, project_path) {
+                ui.set_status(format!("SAVE ERR: {e}"));
+            }
+        }
+        UiAction::LoadProject => match load_project(project_path) {
+            Ok(mut loaded) => {
+                let mut g = shared.lock().unwrap();
+                // Preserve loaded sample buffers if any
+                loaded.samples = g.project.samples.clone();
+                g.project = loaded;
+                g.engine.sequencer.bpm = g.project.bpm;
+            }
+            Err(e) => ui.set_status(format!("LOAD ERR: {e}")),
+        },
+        UiAction::ResetDemo => {
+            let mut g = shared.lock().unwrap();
+            g.project = create_demo_project(SAMPLE_RATE);
+            g.engine.sequencer.bpm = g.project.bpm;
+        }
+    }
+}
+
+fn run_headless_render(project: &Project, out_path: &PathBuf, secs: f32) -> Result<(), String> {
+    let mut engine = AudioEngine::new(SAMPLE_RATE);
+    engine.start_song(project, 0);
+    let total_frames = (SAMPLE_RATE as f32 * secs.clamp(0.1, 120.0)) as usize;
+    let mut buf = vec![0.0f32; total_frames * 2];
+    engine.render(project, &mut buf);
+    write_wav_stereo_i16(out_path, SAMPLE_RATE, &buf).map_err(|e| e.to_string())?;
+    println!(
+        "Rendered {:.2}s ({} frames @ {} Hz) to {}",
+        secs,
+        total_frames,
+        SAMPLE_RATE,
+        out_path.display()
+    );
+    Ok(())
+}
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    let mut project_path = PathBuf::from(DEFAULT_PROJECT_FILE);
+    let mut render_out: Option<(PathBuf, f32)> = None;
+    let mut custom_sample: Option<PathBuf> = None;
+    let mut max_frames: Option<u32> = None;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--render" if i + 1 < args.len() => {
+                let path = PathBuf::from(&args[i + 1]);
+                let secs = args
+                    .get(i + 2)
+                    .and_then(|s| s.parse::<f32>().ok())
+                    .unwrap_or(6.0);
+                render_out = Some((path, secs));
+                i += 2;
+            }
+            "--project" if i + 1 < args.len() => {
+                project_path = PathBuf::from(&args[i + 1]);
+                i += 2;
+            }
+            "--sample" if i + 1 < args.len() => {
+                custom_sample = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--smoke-frames" if i + 1 < args.len() => {
+                max_frames = args[i + 1].parse::<u32>().ok();
+                i += 2;
+            }
+            "--help" | "-h" => {
+                println!("domtracker - open-source M8/Renoise/Braids tracker for Linux & ARM handhelds");
+                println!("Usage:");
+                println!("  domtracker                          Launch interactive tracker");
+                println!("  domtracker --render out.wav [secs]  Render song offline to WAV");
+                println!("  domtracker --project file.dtr       Load/save target project file");
+                println!("  domtracker --sample break.wav       Load WAV into Beat-Sync Sampler (inst 03)");
+                return;
+            }
+            _ => i += 1,
+        }
+    }
+
+    let mut project = if project_path.exists() {
+        let mut p = load_project(&project_path).unwrap_or_else(|_| create_demo_project(SAMPLE_RATE));
+        if p.samples.is_empty() {
+            p.samples.push(domtracker_core::io::make_demo_breakbeat(SAMPLE_RATE));
+        }
+        p
+    } else {
+        create_demo_project(SAMPLE_RATE)
+    };
+
+    if let Some(wav_path) = custom_sample {
+        match load_wav(&wav_path) {
+            Ok(sample) => {
+                let slot = project.samples.len() as u16;
+                let sname = sample.name.clone();
+                project.samples.push(sample);
+                let inst = &mut project.instruments[3];
+                inst.kind = InstrumentKind::Sampler;
+                inst.sample_slot = Some(slot);
+                inst.sample_name = sname;
+                inst.beat_sync = BeatSyncMode::Repitch;
+                inst.sync_lines = 16;
+                inst.slices = 16;
+            }
+            Err(e) => eprintln!("Failed to load WAV {}: {e}", wav_path.display()),
+        }
+    }
+
+    if let Some((out_path, secs)) = render_out {
+        if let Err(e) = run_headless_render(&project, &out_path, secs) {
+            eprintln!("Render failed: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    // --- Interactive SDL2 Application ---
+    let sdl = Sdl2::load().unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1);
+    });
+
+    unsafe {
+        let hint_k = CString::new("SDL_RENDER_SCALE_QUALITY").unwrap();
+        let hint_v = CString::new("0").unwrap();
+        (sdl.set_hint)(hint_k.as_ptr(), hint_v.as_ptr());
+
+        if (sdl.init)(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER)
+            != 0
+        {
+            eprintln!("SDL_Init failed: {}", sdl.last_error());
+            std::process::exit(1);
+        }
+    }
+
+    // Window size: default 960x720 (3x 320x240) or override via DOMTRACKER_WIDTH / DOMTRACKER_HEIGHT
+    let win_w = env::var("DOMTRACKER_WIDTH")
+        .ok()
+        .and_then(|s| s.parse::<c_int>().ok())
+        .unwrap_or(960);
+    let win_h = env::var("DOMTRACKER_HEIGHT")
+        .ok()
+        .and_then(|s| s.parse::<c_int>().ok())
+        .unwrap_or(720);
+
+    let title = CString::new("DomTracker").unwrap();
+    let window = unsafe {
+        (sdl.create_window)(
+            title.as_ptr(),
+            SDL_WINDOWPOS_CENTERED,
+            SDL_WINDOWPOS_CENTERED,
+            win_w,
+            win_h,
+            SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE,
+        )
+    };
+    if window.is_null() {
+        eprintln!("SDL_CreateWindow failed: {}", sdl.last_error());
+        std::process::exit(1);
+    }
+
+    let mut renderer = unsafe {
+        (sdl.create_renderer)(
+            window,
+            -1,
+            SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC,
+        )
+    };
+    if renderer.is_null() {
+        renderer = unsafe { (sdl.create_renderer)(window, -1, SDL_RENDERER_SOFTWARE) };
+    }
+    if renderer.is_null() {
+        eprintln!("SDL_CreateRenderer failed: {}", sdl.last_error());
+        std::process::exit(1);
+    }
+    unsafe {
+        (sdl.render_set_logical_size)(renderer, FB_W as c_int, FB_H as c_int);
+    }
+
+    let texture = unsafe {
+        (sdl.create_texture)(
+            renderer,
+            SDL_PIXELFORMAT_ABGR8888,
+            SDL_TEXTUREACCESS_STREAMING,
+            FB_W as c_int,
+            FB_H as c_int,
+        )
+    };
+    if texture.is_null() {
+        eprintln!("SDL_CreateTexture failed: {}", sdl.last_error());
+        std::process::exit(1);
+    }
+
+    // Open all connected GameControllers AND raw fallback Joysticks (never skipped by power/vol keys!)
+    let mut opened_controllers: Vec<*mut c_void> = Vec::new();
+    let mut opened_joysticks: Vec<*mut c_void> = Vec::new();
+    let mut controller_ids: HashSet<i32> = HashSet::new();
+    unsafe {
+        let count = (sdl.num_joysticks)();
+        for idx in 0..count {
+            if (sdl.is_game_controller)(idx) != 0 {
+                let gc = (sdl.game_controller_open)(idx);
+                if !gc.is_null() {
+                    opened_controllers.push(gc);
+                }
+            }
+            let joy = (sdl.joystick_open)(idx);
+            if !joy.is_null() {
+                let id = (sdl.joystick_instance_id)(joy);
+                if (sdl.is_game_controller)(idx) != 0 {
+                    controller_ids.insert(id);
+                }
+                let name_ptr = (sdl.joystick_name)(joy);
+                let jname = if name_ptr.is_null() {
+                    "unknown".to_string()
+                } else {
+                    CStr::from_ptr(name_ptr).to_string_lossy().into_owned()
+                };
+                eprintln!("[input] opened joystick #{idx} (id={id}): {jname}");
+                opened_joysticks.push(joy);
+            }
+        }
+    }
+
+    // Initialize shared audio state & open SDL2 audio device
+    let shared = Arc::new(Mutex::new(SharedState {
+        project,
+        engine: AudioEngine::new(SAMPLE_RATE),
+    }));
+
+    let desired = SDL_AudioSpec {
+        freq: SAMPLE_RATE as c_int,
+        format: AUDIO_F32LSB,
+        channels: 2,
+        samples: 512,
+        callback: Some(audio_callback),
+        userdata: Arc::as_ptr(&shared) as *mut c_void,
+        ..Default::default()
+    };
+    let mut obtained = SDL_AudioSpec::default();
+    let audio_dev = unsafe {
+        (sdl.open_audio_device)(std::ptr::null(), 0, &desired, &mut obtained, 0)
+    };
+    if audio_dev == 0 {
+        eprintln!(
+            "[audio] warning: SDL_OpenAudioDevice failed ({}); continuing silent",
+            sdl.last_error()
+        );
+    } else {
+        unsafe { (sdl.pause_audio_device)(audio_dev, 0) };
+    }
+
+    let mut ui = UiState::default();
+    let mut fb = Framebuffer::new();
+    let mut ev = SDL_Event::default();
+    let mut running = true;
+    let mut prev_hat: u8 = 0;
+    let mut frame_count: u32 = 0;
+
+    while running {
+        while unsafe { (sdl.poll_event)(&mut ev) } != 0 {
+            match ev.event_type() {
+                SDL_QUIT => running = false,
+                SDL_KEYDOWN | SDL_KEYUP => {
+                    let down = ev.event_type() == SDL_KEYDOWN;
+                    let sc = ev.key_scancode();
+                    if down && sc == SCANCODE_ESCAPE {
+                        running = false;
+                        break;
+                    }
+                    // Allow key repeat on D-pad movement, suppress repeat on toggles/modifiers
+                    let is_repeat = ev.key_repeat() != 0;
+                    if let Some(btn) = map_scancode(sc) {
+                        let allow_repeat = matches!(
+                            btn,
+                            Button::Up | Button::Down | Button::Left | Button::Right
+                        );
+                        if !is_repeat || allow_repeat {
+                            let action = {
+                                let mut g = shared.lock().unwrap();
+                                let act = ui.set_button(btn, down, &mut g.project);
+                                g.engine.sequencer.bpm = g.project.bpm;
+                                act
+                            };
+                            apply_ui_action(action, &shared, &project_path, &mut ui);
+                        }
+                    }
+                }
+                SDL_CONTROLLERBUTTONDOWN | SDL_CONTROLLERBUTTONUP => {
+                    let down = ev.event_type() == SDL_CONTROLLERBUTTONDOWN;
+                    if let Some(btn) = map_controller_button(ev.joy_button()) {
+                        let action = {
+                            let mut g = shared.lock().unwrap();
+                            let act = ui.set_button(btn, down, &mut g.project);
+                            g.engine.sequencer.bpm = g.project.bpm;
+                            act
+                        };
+                        apply_ui_action(action, &shared, &project_path, &mut ui);
+                    }
+                }
+                SDL_JOYBUTTONDOWN | SDL_JOYBUTTONUP => {
+                    // Only handle raw joystick events if not already mapped via SDL_GameController
+                    if !controller_ids.contains(&ev.joy_which()) {
+                        let down = ev.event_type() == SDL_JOYBUTTONDOWN;
+                        if let Some(btn) = map_raw_joy_button(ev.joy_button()) {
+                            let action = {
+                                let mut g = shared.lock().unwrap();
+                                let act = ui.set_button(btn, down, &mut g.project);
+                                g.engine.sequencer.bpm = g.project.bpm;
+                                act
+                            };
+                            apply_ui_action(action, &shared, &project_path, &mut ui);
+                        }
+                    }
+                }
+                SDL_JOYHATMOTION => {
+                    if !controller_ids.contains(&ev.joy_which()) {
+                        let (_hat, val) = ev.joy_hat();
+                        let dirs = [
+                            (SDL_HAT_UP, Button::Up),
+                            (SDL_HAT_DOWN, Button::Down),
+                            (SDL_HAT_LEFT, Button::Left),
+                            (SDL_HAT_RIGHT, Button::Right),
+                        ];
+                        for (bit, btn) in dirs {
+                            let was = (prev_hat & bit) != 0;
+                            let now = (val & bit) != 0;
+                            if was != now {
+                                let action = {
+                                    let mut g = shared.lock().unwrap();
+                                    let act = ui.set_button(btn, now, &mut g.project);
+                                    g.engine.sequencer.bpm = g.project.bpm;
+                                    act
+                                };
+                                apply_ui_action(action, &shared, &project_path, &mut ui);
+                            }
+                        }
+                        prev_hat = val;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        ui.tick_frame();
+        {
+            let g = shared.lock().unwrap();
+            let heads = g.engine.playheads();
+            ui.render(
+                &mut fb,
+                &g.project,
+                g.engine.sequencer.mode,
+                &heads,
+                &g.engine.track_peaks,
+                &g.engine.scope,
+            );
+        }
+
+        unsafe {
+            (sdl.update_texture)(
+                texture,
+                std::ptr::null(),
+                fb.pixels.as_ptr() as *const c_void,
+                (FB_W * 4) as c_int,
+            );
+            (sdl.set_render_draw_color)(renderer, 0, 0, 0, 255);
+            (sdl.render_clear)(renderer);
+            (sdl.render_copy)(renderer, texture, std::ptr::null(), std::ptr::null());
+            (sdl.render_present)(renderer);
+            (sdl.delay)(16);
+        }
+
+        frame_count += 1;
+        if let Some(limit) = max_frames {
+            if frame_count >= limit {
+                running = false;
+            }
+        }
+    }
+
+    // Clean shutdown
+    unsafe {
+        if audio_dev != 0 {
+            (sdl.close_audio_device)(audio_dev);
+        }
+        for gc in opened_controllers {
+            (sdl.game_controller_close)(gc);
+        }
+        for j in opened_joysticks {
+            (sdl.joystick_close)(j);
+        }
+        (sdl.destroy_texture)(texture);
+        (sdl.destroy_renderer)(renderer);
+        (sdl.destroy_window)(window);
+        (sdl.quit)();
+    }
+}

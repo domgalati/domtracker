@@ -1,0 +1,1360 @@
+//! M8 / LSDJ D-pad state machine, screen map, chorded editor, and pixel screen renderer.
+
+use braids_sys::SHAPE_NAMES;
+use domtracker_core::fx::FxCmd;
+use domtracker_core::model::{
+    format_note, InstrumentKind, Project, CHAIN_STEPS, EMPTY_U8, INSTRUMENT_COUNT, NOTE_OFF,
+    PHRASE_STEPS, SONG_ROWS, TABLE_STEPS, TRACK_COUNT,
+};
+use domtracker_core::sequencer::{PlayMode, TrackPlayhead};
+use domtracker_dsp::engine::SCOPE_LEN;
+use domtracker_dsp::wavsynth::WAVSYNTH_SHAPES;
+
+use crate::framebuffer::{theme, Color, Framebuffer, COLS, FB_W};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Button {
+    Up,
+    Down,
+    Left,
+    Right,
+    Edit,  // M8 EDIT / Gamepad A
+    Opt,   // M8 OPT  / Gamepad B
+    Shift, // M8 SHIFT / L1
+    Play,  // M8 PLAY  / Start
+    Alt,   // R1 (Clone / Audition / Quick action)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ButtonState {
+    pub up: bool,
+    pub down: bool,
+    pub left: bool,
+    pub right: bool,
+    pub edit: bool,
+    pub opt: bool,
+    pub shift: bool,
+    pub play: bool,
+    pub alt: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Project,
+    Song,
+    Chain,
+    Phrase,
+    Instrument,
+    Table,
+    Groove,
+    Mixer,
+}
+
+impl Screen {
+    pub fn title(self) -> &'static str {
+        match self {
+            Screen::Project => "PROJECT",
+            Screen::Song => "SONG",
+            Screen::Chain => "CHAIN",
+            Screen::Phrase => "PHRASE",
+            Screen::Instrument => "INST",
+            Screen::Table => "TABLE",
+            Screen::Groove => "GROOVE",
+            Screen::Mixer => "MIXER",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum UiAction {
+    TogglePlaySong { start_row: usize },
+    TogglePlayPhrase { track: usize, phrase: u8 },
+    Audition { track: usize, instrument: u8, note: u8 },
+    SaveProject,
+    LoadProject,
+    ResetDemo,
+    None,
+}
+
+pub struct UiState {
+    pub screen: Screen,
+    pub held: ButtonState,
+    // Song view cursors
+    pub song_track: usize,
+    pub song_row: usize,
+    pub song_scroll: usize,
+    // Chain view
+    pub chain_id: u8,
+    pub chain_row: usize,
+    pub chain_col: usize, // 0=phrase, 1=transpose
+    // Phrase view
+    pub phrase_id: u8,
+    pub phrase_row: usize,
+    pub phrase_col: usize, // 0=note, 1=vel, 2=inst, 3=fx1_cmd, 4=fx1_val, 5=fx2_cmd, 6=fx2_val, 7=fx3_cmd, 8=fx3_val
+    // Instrument view
+    pub inst_id: u8,
+    pub inst_row: usize,
+    // Table view
+    pub table_id: u8,
+    pub table_row: usize,
+    pub table_col: usize, // 0=trn, 1=vel, 2=fx1c, 3=fx1v, 4=fx2c, 5=fx2v, 6=fx3c, 7=fx3v
+    // Groove view
+    pub groove_id: u8,
+    pub groove_row: usize,
+    // Mixer view
+    pub mixer_col: usize, // 0..7 = tracks, 8..13 = master/fx
+    // Project view
+    pub project_row: usize,
+    // Last-used values for LSDJ/M8 instant tap-to-insert
+    pub last_chain: u8,
+    pub last_phrase: u8,
+    pub last_note: u8,
+    pub last_vel: u8,
+    pub last_inst: u8,
+    pub last_fx_cmd: FxCmd,
+    pub last_fx_val: u8,
+    // Status toast
+    pub status_msg: String,
+    pub status_ttl: u16,
+}
+
+impl Default for UiState {
+    fn default() -> Self {
+        Self {
+            screen: Screen::Song,
+            held: ButtonState::default(),
+            song_track: 0,
+            song_row: 0,
+            song_scroll: 0,
+            chain_id: 0,
+            chain_row: 0,
+            chain_col: 0,
+            phrase_id: 0,
+            phrase_row: 0,
+            phrase_col: 0,
+            inst_id: 0,
+            inst_row: 0,
+            table_id: 0,
+            table_row: 0,
+            table_col: 0,
+            groove_id: 0,
+            groove_row: 0,
+            mixer_col: 0,
+            project_row: 0,
+            last_chain: 0,
+            last_phrase: 0,
+            last_note: 60,
+            last_vel: 0x70,
+            last_inst: 0,
+            last_fx_cmd: FxCmd::Tmb,
+            last_fx_val: 0x80,
+            status_msg: "SPACE/START:PLAY  SHIFT+DPAD:NAV  Z/A:EDIT".to_string(),
+            status_ttl: 300,
+        }
+    }
+}
+
+impl UiState {
+    pub fn set_status(&mut self, msg: impl Into<String>) {
+        self.status_msg = msg.into();
+        self.status_ttl = 180;
+    }
+
+    pub fn tick_frame(&mut self) {
+        if self.status_ttl > 0 {
+            self.status_ttl -= 1;
+        }
+    }
+
+    pub fn set_button(&mut self, btn: Button, down: bool, project: &mut Project) -> UiAction {
+        match btn {
+            Button::Up => self.held.up = down,
+            Button::Down => self.held.down = down,
+            Button::Left => self.held.left = down,
+            Button::Right => self.held.right = down,
+            Button::Edit => self.held.edit = down,
+            Button::Opt => self.held.opt = down,
+            Button::Shift => self.held.shift = down,
+            Button::Play => self.held.play = down,
+            Button::Alt => self.held.alt = down,
+        }
+        if !down {
+            return UiAction::None;
+        }
+        self.on_press(btn, project)
+    }
+
+    fn on_press(&mut self, btn: Button, project: &mut Project) -> UiAction {
+        // Play button: Song play or Shift+Play for Phrase solo loop
+        if btn == Button::Play {
+            if self.held.shift || self.screen == Screen::Phrase {
+                return UiAction::TogglePlayPhrase {
+                    track: self.song_track,
+                    phrase: self.phrase_id,
+                };
+            }
+            return UiAction::TogglePlaySong {
+                start_row: self.song_row,
+            };
+        }
+
+        // M8 / LSDJ Screen Navigation Map: SHIFT + D-PAD
+        if self.held.shift {
+            match btn {
+                Button::Left | Button::Right | Button::Up | Button::Down => {
+                    self.navigate_screen(btn, project);
+                    return UiAction::None;
+                }
+                Button::Edit => {
+                    // Clone chain or phrase into next empty slot
+                    return self.clone_under_cursor(project);
+                }
+                Button::Opt if self.screen == Screen::Mixer && self.mixer_col < TRACK_COUNT => {
+                    let t = self.mixer_col;
+                    project.mixer.track_solo[t] = !project.mixer.track_solo[t];
+                    self.set_status(format!("TRACK {} SOLO {}", t + 1, project.mixer.track_solo[t]));
+                    return UiAction::None;
+                }
+                _ => {}
+            }
+        }
+
+        // OPT + EDIT = Clear/Cut cell (classic LSDJ/M8 B+A)
+        if (btn == Button::Edit && self.held.opt) || (btn == Button::Opt && self.held.edit) {
+            self.clear_cell(project);
+            return UiAction::None;
+        }
+
+        // Quick audition with Alt/R1 on Instrument or Phrase screen
+        if btn == Button::Alt {
+            let inst = if self.screen == Screen::Instrument {
+                self.inst_id
+            } else {
+                self.last_inst
+            };
+            return UiAction::Audition {
+                track: self.song_track,
+                instrument: inst,
+                note: self.last_note,
+            };
+        }
+
+        // EDIT + D-PAD = Adjust value under cursor (Left/Right = fine ±1, Up/Down = coarse ±16/octave)
+        if self.held.edit {
+            match btn {
+                Button::Right => return self.adjust_value(project, 1, false),
+                Button::Left => return self.adjust_value(project, -1, false),
+                Button::Up => return self.adjust_value(project, 1, true),
+                Button::Down => return self.adjust_value(project, -1, true),
+                Button::Edit => return self.tap_edit(project),
+                _ => {}
+            }
+        }
+
+        // Mixer single-button mute with Opt
+        if btn == Button::Opt && self.screen == Screen::Mixer && self.mixer_col < TRACK_COUNT {
+            let t = self.mixer_col;
+            project.mixer.track_muted[t] = !project.mixer.track_muted[t];
+            self.set_status(format!(
+                "TRACK {} {}",
+                t + 1,
+                if project.mixer.track_muted[t] { "MUTED" } else { "UNMUTED" }
+            ));
+            return UiAction::None;
+        }
+
+        // Plain D-pad cursor movement
+        match btn {
+            Button::Up => self.move_cursor(0, -1),
+            Button::Down => self.move_cursor(0, 1),
+            Button::Left => self.move_cursor(-1, 0),
+            Button::Right => self.move_cursor(1, 0),
+            _ => {}
+        }
+        UiAction::None
+    }
+
+    fn navigate_screen(&mut self, dir: Button, project: &Project) {
+        self.screen = match (self.screen, dir) {
+            // Core horizontal chain: SONG <-> CHAIN <-> PHRASE <-> INSTRUMENT <-> TABLE
+            (Screen::Song, Button::Right) => {
+                let c = project.song[self.song_row][self.song_track];
+                if c != EMPTY_U8 {
+                    self.chain_id = c;
+                }
+                Screen::Chain
+            }
+            (Screen::Song, Button::Up) => Screen::Project,
+            (Screen::Song, Button::Down) => Screen::Mixer,
+
+            (Screen::Chain, Button::Left) => Screen::Song,
+            (Screen::Chain, Button::Right) => {
+                let ph = project.chains[self.chain_id as usize].rows[self.chain_row].phrase;
+                if ph != EMPTY_U8 {
+                    self.phrase_id = ph;
+                }
+                Screen::Phrase
+            }
+            (Screen::Chain, Button::Down) => Screen::Mixer,
+            (Screen::Chain, Button::Up) => Screen::Project,
+
+            (Screen::Phrase, Button::Left) => Screen::Chain,
+            (Screen::Phrase, Button::Right) => {
+                let row = project.phrases[self.phrase_id as usize].rows[self.phrase_row];
+                if row.instrument != EMPTY_U8 && (row.instrument as usize) < INSTRUMENT_COUNT {
+                    self.inst_id = row.instrument;
+                }
+                Screen::Instrument
+            }
+            (Screen::Phrase, Button::Up) => Screen::Groove,
+            (Screen::Phrase, Button::Down) => Screen::Mixer,
+
+            (Screen::Instrument, Button::Left) => Screen::Phrase,
+            (Screen::Instrument, Button::Right) => Screen::Table,
+            (Screen::Instrument, Button::Down) => Screen::Mixer,
+            (Screen::Instrument, Button::Up) => Screen::Groove,
+
+            (Screen::Table, Button::Left) => Screen::Instrument,
+            (Screen::Table, Button::Down) => Screen::Mixer,
+
+            (Screen::Project, Button::Down) => Screen::Song,
+            (Screen::Project, Button::Right) => Screen::Groove,
+
+            (Screen::Groove, Button::Down) => Screen::Phrase,
+            (Screen::Groove, Button::Left) => Screen::Project,
+
+            (Screen::Mixer, Button::Up) => Screen::Song,
+            (s, _) => s,
+        };
+    }
+
+    fn move_cursor(&mut self, dx: i32, dy: i32) {
+        match self.screen {
+            Screen::Song => {
+                self.song_track = (self.song_track as i32 + dx).rem_euclid(TRACK_COUNT as i32) as usize;
+                self.song_row = (self.song_row as i32 + dy).clamp(0, (SONG_ROWS - 1) as i32) as usize;
+                if self.song_row < self.song_scroll {
+                    self.song_scroll = self.song_row;
+                } else if self.song_row >= self.song_scroll + 16 {
+                    self.song_scroll = self.song_row - 15;
+                }
+            }
+            Screen::Chain => {
+                self.chain_col = (self.chain_col as i32 + dx).clamp(0, 1) as usize;
+                self.chain_row = (self.chain_row as i32 + dy).rem_euclid(CHAIN_STEPS as i32) as usize;
+            }
+            Screen::Phrase => {
+                self.phrase_col = (self.phrase_col as i32 + dx).clamp(0, 8) as usize;
+                self.phrase_row = (self.phrase_row as i32 + dy).rem_euclid(PHRASE_STEPS as i32) as usize;
+            }
+            Screen::Instrument => {
+                if dx != 0 {
+                    self.inst_id = (self.inst_id as i32 + dx).rem_euclid(INSTRUMENT_COUNT as i32) as u8;
+                }
+                self.inst_row = (self.inst_row as i32 + dy).clamp(0, 15) as usize;
+            }
+            Screen::Table => {
+                self.table_col = (self.table_col as i32 + dx).clamp(0, 7) as usize;
+                self.table_row = (self.table_row as i32 + dy).rem_euclid(TABLE_STEPS as i32) as usize;
+            }
+            Screen::Groove => {
+                if dx != 0 {
+                    self.groove_id = (self.groove_id as i32 + dx).rem_euclid(32) as u8;
+                }
+                self.groove_row = (self.groove_row as i32 + dy).rem_euclid(16) as usize;
+            }
+            Screen::Mixer => {
+                self.mixer_col = (self.mixer_col as i32 + dx + dy).clamp(0, 13) as usize;
+            }
+            Screen::Project => {
+                self.project_row = (self.project_row as i32 + dy).clamp(0, 4) as usize;
+            }
+        }
+    }
+
+    fn tap_edit(&mut self, project: &mut Project) -> UiAction {
+        match self.screen {
+            Screen::Song => {
+                let cur = project.song[self.song_row][self.song_track];
+                if cur == EMPTY_U8 {
+                    let c = project.next_unused_chain().unwrap_or(self.last_chain);
+                    project.song[self.song_row][self.song_track] = c;
+                    self.last_chain = c;
+                    self.chain_id = c;
+                } else {
+                    self.last_chain = cur;
+                    self.chain_id = cur;
+                }
+            }
+            Screen::Chain => {
+                if self.chain_col == 0 {
+                    let cur = project.chains[self.chain_id as usize].rows[self.chain_row].phrase;
+                    if cur == EMPTY_U8 {
+                        let ph = project.next_unused_phrase().unwrap_or(self.last_phrase);
+                        project.chains[self.chain_id as usize].rows[self.chain_row].phrase = ph;
+                        self.last_phrase = ph;
+                        self.phrase_id = ph;
+                    } else {
+                        self.last_phrase = cur;
+                        self.phrase_id = cur;
+                    }
+                }
+            }
+            Screen::Phrase => {
+                let row = &mut project.phrases[self.phrase_id as usize].rows[self.phrase_row];
+                match self.phrase_col {
+                    0 => {
+                        if row.note == EMPTY_U8 {
+                            row.note = self.last_note;
+                            if row.instrument == EMPTY_U8 {
+                                row.instrument = self.last_inst;
+                            }
+                            if row.velocity == EMPTY_U8 {
+                                row.velocity = self.last_vel;
+                            }
+                            return UiAction::Audition {
+                                track: self.song_track,
+                                instrument: row.instrument,
+                                note: row.note,
+                            };
+                        } else if row.note != NOTE_OFF {
+                            self.last_note = row.note;
+                            return UiAction::Audition {
+                                track: self.song_track,
+                                instrument: if row.instrument != EMPTY_U8 {
+                                    row.instrument
+                                } else {
+                                    self.last_inst
+                                },
+                                note: row.note,
+                            };
+                        }
+                    }
+                    1 => {
+                        if row.velocity == EMPTY_U8 {
+                            row.velocity = self.last_vel;
+                        } else {
+                            self.last_vel = row.velocity;
+                        }
+                    }
+                    2 => {
+                        if row.instrument == EMPTY_U8 {
+                            row.instrument = self.last_inst;
+                        } else {
+                            self.last_inst = row.instrument;
+                        }
+                    }
+                    3 | 5 | 7 => {
+                        let fi = (self.phrase_col - 3) / 2;
+                        if row.fx[fi].cmd == FxCmd::None {
+                            row.fx[fi].cmd = self.last_fx_cmd;
+                            row.fx[fi].val = self.last_fx_val;
+                        } else {
+                            self.last_fx_cmd = row.fx[fi].cmd;
+                            self.last_fx_val = row.fx[fi].val;
+                        }
+                    }
+                    4 | 6 | 8 => {
+                        let fi = (self.phrase_col - 3) / 2;
+                        self.last_fx_val = row.fx[fi].val;
+                    }
+                    _ => {}
+                }
+            }
+            Screen::Instrument => {
+                return UiAction::Audition {
+                    track: self.song_track,
+                    instrument: self.inst_id,
+                    note: self.last_note,
+                };
+            }
+            Screen::Project => match self.project_row {
+                1 => {
+                    self.set_status("SAVED domtracker.dtr");
+                    return UiAction::SaveProject;
+                }
+                2 => {
+                    self.set_status("LOADED domtracker.dtr");
+                    return UiAction::LoadProject;
+                }
+                3 => {
+                    self.set_status("DEMO PROJECT RESTORED");
+                    return UiAction::ResetDemo;
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        UiAction::None
+    }
+
+    fn adjust_value(&mut self, project: &mut Project, sign: i32, coarse: bool) -> UiAction {
+        let step = if coarse { sign * 16 } else { sign };
+        match self.screen {
+            Screen::Song => {
+                let cell = &mut project.song[self.song_row][self.song_track];
+                let base = if *cell == EMPTY_U8 { self.last_chain as i32 } else { *cell as i32 };
+                let next = (base + step).clamp(0, 0xFE) as u8;
+                *cell = next;
+                self.last_chain = next;
+                self.chain_id = next;
+            }
+            Screen::Chain => {
+                let row = &mut project.chains[self.chain_id as usize].rows[self.chain_row];
+                if self.chain_col == 0 {
+                    let base = if row.phrase == EMPTY_U8 {
+                        self.last_phrase as i32
+                    } else {
+                        row.phrase as i32
+                    };
+                    let next = (base + step).clamp(0, 0xFE) as u8;
+                    row.phrase = next;
+                    self.last_phrase = next;
+                    self.phrase_id = next;
+                } else {
+                    let s = if coarse { sign * 12 } else { sign };
+                    row.transpose = (row.transpose as i32 + s).clamp(-48, 48) as i8;
+                }
+            }
+            Screen::Phrase => {
+                let row = &mut project.phrases[self.phrase_id as usize].rows[self.phrase_row];
+                match self.phrase_col {
+                    0 => {
+                        let s = if coarse { sign * 12 } else { sign };
+                        let base = if row.note >= 128 { self.last_note as i32 } else { row.note as i32 };
+                        let next = (base + s).clamp(0, 127) as u8;
+                        row.note = next;
+                        self.last_note = next;
+                        if row.instrument == EMPTY_U8 {
+                            row.instrument = self.last_inst;
+                        }
+                        return UiAction::Audition {
+                            track: self.song_track,
+                            instrument: row.instrument,
+                            note: next,
+                        };
+                    }
+                    1 => {
+                        let base = if row.velocity == EMPTY_U8 {
+                            self.last_vel as i32
+                        } else {
+                            row.velocity as i32
+                        };
+                        let next = (base + step).clamp(0, 0x7F) as u8;
+                        row.velocity = next;
+                        self.last_vel = next;
+                    }
+                    2 => {
+                        let base = if row.instrument == EMPTY_U8 {
+                            self.last_inst as i32
+                        } else {
+                            row.instrument as i32
+                        };
+                        let next = (base + step).clamp(0, (INSTRUMENT_COUNT - 1) as i32) as u8;
+                        row.instrument = next;
+                        self.last_inst = next;
+                    }
+                    3 | 5 | 7 => {
+                        let fi = (self.phrase_col - 3) / 2;
+                        let delta = if coarse { sign * 4 } else { sign };
+                        row.fx[fi].cmd = row.fx[fi].cmd.step(delta);
+                        self.last_fx_cmd = row.fx[fi].cmd;
+                    }
+                    4 | 6 | 8 => {
+                        let fi = (self.phrase_col - 3) / 2;
+                        let next = (row.fx[fi].val as i32 + step).clamp(0, 255) as u8;
+                        row.fx[fi].val = next;
+                        self.last_fx_val = next;
+                    }
+                    _ => {}
+                }
+            }
+            Screen::Instrument => {
+                let inst = &mut project.instruments[self.inst_id as usize];
+                let adj_u8 = |v: &mut u8| {
+                    *v = (*v as i32 + step).clamp(0, 255) as u8;
+                };
+                match self.inst_row {
+                    0 => {
+                        inst.kind = inst.kind.step(sign);
+                        if inst.kind == InstrumentKind::Sampler && inst.sample_slot.is_none() && !project.samples.is_empty() {
+                            inst.sample_slot = Some(0);
+                            inst.sample_name = project.samples[0].name.clone();
+                        }
+                    }
+                    1 => match inst.kind {
+                        InstrumentKind::Macrosynth => {
+                            let d = if coarse { sign * 8 } else { sign };
+                            inst.shape = (inst.shape as i32 + d).rem_euclid(48) as u8;
+                        }
+                        InstrumentKind::Wavsynth => {
+                            inst.shape = (inst.shape as i32 + sign).rem_euclid(8) as u8;
+                        }
+                        InstrumentKind::Sampler => {
+                            inst.beat_sync = inst.beat_sync.step(sign);
+                        }
+                        InstrumentKind::None => {}
+                    },
+                    2 => match inst.kind {
+                        InstrumentKind::Sampler => {
+                            let d = if coarse { sign * 16 } else { sign };
+                            inst.sync_lines = (inst.sync_lines as i32 + d).clamp(1, 512) as u16;
+                        }
+                        _ => adj_u8(&mut inst.timbre),
+                    },
+                    3 => match inst.kind {
+                        InstrumentKind::Sampler => {
+                            let d = if coarse { sign * 8 } else { sign };
+                            inst.slices = (inst.slices as i32 + d).clamp(0, 64) as u8;
+                        }
+                        _ => adj_u8(&mut inst.color),
+                    },
+                    4 => match inst.kind {
+                        InstrumentKind::Sampler => inst.play_mode = inst.play_mode.step(sign),
+                        _ => inst.transpose = (inst.transpose as i32 + sign).clamp(-48, 48) as i8,
+                    },
+                    5 => adj_u8(&mut inst.env_attack),
+                    6 => adj_u8(&mut inst.env_hold),
+                    7 => adj_u8(&mut inst.env_decay),
+                    8 => inst.filter_mode = inst.filter_mode.step(sign),
+                    9 => adj_u8(&mut inst.cutoff),
+                    10 => adj_u8(&mut inst.resonance),
+                    11 => adj_u8(&mut inst.volume),
+                    12 => adj_u8(&mut inst.pan),
+                    13 => adj_u8(&mut inst.chorus_send),
+                    14 => adj_u8(&mut inst.delay_send),
+                    15 => adj_u8(&mut inst.reverb_send),
+                    _ => {}
+                }
+                return UiAction::Audition {
+                    track: self.song_track,
+                    instrument: self.inst_id,
+                    note: self.last_note,
+                };
+            }
+            Screen::Table => {
+                let row = &mut project.tables[self.table_id as usize].rows[self.table_row];
+                match self.table_col {
+                    0 => {
+                        let s = if coarse { sign * 12 } else { sign };
+                        row.transpose = (row.transpose as i32 + s).clamp(-48, 48) as i8;
+                    }
+                    1 => {
+                        let base = if row.velocity == EMPTY_U8 { 0x60 } else { row.velocity as i32 };
+                        row.velocity = (base + step).clamp(0, 0x7F) as u8;
+                    }
+                    2 | 4 | 6 => {
+                        let fi = (self.table_col - 2) / 2;
+                        row.fx[fi].cmd = row.fx[fi].cmd.step(sign);
+                    }
+                    3 | 5 | 7 => {
+                        let fi = (self.table_col - 2) / 2;
+                        row.fx[fi].val = (row.fx[fi].val as i32 + step).clamp(0, 255) as u8;
+                    }
+                    _ => {}
+                }
+            }
+            Screen::Groove => {
+                let g = &mut project.grooves[self.groove_id as usize];
+                g.steps[self.groove_row] =
+                    (g.steps[self.groove_row] as i32 + sign).clamp(0, 32) as u8;
+            }
+            Screen::Mixer => match self.mixer_col {
+                0..=7 => {
+                    let v = &mut project.mixer.track_volume[self.mixer_col];
+                    *v = (*v as i32 + step).clamp(0, 255) as u8;
+                }
+                8 => {
+                    project.mixer.master_volume =
+                        (project.mixer.master_volume as i32 + step).clamp(0, 255) as u8;
+                }
+                9 => {
+                    project.mixer.chorus_depth =
+                        (project.mixer.chorus_depth as i32 + step).clamp(0, 255) as u8;
+                }
+                10 => {
+                    project.mixer.delay_time =
+                        (project.mixer.delay_time as i32 + sign).clamp(1, 16) as u8;
+                }
+                11 => {
+                    project.mixer.delay_feedback =
+                        (project.mixer.delay_feedback as i32 + step).clamp(0, 255) as u8;
+                }
+                12 => {
+                    project.mixer.reverb_size =
+                        (project.mixer.reverb_size as i32 + step).clamp(0, 255) as u8;
+                }
+                13 => {
+                    project.mixer.reverb_damp =
+                        (project.mixer.reverb_damp as i32 + step).clamp(0, 255) as u8;
+                }
+                _ => {}
+            },
+            Screen::Project => {
+                if self.project_row == 0 {
+                    let delta = if coarse { sign as f32 * 10.0 } else { sign as f32 };
+                    project.bpm = (project.bpm + delta).clamp(40.0, 255.0);
+                }
+            }
+        }
+        UiAction::None
+    }
+
+    fn clear_cell(&mut self, project: &mut Project) {
+        match self.screen {
+            Screen::Song => {
+                let c = project.song[self.song_row][self.song_track];
+                if c != EMPTY_U8 {
+                    self.last_chain = c;
+                }
+                project.song[self.song_row][self.song_track] = EMPTY_U8;
+            }
+            Screen::Chain => {
+                let row = &mut project.chains[self.chain_id as usize].rows[self.chain_row];
+                if self.chain_col == 0 {
+                    row.phrase = EMPTY_U8;
+                } else {
+                    row.transpose = 0;
+                }
+            }
+            Screen::Phrase => {
+                let row = &mut project.phrases[self.phrase_id as usize].rows[self.phrase_row];
+                match self.phrase_col {
+                    0 => row.note = EMPTY_U8,
+                    1 => row.velocity = EMPTY_U8,
+                    2 => row.instrument = EMPTY_U8,
+                    3..=8 => {
+                        let fi = (self.phrase_col - 3) / 2;
+                        row.fx[fi].cmd = FxCmd::None;
+                        row.fx[fi].val = 0;
+                    }
+                    _ => {}
+                }
+            }
+            Screen::Table => {
+                let row = &mut project.tables[self.table_id as usize].rows[self.table_row];
+                match self.table_col {
+                    0 => row.transpose = 0,
+                    1 => row.velocity = EMPTY_U8,
+                    2..=7 => {
+                        let fi = (self.table_col - 2) / 2;
+                        row.fx[fi].cmd = FxCmd::None;
+                        row.fx[fi].val = 0;
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn clone_under_cursor(&mut self, project: &mut Project) -> UiAction {
+        match self.screen {
+            Screen::Song => {
+                let cur = project.song[self.song_row][self.song_track];
+                if cur != EMPTY_U8 {
+                    if let Some(dst) = project.next_unused_chain() {
+                        project.chains[dst as usize] = project.chains[cur as usize].clone();
+                        project.song[self.song_row][self.song_track] = dst;
+                        self.chain_id = dst;
+                        self.last_chain = dst;
+                        self.set_status(format!("CLONED CH {:02X} -> {:02X}", cur, dst));
+                    }
+                }
+            }
+            Screen::Chain => {
+                let cur = project.chains[self.chain_id as usize].rows[self.chain_row].phrase;
+                if cur != EMPTY_U8 {
+                    if let Some(dst) = project.next_unused_phrase() {
+                        project.phrases[dst as usize] = project.phrases[cur as usize].clone();
+                        project.chains[self.chain_id as usize].rows[self.chain_row].phrase = dst;
+                        self.phrase_id = dst;
+                        self.last_phrase = dst;
+                        self.set_status(format!("CLONED PH {:02X} -> {:02X}", cur, dst));
+                    }
+                }
+            }
+            _ => {}
+        }
+        UiAction::None
+    }
+
+    pub fn render(
+        &self,
+        fb: &mut Framebuffer,
+        project: &Project,
+        play_mode: PlayMode,
+        playheads: &[TrackPlayhead; TRACK_COUNT],
+        peaks: &[f32; TRACK_COUNT],
+        scope: &[f32; SCOPE_LEN],
+    ) {
+        fb.clear(theme::BG);
+
+        // Top header bar (rows 0..2 = 20px)
+        fb.fill_rect(0, 0, FB_W, 20, theme::BG_BAR);
+        fb.draw_str(1, 0, self.screen.title(), theme::FG_HEADER, None);
+        let id_str = match self.screen {
+            Screen::Chain => format!(" {:02X}", self.chain_id),
+            Screen::Phrase => format!(" {:02X}", self.phrase_id),
+            Screen::Instrument => format!(" {:02X}", self.inst_id),
+            Screen::Table => format!(" {:02X}", self.table_id),
+            Screen::Groove => format!(" {:02X}", self.groove_id),
+            _ => format!(" {}", project.name),
+        };
+        fb.draw_str(8, 0, &id_str, theme::ACCENT, None);
+
+        let play_tag = match play_mode {
+            PlayMode::Stopped => "STOP",
+            PlayMode::Song => "PLAY",
+            PlayMode::Chain { .. } => "CHN>",
+            PlayMode::Phrase { .. } => "PHR>",
+        };
+        let play_col = if play_mode == PlayMode::Stopped {
+            theme::FG_DIM
+        } else {
+            theme::PLAYHEAD
+        };
+        fb.draw_str(18, 0, play_tag, play_col, None);
+        fb.draw_str(
+            23,
+            0,
+            &format!("BPM:{:3.0}", project.bpm),
+            theme::FG,
+            None,
+        );
+
+        // Live M8-style waveform oscilloscope in top-right (x=196..316, y=2..18)
+        fb.fill_rect(196, 2, 120, 16, Color(8, 10, 15));
+        for x in 0..120usize {
+            let si = (x * SCOPE_LEN) / 120;
+            let sample = scope[si].clamp(-1.0, 1.0);
+            let y = (10.0 - sample * 7.5).clamp(2.0, 17.0) as usize;
+            fb.set_pixel(196 + x, y, theme::SCOPE);
+        }
+
+        // Main view area (rows 2..20)
+        match self.screen {
+            Screen::Song => self.render_song(fb, project, playheads),
+            Screen::Chain => self.render_chain(fb, project, playheads),
+            Screen::Phrase => self.render_phrase(fb, project, playheads),
+            Screen::Instrument => self.render_instrument(fb, project),
+            Screen::Table => self.render_table(fb, project),
+            Screen::Groove => self.render_groove(fb, project),
+            Screen::Mixer => self.render_mixer(fb, project, peaks),
+            Screen::Project => self.render_project(fb, project),
+        }
+
+        // Right-side M8 Screen Map Minimap (cols 42..53, rows 15..21)
+        self.render_minimap(fb);
+
+        // Bottom status & context help bar (rows 22..24)
+        fb.fill_rect(0, 220, FB_W, 20, theme::BG_BAR);
+        let help = self.context_help(project);
+        fb.draw_str(1, 22, &help, theme::ACCENT_2, None);
+        if self.status_ttl > 0 {
+            fb.draw_str(1, 23, &self.status_msg, theme::FG_DIM, None);
+        } else {
+            fb.draw_str(
+                1,
+                23,
+                "SHIFT+DPAD:MAP  Z+DPAD:EDIT  X+Z:CLR  SPC:PLAY",
+                theme::FG_DIM,
+                None,
+            );
+        }
+    }
+
+    fn render_minimap(&self, fb: &mut Framebuffer) {
+        let map = [
+            (44, 16, "P", Screen::Project),
+            (48, 16, "G", Screen::Groove),
+            (42, 18, "S", Screen::Song),
+            (44, 18, "C", Screen::Chain),
+            (46, 18, "P", Screen::Phrase),
+            (48, 18, "I", Screen::Instrument),
+            (50, 18, "T", Screen::Table),
+            (46, 20, "M", Screen::Mixer),
+        ];
+        fb.draw_str(42, 15, "MAP", theme::FG_DIM, None);
+        for (c, r, lbl, scr) in map {
+            let active = self.screen == scr;
+            fb.draw_str(
+                c,
+                r,
+                lbl,
+                if active { theme::CURSOR_FG } else { theme::FG_DIM },
+                if active { Some(theme::CURSOR_BG) } else { None },
+            );
+        }
+    }
+
+    fn context_help(&self, project: &Project) -> String {
+        match self.screen {
+            Screen::Phrase => {
+                let row = project.phrases[self.phrase_id as usize].rows[self.phrase_row];
+                if self.phrase_col >= 3 {
+                    let fi = (self.phrase_col - 3) / 2;
+                    return row.fx[fi].cmd.help().to_string();
+                }
+                if row.instrument != EMPTY_U8 && (row.instrument as usize) < INSTRUMENT_COUNT {
+                    let inst = &project.instruments[row.instrument as usize];
+                    return format!(
+                        "I{:02X} {} {}",
+                        row.instrument,
+                        inst.kind.name(),
+                        inst.name
+                    );
+                }
+                "PHRASE: NOTE VEL INST FX1 FX2 FX3".to_string()
+            }
+            Screen::Instrument => {
+                let inst = &project.instruments[self.inst_id as usize];
+                match inst.kind {
+                    InstrumentKind::Macrosynth => {
+                        format!(
+                            "BRAIDS {:02X}: {}  (R1/ALT=AUDITION)",
+                            inst.shape,
+                            SHAPE_NAMES[(inst.shape as usize) % SHAPE_NAMES.len()]
+                        )
+                    }
+                    InstrumentKind::Sampler => format!(
+                        "RENOISE BEAT SYNC: {} ({} LINES)",
+                        inst.beat_sync.name(),
+                        inst.sync_lines
+                    ),
+                    _ => "L/R:SWITCH INST  Z+DPAD:EDIT  ALT:AUDITION".to_string(),
+                }
+            }
+            Screen::Mixer => "Z+DPAD:LEVEL  X/B:MUTE  SHIFT+X:SOLO".to_string(),
+            _ => format!(
+                "TRK {}  CH:{:02X} PH:{:02X} IN:{:02X}",
+                self.song_track + 1,
+                self.chain_id,
+                self.phrase_id,
+                self.inst_id
+            ),
+        }
+    }
+
+    fn render_song(
+        &self,
+        fb: &mut Framebuffer,
+        project: &Project,
+        playheads: &[TrackPlayhead; TRACK_COUNT],
+    ) {
+        fb.draw_str(1, 2, "ROW  1   2   3   4   5   6   7   8", theme::FG_HEADER, None);
+        for t in 0..TRACK_COUNT {
+            if project.mixer.track_muted[t] {
+                fb.draw_str(5 + t * 4, 2, "M", theme::MUTED, None);
+            } else if project.mixer.track_solo[t] {
+                fb.draw_str(5 + t * 4, 2, "S", theme::ACCENT, None);
+            }
+        }
+        for i in 0..16usize {
+            let r = self.song_scroll + i;
+            if r >= SONG_ROWS {
+                break;
+            }
+            let y = 4 + i;
+            if i % 4 == 0 {
+                fb.fill_rect(0, y * 10, 235, 10, theme::BG_ROW_ALT);
+            }
+            fb.draw_str(1, y, &format!("{:02X}", r), theme::FG_DIM, None);
+            for t in 0..TRACK_COUNT {
+                let c = project.song[r][t];
+                let txt = if c == EMPTY_U8 {
+                    "--".to_string()
+                } else {
+                    format!("{:02X}", c)
+                };
+                let is_cur = r == self.song_row && t == self.song_track;
+                let is_play = playheads[t].active && playheads[t].song_row == r;
+                let fg = if is_cur {
+                    theme::CURSOR_FG
+                } else if is_play {
+                    theme::PLAYHEAD
+                } else if c == EMPTY_U8 {
+                    theme::FG_DIM
+                } else {
+                    theme::FG
+                };
+                let bg = if is_cur { Some(theme::CURSOR_BG) } else { None };
+                if is_play && !is_cur {
+                    fb.draw_str(4 + t * 4, y, ">", theme::PLAYHEAD, None);
+                }
+                fb.draw_str(5 + t * 4, y, &txt, fg, bg);
+            }
+        }
+    }
+
+    fn render_chain(
+        &self,
+        fb: &mut Framebuffer,
+        project: &Project,
+        playheads: &[TrackPlayhead; TRACK_COUNT],
+    ) {
+        fb.draw_str(1, 2, "STEP  PHR  TRN", theme::FG_HEADER, None);
+        let chain = &project.chains[self.chain_id as usize];
+        for r in 0..CHAIN_STEPS {
+            let y = 4 + r;
+            let row = chain.rows[r];
+            let playing = playheads
+                .iter()
+                .any(|p| p.active && p.chain == self.chain_id && p.chain_row == r);
+            fb.draw_str(
+                1,
+                y,
+                &format!("{:X}", r),
+                if playing { theme::PLAYHEAD } else { theme::FG_DIM },
+                None,
+            );
+            if playing {
+                fb.draw_str(3, y, ">", theme::PLAYHEAD, None);
+            }
+            let ph_txt = if row.phrase == EMPTY_U8 {
+                "--".to_string()
+            } else {
+                format!("{:02X}", row.phrase)
+            };
+            let tr_txt = format!("{:+03}", row.transpose);
+            let cur_p = r == self.chain_row && self.chain_col == 0;
+            let cur_t = r == self.chain_row && self.chain_col == 1;
+            fb.draw_str(
+                7,
+                y,
+                &ph_txt,
+                if cur_p { theme::CURSOR_FG } else { theme::FG },
+                if cur_p { Some(theme::CURSOR_BG) } else { None },
+            );
+            fb.draw_str(
+                12,
+                y,
+                &tr_txt,
+                if cur_t { theme::CURSOR_FG } else { theme::ACCENT },
+                if cur_t { Some(theme::CURSOR_BG) } else { None },
+            );
+        }
+    }
+
+    fn render_phrase(
+        &self,
+        fb: &mut Framebuffer,
+        project: &Project,
+        playheads: &[TrackPlayhead; TRACK_COUNT],
+    ) {
+        fb.draw_str(
+            1,
+            2,
+            "ST NOTE VL IN FX1    FX2    FX3",
+            theme::FG_HEADER,
+            None,
+        );
+        let ph = &project.phrases[self.phrase_id as usize];
+        for r in 0..PHRASE_STEPS {
+            let y = 4 + r;
+            if r % 4 == 0 {
+                fb.fill_rect(0, y * 10, 248, 10, theme::BG_ROW_ALT);
+            }
+            let row = ph.rows[r];
+            let playing = playheads
+                .iter()
+                .any(|p| p.active && p.phrase == self.phrase_id && p.phrase_row == r);
+            fb.draw_str(
+                1,
+                y,
+                &format!("{:X}", r),
+                if playing { theme::PLAYHEAD } else { theme::FG_DIM },
+                None,
+            );
+            if playing {
+                fb.draw_str(2, y, ">", theme::PLAYHEAD, None);
+            }
+
+            let cells: [(usize, String, Color); 9] = [
+                (
+                    4,
+                    format_note(row.note),
+                    if row.note == EMPTY_U8 { theme::FG_DIM } else { theme::FG },
+                ),
+                (
+                    9,
+                    if row.velocity == EMPTY_U8 {
+                        "--".to_string()
+                    } else {
+                        format!("{:02X}", row.velocity)
+                    },
+                    if row.velocity == EMPTY_U8 {
+                        theme::FG_DIM
+                    } else {
+                        theme::ACCENT_2
+                    },
+                ),
+                (
+                    12,
+                    if row.instrument == EMPTY_U8 {
+                        "--".to_string()
+                    } else {
+                        format!("{:02X}", row.instrument)
+                    },
+                    if row.instrument == EMPTY_U8 {
+                        theme::FG_DIM
+                    } else {
+                        theme::ACCENT
+                    },
+                ),
+                (
+                    15,
+                    row.fx[0].cmd.code().to_string(),
+                    if row.fx[0].is_empty() { theme::FG_DIM } else { theme::FX_COLOR },
+                ),
+                (
+                    19,
+                    format!("{:02X}", row.fx[0].val),
+                    if row.fx[0].is_empty() { theme::FG_DIM } else { theme::FG },
+                ),
+                (
+                    22,
+                    row.fx[1].cmd.code().to_string(),
+                    if row.fx[1].is_empty() { theme::FG_DIM } else { theme::FX_COLOR },
+                ),
+                (
+                    26,
+                    format!("{:02X}", row.fx[1].val),
+                    if row.fx[1].is_empty() { theme::FG_DIM } else { theme::FG },
+                ),
+                (
+                    29,
+                    row.fx[2].cmd.code().to_string(),
+                    if row.fx[2].is_empty() { theme::FG_DIM } else { theme::FX_COLOR },
+                ),
+                (
+                    33,
+                    format!("{:02X}", row.fx[2].val),
+                    if row.fx[2].is_empty() { theme::FG_DIM } else { theme::FG },
+                ),
+            ];
+
+            for (ci, (col_x, text, base_fg)) in cells.iter().enumerate() {
+                let is_cur = r == self.phrase_row && ci == self.phrase_col;
+                fb.draw_str(
+                    *col_x,
+                    y,
+                    text,
+                    if is_cur { theme::CURSOR_FG } else { *base_fg },
+                    if is_cur { Some(theme::CURSOR_BG) } else { None },
+                );
+            }
+        }
+    }
+
+    fn render_instrument(&self, fb: &mut Framebuffer, project: &Project) {
+        let inst = &project.instruments[self.inst_id as usize];
+        let rows: Vec<(&str, String)> = vec![
+            ("TYPE", inst.kind.name().to_string()),
+            match inst.kind {
+                InstrumentKind::Macrosynth => (
+                    "SHAPE",
+                    format!(
+                        "{:02X} {}",
+                        inst.shape,
+                        SHAPE_NAMES[(inst.shape as usize) % SHAPE_NAMES.len()]
+                    ),
+                ),
+                InstrumentKind::Wavsynth => (
+                    "WAVE",
+                    format!(
+                        "{:02X} {}",
+                        inst.shape,
+                        WAVSYNTH_SHAPES[(inst.shape as usize) % WAVSYNTH_SHAPES.len()]
+                    ),
+                ),
+                InstrumentKind::Sampler => ("BEATSYNC", inst.beat_sync.name().to_string()),
+                InstrumentKind::None => ("SHAPE", "--".to_string()),
+            },
+            match inst.kind {
+                InstrumentKind::Sampler => ("SYNCLINE", format!("{:03} LINES", inst.sync_lines)),
+                _ => ("TIMBRE", format!("{:02X}", inst.timbre)),
+            },
+            match inst.kind {
+                InstrumentKind::Sampler => ("SLICES", format!("{:02} ({})", inst.slices, inst.sample_name)),
+                _ => ("COLOR", format!("{:02X}", inst.color)),
+            },
+            match inst.kind {
+                InstrumentKind::Sampler => ("PLAYMODE", inst.play_mode.name().to_string()),
+                _ => ("TRANSPOS", format!("{:+03}", inst.transpose)),
+            },
+            ("ATTACK", format!("{:02X}", inst.env_attack)),
+            ("HOLD", format!("{:02X}", inst.env_hold)),
+            ("DECAY", format!("{:02X}", inst.env_decay)),
+            ("FILTER", inst.filter_mode.name().to_string()),
+            ("CUTOFF", format!("{:02X}", inst.cutoff)),
+            ("RES", format!("{:02X}", inst.resonance)),
+            ("VOLUME", format!("{:02X}", inst.volume)),
+            ("PAN", format!("{:02X}", inst.pan)),
+            ("CHORUS", format!("{:02X}", inst.chorus_send)),
+            ("DELAY", format!("{:02X}", inst.delay_send)),
+            ("REVERB", format!("{:02X}", inst.reverb_send)),
+        ];
+
+        fb.draw_str(
+            1,
+            2,
+            &format!("INSTRUMENT {:02X}  {}", self.inst_id, inst.name),
+            theme::FG_HEADER,
+            None,
+        );
+
+        for (i, (label, val)) in rows.iter().enumerate() {
+            let y = 4 + i;
+            let is_cur = i == self.inst_row;
+            fb.draw_str(2, y, label, theme::FG_DIM, None);
+            fb.draw_str(
+                13,
+                y,
+                val,
+                if is_cur { theme::CURSOR_FG } else { theme::ACCENT },
+                if is_cur { Some(theme::CURSOR_BG) } else { None },
+            );
+        }
+    }
+
+    fn render_table(&self, fb: &mut Framebuffer, project: &Project) {
+        fb.draw_str(1, 2, "ST TRN VL FX1    FX2    FX3", theme::FG_HEADER, None);
+        let tbl = &project.tables[self.table_id as usize];
+        for r in 0..TABLE_STEPS {
+            let y = 4 + r;
+            let row = tbl.rows[r];
+            fb.draw_str(1, y, &format!("{:X}", r), theme::FG_DIM, None);
+            let cells: [(usize, String); 8] = [
+                (4, format!("{:+03}", row.transpose)),
+                (
+                    8,
+                    if row.velocity == EMPTY_U8 {
+                        "--".to_string()
+                    } else {
+                        format!("{:02X}", row.velocity)
+                    },
+                ),
+                (11, row.fx[0].cmd.code().to_string()),
+                (15, format!("{:02X}", row.fx[0].val)),
+                (18, row.fx[1].cmd.code().to_string()),
+                (22, format!("{:02X}", row.fx[1].val)),
+                (25, row.fx[2].cmd.code().to_string()),
+                (29, format!("{:02X}", row.fx[2].val)),
+            ];
+            for (ci, (col_x, text)) in cells.iter().enumerate() {
+                let is_cur = r == self.table_row && ci == self.table_col;
+                fb.draw_str(
+                    *col_x,
+                    y,
+                    text,
+                    if is_cur { theme::CURSOR_FG } else { theme::FG },
+                    if is_cur { Some(theme::CURSOR_BG) } else { None },
+                );
+            }
+        }
+    }
+
+    fn render_groove(&self, fb: &mut Framebuffer, project: &Project) {
+        fb.draw_str(1, 2, "STEP  TICKS", theme::FG_HEADER, None);
+        let g = &project.grooves[self.groove_id as usize];
+        for r in 0..16 {
+            let y = 4 + r;
+            let is_cur = r == self.groove_row;
+            fb.draw_str(1, y, &format!("{:X}", r), theme::FG_DIM, None);
+            let txt = if g.steps[r] == 0 {
+                "--".to_string()
+            } else {
+                format!("{:02X}", g.steps[r])
+            };
+            fb.draw_str(
+                7,
+                y,
+                &txt,
+                if is_cur { theme::CURSOR_FG } else { theme::ACCENT },
+                if is_cur { Some(theme::CURSOR_BG) } else { None },
+            );
+        }
+    }
+
+    fn render_mixer(&self, fb: &mut Framebuffer, project: &Project, peaks: &[f32; TRACK_COUNT]) {
+        fb.draw_str(1, 2, "TRACK MIXER & SEND FX", theme::FG_HEADER, None);
+        for t in 0..TRACK_COUNT {
+            let col = 2 + t * 4;
+            let is_cur = self.mixer_col == t;
+            // Meter bar (80px tall from y=45..125)
+            let bx = col * 6;
+            fb.fill_rect(bx, 45, 16, 80, theme::BG_BAR);
+            let h_vol = ((project.mixer.track_volume[t] as usize) * 80) / 255;
+            let bar_col = if project.mixer.track_muted[t] {
+                theme::MUTED
+            } else {
+                Color(46, 98, 160)
+            };
+            fb.fill_rect(bx + 2, 125 - h_vol, 12, h_vol, bar_col);
+            let h_pk = ((peaks[t].clamp(0.0, 1.0) * 80.0) as usize).min(80);
+            fb.fill_rect(bx + 5, 125 - h_pk, 6, h_pk, theme::PLAYHEAD);
+
+            fb.draw_str(
+                col,
+                13,
+                &format!("{:02X}", project.mixer.track_volume[t]),
+                if is_cur { theme::CURSOR_FG } else { theme::FG },
+                if is_cur { Some(theme::CURSOR_BG) } else { None },
+            );
+            let flag = if project.mixer.track_muted[t] {
+                "M"
+            } else if project.mixer.track_solo[t] {
+                "S"
+            } else {
+                "-"
+            };
+            fb.draw_str(col, 14, &format!("T{}{}", t + 1, flag), theme::FG_DIM, None);
+        }
+
+        let fx_items = [
+            (8, "MASTER", format!("{:02X}", project.mixer.master_volume)),
+            (9, "CHO DP", format!("{:02X}", project.mixer.chorus_depth)),
+            (10, "DLY TM", format!("{:02} ST", project.mixer.delay_time)),
+            (11, "DLY FB", format!("{:02X}", project.mixer.delay_feedback)),
+            (12, "RVB SZ", format!("{:02X}", project.mixer.reverb_size)),
+            (13, "RVB DM", format!("{:02X}", project.mixer.reverb_damp)),
+        ];
+        for (i, (idx, name, val)) in fx_items.iter().enumerate() {
+            let y = 16 + i;
+            let is_cur = self.mixer_col == *idx;
+            fb.draw_str(2, y, name, theme::FG_DIM, None);
+            fb.draw_str(
+                10,
+                y,
+                val,
+                if is_cur { theme::CURSOR_FG } else { theme::ACCENT },
+                if is_cur { Some(theme::CURSOR_BG) } else { None },
+            );
+        }
+    }
+
+    fn render_project(&self, fb: &mut Framebuffer, project: &Project) {
+        fb.draw_str(1, 2, "DOMTRACKER PROJECT", theme::FG_HEADER, None);
+        let items = [
+            ("BPM", format!("{:3.0}", project.bpm)),
+            ("SAVE", "WRITE domtracker.dtr (PRESS Z/A)".to_string()),
+            ("LOAD", "LOAD  domtracker.dtr (PRESS Z/A)".to_string()),
+            ("DEMO", "RESET BUILT-IN BRAIDS + BREAKBEAT DEMO".to_string()),
+            ("INFO", "BRAIDS + WAVSYNTH + BEAT-SYNC SAMPLER".to_string()),
+        ];
+        for (i, (k, v)) in items.iter().enumerate() {
+            let y = 5 + i * 2;
+            let is_cur = self.project_row == i;
+            fb.draw_str(2, y, k, theme::FG_DIM, None);
+            fb.draw_str(
+                9,
+                y,
+                v,
+                if is_cur { theme::CURSOR_FG } else { theme::ACCENT },
+                if is_cur { Some(theme::CURSOR_BG) } else { None },
+            );
+        }
+        let _ = COLS;
+    }
+}

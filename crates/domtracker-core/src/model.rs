@@ -1,0 +1,616 @@
+//! Song, Chain, Phrase, Table, Groove, and Instrument data model (LSDJ/M8 lineage + Renoise features).
+
+use crate::fx::FxSlot;
+
+pub const TRACK_COUNT: usize = 8;
+pub const SONG_ROWS: usize = 256;
+pub const CHAIN_COUNT: usize = 255;
+pub const CHAIN_STEPS: usize = 16;
+pub const PHRASE_COUNT: usize = 255;
+pub const PHRASE_STEPS: usize = 16;
+pub const FX_COLS: usize = 3;
+pub const TABLE_COUNT: usize = 255;
+pub const TABLE_STEPS: usize = 16;
+pub const INSTRUMENT_COUNT: usize = 128;
+pub const GROOVE_COUNT: usize = 32;
+pub const GROOVE_STEPS: usize = 16;
+
+pub const EMPTY_U8: u8 = 0xFF;
+pub const NOTE_OFF: u8 = 0xFE;
+
+pub fn format_note(note: u8) -> String {
+    if note == EMPTY_U8 {
+        return "---".to_string();
+    }
+    if note == NOTE_OFF {
+        return "OFF".to_string();
+    }
+    const NAMES: [&str; 12] = [
+        "C-", "C#", "D-", "D#", "E-", "F-", "F#", "G-", "G#", "A-", "A#", "B-",
+    ];
+    let octave = (note / 12).saturating_sub(1);
+    let pitch = (note % 12) as usize;
+    format!("{}{}", NAMES[pitch], octave)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChainRow {
+    pub phrase: u8,     // 0x00..=0xFE or EMPTY_U8
+    pub transpose: i8,  // semitones (-64..=63)
+}
+
+impl Default for ChainRow {
+    fn default() -> Self {
+        Self {
+            phrase: EMPTY_U8,
+            transpose: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chain {
+    pub rows: [ChainRow; CHAIN_STEPS],
+}
+
+impl Default for Chain {
+    fn default() -> Self {
+        Self {
+            rows: [ChainRow::default(); CHAIN_STEPS],
+        }
+    }
+}
+
+impl Chain {
+    pub fn is_empty(&self) -> bool {
+        self.rows.iter().all(|r| r.phrase == EMPTY_U8)
+    }
+
+    pub fn active_len(&self) -> usize {
+        self.rows
+            .iter()
+            .position(|r| r.phrase == EMPTY_U8)
+            .unwrap_or(CHAIN_STEPS)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PhraseRow {
+    pub note: u8,         // 0..=127 MIDI, NOTE_OFF (0xFE), EMPTY_U8 (0xFF)
+    pub velocity: u8,     // 0x00..=0x7F, or EMPTY_U8 (inherit/default 0x7F)
+    pub instrument: u8,   // 0x00..=0x7F, or EMPTY_U8
+    pub fx: [FxSlot; FX_COLS],
+}
+
+impl Default for PhraseRow {
+    fn default() -> Self {
+        Self {
+            note: EMPTY_U8,
+            velocity: EMPTY_U8,
+            instrument: EMPTY_U8,
+            fx: [FxSlot::EMPTY; FX_COLS],
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Phrase {
+    pub rows: [PhraseRow; PHRASE_STEPS],
+}
+
+impl Default for Phrase {
+    fn default() -> Self {
+        Self {
+            rows: [PhraseRow::default(); PHRASE_STEPS],
+        }
+    }
+}
+
+impl Phrase {
+    pub fn is_empty(&self) -> bool {
+        self.rows.iter().all(|r| {
+            r.note == EMPTY_U8
+                && r.velocity == EMPTY_U8
+                && r.instrument == EMPTY_U8
+                && r.fx.iter().all(|f| f.is_empty())
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TableRow {
+    pub transpose: i8,
+    pub velocity: u8, // EMPTY_U8 = unchanged
+    pub fx: [FxSlot; FX_COLS],
+}
+
+impl Default for TableRow {
+    fn default() -> Self {
+        Self {
+            transpose: 0,
+            velocity: EMPTY_U8,
+            fx: [FxSlot::EMPTY; FX_COLS],
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Table {
+    pub rows: [TableRow; TABLE_STEPS],
+}
+
+impl Default for Table {
+    fn default() -> Self {
+        Self {
+            rows: [TableRow::default(); TABLE_STEPS],
+        }
+    }
+}
+
+impl Table {
+    pub fn is_empty(&self) -> bool {
+        self.rows.iter().all(|r| {
+            r.transpose == 0 && r.velocity == EMPTY_U8 && r.fx.iter().all(|f| f.is_empty())
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Groove {
+    pub steps: [u8; GROOVE_STEPS], // ticks per step; 0 = end/wrap
+}
+
+impl Default for Groove {
+    fn default() -> Self {
+        let mut steps = [0u8; GROOVE_STEPS];
+        steps[0] = 6;
+        steps[1] = 6;
+        Self { steps }
+    }
+}
+
+impl Groove {
+    pub fn ticks_at(&self, step: usize) -> u8 {
+        let len = self.steps.iter().position(|&t| t == 0).unwrap_or(GROOVE_STEPS);
+        if len == 0 {
+            return 6;
+        }
+        self.steps[step % len].max(1)
+    }
+
+    pub fn avg_ticks_per_line(&self) -> f32 {
+        let len = self.steps.iter().position(|&t| t == 0).unwrap_or(GROOVE_STEPS);
+        if len == 0 {
+            return 6.0;
+        }
+        let sum: u32 = self.steps[..len].iter().map(|&x| x.max(1) as u32).sum();
+        sum as f32 / len as f32
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InstrumentKind {
+    #[default]
+    None,
+    Macrosynth, // Mutable Instruments Braids (48 models)
+    Wavsynth,   // Pure Rust chiptune/analog wave synth
+    Sampler,    // WAV sampler with Renoise-style Beat Sync
+}
+
+impl InstrumentKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            InstrumentKind::None => "NONE",
+            InstrumentKind::Macrosynth => "MACROSYN",
+            InstrumentKind::Wavsynth => "WAVSYNTH",
+            InstrumentKind::Sampler => "SAMPLER",
+        }
+    }
+
+    pub fn step(self, delta: i32) -> Self {
+        const ALL: [InstrumentKind; 4] = [
+            InstrumentKind::None,
+            InstrumentKind::Macrosynth,
+            InstrumentKind::Wavsynth,
+            InstrumentKind::Sampler,
+        ];
+        let idx = ALL.iter().position(|&k| k == self).unwrap_or(0) as i32;
+        ALL[(idx + delta).rem_euclid(ALL.len() as i32) as usize]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FilterMode {
+    #[default]
+    Off,
+    LowPass,
+    HighPass,
+    BandPass,
+    LpHp,
+}
+
+impl FilterMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            FilterMode::Off => "OFF",
+            FilterMode::LowPass => "LOWPASS",
+            FilterMode::HighPass => "HIGHPASS",
+            FilterMode::BandPass => "BANDPASS",
+            FilterMode::LpHp => "LP+HP",
+        }
+    }
+
+    pub fn step(self, delta: i32) -> Self {
+        const ALL: [FilterMode; 5] = [
+            FilterMode::Off,
+            FilterMode::LowPass,
+            FilterMode::HighPass,
+            FilterMode::BandPass,
+            FilterMode::LpHp,
+        ];
+        let idx = ALL.iter().position(|&k| k == self).unwrap_or(0) as i32;
+        ALL[(idx + delta).rem_euclid(ALL.len() as i32) as usize]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SamplePlayMode {
+    #[default]
+    Forward,
+    Reverse,
+    FwdLoop,
+    PingPong,
+}
+
+impl SamplePlayMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            SamplePlayMode::Forward => "FWD",
+            SamplePlayMode::Reverse => "REV",
+            SamplePlayMode::FwdLoop => "FWDLOOP",
+            SamplePlayMode::PingPong => "PINGPNG",
+        }
+    }
+
+    pub fn step(self, delta: i32) -> Self {
+        const ALL: [SamplePlayMode; 4] = [
+            SamplePlayMode::Forward,
+            SamplePlayMode::Reverse,
+            SamplePlayMode::FwdLoop,
+            SamplePlayMode::PingPong,
+        ];
+        let idx = ALL.iter().position(|&k| k == self).unwrap_or(0) as i32;
+        ALL[(idx + delta).rem_euclid(ALL.len() as i32) as usize]
+    }
+}
+
+/// Renoise-style Beat Sync mode for Sampler instruments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BeatSyncMode {
+    #[default]
+    Off,
+    /// Classic Renoise Repitch: automatically calculates playback speed so the sample
+    /// spans exactly `sync_lines` tracker lines at the current song BPM & groove.
+    Repitch,
+}
+
+impl BeatSyncMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            BeatSyncMode::Off => "OFF",
+            BeatSyncMode::Repitch => "REPITCH",
+        }
+    }
+
+    pub fn step(self, delta: i32) -> Self {
+        if delta % 2 == 0 {
+            self
+        } else {
+            match self {
+                BeatSyncMode::Off => BeatSyncMode::Repitch,
+                BeatSyncMode::Repitch => BeatSyncMode::Off,
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModKind {
+    #[default]
+    Off,
+    AhdEnv,
+    LfoSine,
+    LfoTri,
+    LfoRampDown,
+    LfoSquare,
+}
+
+impl ModKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            ModKind::Off => "OFF",
+            ModKind::AhdEnv => "AHD ENV",
+            ModKind::LfoSine => "LFO SIN",
+            ModKind::LfoTri => "LFO TRI",
+            ModKind::LfoRampDown => "LFO RMP",
+            ModKind::LfoSquare => "LFO SQR",
+        }
+    }
+
+    pub fn step(self, delta: i32) -> Self {
+        const ALL: [ModKind; 6] = [
+            ModKind::Off,
+            ModKind::AhdEnv,
+            ModKind::LfoSine,
+            ModKind::LfoTri,
+            ModKind::LfoRampDown,
+            ModKind::LfoSquare,
+        ];
+        let idx = ALL.iter().position(|&k| k == self).unwrap_or(0) as i32;
+        ALL[(idx + delta).rem_euclid(ALL.len() as i32) as usize]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModDest {
+    #[default]
+    Off,
+    Pitch,
+    Volume,
+    Cutoff,
+    Res,
+    Timbre,
+    Color,
+    Pan,
+}
+
+impl ModDest {
+    pub fn name(self) -> &'static str {
+        match self {
+            ModDest::Off => "OFF",
+            ModDest::Pitch => "PITCH",
+            ModDest::Volume => "VOLUME",
+            ModDest::Cutoff => "CUTOFF",
+            ModDest::Res => "RES",
+            ModDest::Timbre => "TIMBRE",
+            ModDest::Color => "COLOR",
+            ModDest::Pan => "PAN",
+        }
+    }
+
+    pub fn step(self, delta: i32) -> Self {
+        const ALL: [ModDest; 8] = [
+            ModDest::Off,
+            ModDest::Pitch,
+            ModDest::Volume,
+            ModDest::Cutoff,
+            ModDest::Res,
+            ModDest::Timbre,
+            ModDest::Color,
+            ModDest::Pan,
+        ];
+        let idx = ALL.iter().position(|&k| k == self).unwrap_or(0) as i32;
+        ALL[(idx + delta).rem_euclid(ALL.len() as i32) as usize]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Modulator {
+    pub kind: ModKind,
+    pub dest: ModDest,
+    pub amount: i8,   // -127..=127
+    pub rate: u8,     // LFO rate or Env attack (0..=255)
+    pub decay: u8,    // Env decay (0..=255)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Instrument {
+    pub name: String,
+    pub kind: InstrumentKind,
+    // Synth parameters (Macrosynth / Wavsynth)
+    pub shape: u8,    // 0..47 for Braids; 0..7 for Wavsynth
+    pub timbre: u8,   // 0..=255
+    pub color: u8,    // 0..=255
+    // Sampler parameters
+    pub sample_slot: Option<u16>,
+    pub sample_name: String,
+    pub play_mode: SamplePlayMode,
+    pub beat_sync: BeatSyncMode,
+    pub sync_lines: u16, // Renoise beat-sync length in tracker lines (e.g. 16 = 1 bar)
+    pub sample_start: u8,
+    pub sample_length: u8,
+    pub slices: u8,      // 0 = raw 00..FF offset, 1..=64 = equal beat slices
+    pub base_note: u8,   // default 60 (C-4)
+    // Common voice parameters
+    pub transpose: i8,
+    pub fine_tune: i8,
+    pub env_attack: u8,  // 0..=255
+    pub env_hold: u8,    // 0..=255
+    pub env_decay: u8,   // 0..=255 (0xFF = sustain until note off / next note)
+    pub filter_mode: FilterMode,
+    pub cutoff: u8,      // 0..=255
+    pub resonance: u8,   // 0..=255
+    pub volume: u8,      // 0..=255
+    pub pan: u8,         // 0..=255 (0x80 = center)
+    pub dry: u8,         // 0..=255
+    pub chorus_send: u8,
+    pub delay_send: u8,
+    pub reverb_send: u8,
+    pub default_table: u8, // 0x00..=0xFE or EMPTY_U8
+    pub mods: [Modulator; 2],
+}
+
+impl Default for Instrument {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            kind: InstrumentKind::None,
+            shape: 0,
+            timbre: 0x80,
+            color: 0x80,
+            sample_slot: None,
+            sample_name: String::new(),
+            play_mode: SamplePlayMode::Forward,
+            beat_sync: BeatSyncMode::Off,
+            sync_lines: 16,
+            sample_start: 0x00,
+            sample_length: 0xFF,
+            slices: 0,
+            base_note: 60,
+            transpose: 0,
+            fine_tune: 0,
+            env_attack: 0x02,
+            env_hold: 0x10,
+            env_decay: 0x90,
+            filter_mode: FilterMode::LowPass,
+            cutoff: 0xFF,
+            resonance: 0x00,
+            volume: 0xA0,
+            pan: 0x80,
+            dry: 0xFF,
+            chorus_send: 0x00,
+            delay_send: 0x00,
+            reverb_send: 0x00,
+            default_table: EMPTY_U8,
+            mods: [Modulator::default(); 2],
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MixerSettings {
+    pub master_volume: u8,
+    pub track_volume: [u8; TRACK_COUNT],
+    pub track_muted: [bool; TRACK_COUNT],
+    pub track_solo: [bool; TRACK_COUNT],
+    pub chorus_depth: u8,
+    pub delay_time: u8, // in 16th-note steps (e.g. 3 = dotted 8th)
+    pub delay_feedback: u8,
+    pub reverb_size: u8,
+    pub reverb_damp: u8,
+}
+
+impl Default for MixerSettings {
+    fn default() -> Self {
+        Self {
+            master_volume: 0xC8,
+            track_volume: [0xC0; TRACK_COUNT],
+            track_muted: [false; TRACK_COUNT],
+            track_solo: [false; TRACK_COUNT],
+            chorus_depth: 0x60,
+            delay_time: 3,
+            delay_feedback: 0x68,
+            reverb_size: 0x88,
+            reverb_damp: 0x50,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SampleBuffer {
+    pub name: String,
+    pub sample_rate: u32,
+    pub data: Vec<f32>, // mono or interleaved? Let's store stereo pairs [L, R, L, R...]!
+}
+
+impl SampleBuffer {
+    pub fn frames(&self) -> usize {
+        self.data.len() / 2
+    }
+
+    pub fn from_mono(name: impl Into<String>, sample_rate: u32, mono: &[f32]) -> Self {
+        let mut data = Vec::with_capacity(mono.len() * 2);
+        for &s in mono {
+            data.push(s);
+            data.push(s);
+        }
+        Self {
+            name: name.into(),
+            sample_rate,
+            data,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Project {
+    pub name: String,
+    pub bpm: f32,
+    pub song: [[u8; TRACK_COUNT]; SONG_ROWS],
+    pub chains: Vec<Chain>,
+    pub phrases: Vec<Phrase>,
+    pub tables: Vec<Table>,
+    pub grooves: Vec<Groove>,
+    pub instruments: Vec<Instrument>,
+    pub samples: Vec<SampleBuffer>,
+    pub mixer: MixerSettings,
+}
+
+impl Default for Project {
+    fn default() -> Self {
+        Self {
+            name: "UNTITLED".to_string(),
+            bpm: 128.0,
+            song: [[EMPTY_U8; TRACK_COUNT]; SONG_ROWS],
+            chains: vec![Chain::default(); CHAIN_COUNT],
+            phrases: vec![Phrase::default(); PHRASE_COUNT],
+            tables: vec![Table::default(); TABLE_COUNT],
+            grooves: vec![Groove::default(); GROOVE_COUNT],
+            instruments: vec![Instrument::default(); INSTRUMENT_COUNT],
+            samples: Vec::new(),
+            mixer: MixerSettings::default(),
+        }
+    }
+}
+
+impl Project {
+    pub fn next_unused_chain(&self) -> Option<u8> {
+        self.chains
+            .iter()
+            .enumerate()
+            .find(|(_, c)| c.is_empty())
+            .map(|(i, _)| i as u8)
+    }
+
+    pub fn next_unused_phrase(&self) -> Option<u8> {
+        self.phrases
+            .iter()
+            .enumerate()
+            .find(|(_, p)| p.is_empty())
+            .map(|(i, _)| i as u8)
+    }
+
+    pub fn next_unused_table(&self) -> Option<u8> {
+        self.tables
+            .iter()
+            .enumerate()
+            .find(|(_, t)| t.is_empty())
+            .map(|(i, _)| i as u8)
+    }
+
+    pub fn next_unused_instrument(&self) -> Option<u8> {
+        self.instruments
+            .iter()
+            .enumerate()
+            .find(|(_, inst)| inst.kind == InstrumentKind::None)
+            .map(|(i, _)| i as u8)
+    }
+
+    /// Computes exact Renoise-style beat-sync playback rate ratio for a sample
+    /// given the sample's native length/rate, sync line count, current BPM, groove, and host sample rate.
+    pub fn beat_sync_rate(
+        sample_frames: usize,
+        sync_lines: u16,
+        bpm: f32,
+        ticks_per_line: f32,
+        host_sample_rate: u32,
+    ) -> f32 {
+        if sample_frames == 0 || sync_lines == 0 || bpm <= 0.0 || ticks_per_line <= 0.0 {
+            return 1.0;
+        }
+        // Standard LSDJ/M8 clock: 24 ticks per quarter note (at 6 ticks/line = 4 lines/beat = 16 lines/bar).
+        let frames_per_tick = (host_sample_rate as f32) * 60.0 / (bpm * 24.0);
+        let target_frames = frames_per_tick * ticks_per_line * (sync_lines as f32);
+        (sample_frames as f32) / target_frames
+    }
+}
