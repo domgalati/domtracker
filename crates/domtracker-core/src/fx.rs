@@ -1,5 +1,50 @@
 //! Renoise-inspired + M8/LSDJ + Roller live glitch tracker effect commands.
 
+use crate::model::InstrumentKind;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FxCategory {
+    Seq,
+    PitchSample,
+    Mix,
+    Synth,
+    RollerTime,
+    RollerColour,
+}
+
+impl FxCategory {
+    pub const ALL: [FxCategory; 6] = [
+        FxCategory::Seq,
+        FxCategory::PitchSample,
+        FxCategory::Mix,
+        FxCategory::Synth,
+        FxCategory::RollerTime,
+        FxCategory::RollerColour,
+    ];
+
+    pub fn short_title(self) -> &'static str {
+        match self {
+            FxCategory::Seq => "SEQ",
+            FxCategory::PitchSample => "PT/SM",
+            FxCategory::Mix => "MIX",
+            FxCategory::Synth => "SYNTH",
+            FxCategory::RollerTime => "RL:TM",
+            FxCategory::RollerColour => "RL:CL",
+        }
+    }
+
+    pub fn full_title(self) -> &'static str {
+        match self {
+            FxCategory::Seq => "SEQUENCER",
+            FxCategory::PitchSample => "PITCH & SAMPLER",
+            FxCategory::Mix => "MIX & FILTER",
+            FxCategory::Synth => "SYNTH / BRAIDS",
+            FxCategory::RollerTime => "ROLLER TIME",
+            FxCategory::RollerColour => "ROLLER COLOUR",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
 pub enum FxCmd {
@@ -155,6 +200,206 @@ impl FxCmd {
         FxCmd::Rvt,
         FxCmd::Fxo,
     ];
+
+    pub fn category(self) -> FxCategory {
+        match self {
+            FxCmd::None
+            | FxCmd::Arp
+            | FxCmd::Del
+            | FxCmd::Kil
+            | FxCmd::Ret
+            | FxCmd::Prb
+            | FxCmd::Hop
+            | FxCmd::Grv
+            | FxCmd::Tmp
+            | FxCmd::Tbl
+            | FxCmd::Tic => FxCategory::Seq,
+
+            FxCmd::Slu
+            | FxCmd::Sld
+            | FxCmd::Prt
+            | FxCmd::Vib
+            | FxCmd::Pit
+            | FxCmd::Ofs
+            | FxCmd::Rev
+            | FxCmd::Bsy => FxCategory::PitchSample,
+
+            FxCmd::Vol
+            | FxCmd::Vsl
+            | FxCmd::Pan
+            | FxCmd::Cut
+            | FxCmd::Res
+            | FxCmd::Flt
+            | FxCmd::Cho
+            | FxCmd::Dly
+            | FxCmd::Rvb => FxCategory::Mix,
+
+            FxCmd::Shp
+            | FxCmd::Tmb
+            | FxCmd::Clr
+            | FxCmd::Tsl
+            | FxCmd::Csl
+            | FxCmd::Atk
+            | FxCmd::Dec
+            | FxCmd::Trg => FxCategory::Synth,
+
+            FxCmd::Stu
+            | FxCmd::Rpd
+            | FxCmd::Rpu
+            | FxCmd::Rls
+            | FxCmd::Frz
+            | FxCmd::Rnd
+            | FxCmd::Tps
+            | FxCmd::Tpu
+            | FxCmd::Spn
+            | FxCmd::Hlf
+            | FxCmd::Dbl
+            | FxCmd::Aka
+            | FxCmd::Slk => FxCategory::RollerTime,
+
+            FxCmd::Pre
+            | FxCmd::Cru
+            | FxCmd::Drv
+            | FxCmd::Jet
+            | FxCmd::Cmb
+            | FxCmd::Rng
+            | FxCmd::Det
+            | FxCmd::Shf
+            | FxCmd::Wob
+            | FxCmd::Gat
+            | FxCmd::Pch
+            | FxCmd::Skp
+            | FxCmd::Lps
+            | FxCmd::Hps
+            | FxCmd::Eht
+            | FxCmd::Rvt
+            | FxCmd::Fxo => FxCategory::RollerColour,
+        }
+    }
+
+    pub fn in_category(cat: FxCategory) -> Vec<FxCmd> {
+        Self::ALL
+            .iter()
+            .copied()
+            .filter(|c| c.category() == cat)
+            .collect()
+    }
+
+    /// Context-aware availability check used by the FX Picker to grey out disqualified commands.
+    /// Returns `Ok(())` when valid, or `Err(reason)` explaining why it is greyed out.
+    pub fn check_available(
+        self,
+        inst_kind: Option<InstrumentKind>,
+        in_table: bool,
+    ) -> Result<(), &'static str> {
+        if self == FxCmd::None {
+            return Ok(());
+        }
+
+        // Table-location disqualifications
+        if in_table {
+            match self {
+                FxCmd::Del | FxCmd::Prb | FxCmd::Grv | FxCmd::Tbl | FxCmd::Ofs | FxCmd::Bsy => {
+                    return Err("PHRASE ONLY");
+                }
+                _ => {}
+            }
+        }
+
+        // Instrument-type disqualifications (when an instrument is resolved on this track/row)
+        if let Some(kind) = inst_kind {
+            if kind == InstrumentKind::None {
+                match self {
+                    FxCmd::Hop | FxCmd::Grv | FxCmd::Tmp | FxCmd::Tbl | FxCmd::Tic | FxCmd::Fxo => {
+                        return Ok(());
+                    }
+                    _ => return Err("EMPTY INST SLOT"),
+                }
+            }
+
+            match self {
+                // Sampler-only commands
+                FxCmd::Ofs | FxCmd::Rev | FxCmd::Bsy => {
+                    if kind != InstrumentKind::Sampler {
+                        return Err("SAMPLER ONLY");
+                    }
+                }
+                // Synth-only commands (Braids Macrosynth + Wavsynth)
+                FxCmd::Shp | FxCmd::Tmb | FxCmd::Clr | FxCmd::Tsl | FxCmd::Csl => {
+                    if kind == InstrumentKind::Sampler {
+                        return Err("SYNTH ONLY");
+                    }
+                }
+                // Braids Macrosynth-only command
+                FxCmd::Trg => {
+                    if kind != InstrumentKind::Macrosynth {
+                        return Err("BRAIDS ONLY");
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Musical default byte value seeded when selecting a fresh command from the FX Picker.
+    pub fn default_val(self) -> u8 {
+        match self {
+            FxCmd::None | FxCmd::Fxo => 0x00,
+            FxCmd::Arp => 0x37,
+            FxCmd::Del => 0x02,
+            FxCmd::Kil => 0x03,
+            FxCmd::Ret => 0x02,
+            FxCmd::Prb => 0xC0,
+            FxCmd::Hop | FxCmd::Grv | FxCmd::Tbl => 0x00,
+            FxCmd::Tmp => 0x80,
+            FxCmd::Tic => 0x02,
+            FxCmd::Slu | FxCmd::Sld | FxCmd::Prt => 0x10,
+            FxCmd::Vib => 0x43,
+            FxCmd::Pit | FxCmd::Pan | FxCmd::Flt | FxCmd::Tsl | FxCmd::Csl => 0x80,
+            FxCmd::Ofs => 0x04,
+            FxCmd::Rev => 0x00,
+            FxCmd::Bsy => 0x10,
+            FxCmd::Vol => 0xC0,
+            FxCmd::Vsl => 0x04,
+            FxCmd::Cut => 0x80,
+            FxCmd::Res => 0x60,
+            FxCmd::Cho | FxCmd::Dly | FxCmd::Rvb => 0x60,
+            FxCmd::Shp => 0x00,
+            FxCmd::Tmb | FxCmd::Clr => 0x80,
+            FxCmd::Atk => 0x10,
+            FxCmd::Dec => 0x60,
+            FxCmd::Trg => 0x01,
+            // Roller defaults tuned to sound awesome immediately!
+            FxCmd::Stu => 0x30,
+            FxCmd::Rpd | FxCmd::Rpu => 0x23,
+            FxCmd::Rls => 0x64,
+            FxCmd::Frz => 0x48,
+            FxCmd::Rnd => 0x46,
+            FxCmd::Tps | FxCmd::Tpu => 0x08,
+            FxCmd::Spn => 0x76,
+            FxCmd::Hlf => 0x80,
+            FxCmd::Dbl => 0x24,
+            FxCmd::Aka => 0x68,
+            FxCmd::Slk => 0x6A,
+            FxCmd::Pre => 0x48,
+            FxCmd::Cru => 0x46,
+            FxCmd::Drv => 0x56,
+            FxCmd::Jet => 0x6A,
+            FxCmd::Cmb => 0x6B,
+            FxCmd::Rng => 0x52,
+            FxCmd::Det => 0x5C,
+            FxCmd::Shf => 0x6F,
+            FxCmd::Wob => 0x68,
+            FxCmd::Gat => 0x68,
+            FxCmd::Pch => 0x6F,
+            FxCmd::Skp => 0x83,
+            FxCmd::Lps => 0x84,
+            FxCmd::Hps => 0x84,
+            FxCmd::Eht | FxCmd::Rvt => 0x90,
+        }
+    }
 
     pub fn is_roller_fx(self) -> bool {
         matches!(

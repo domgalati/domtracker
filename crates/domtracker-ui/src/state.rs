@@ -1,7 +1,7 @@
 //! M8 / LSDJ D-pad state machine, screen map, chorded editor, and pixel screen renderer.
 
 use braids_sys::SHAPE_NAMES;
-use domtracker_core::fx::FxCmd;
+use domtracker_core::fx::{FxCategory, FxCmd};
 use domtracker_core::model::{
     format_note, InstrumentKind, Project, CHAIN_STEPS, EMPTY_U8, INSTRUMENT_COUNT, NOTE_OFF,
     PHRASE_STEPS, SONG_ROWS, TABLE_STEPS, TRACK_COUNT,
@@ -116,6 +116,19 @@ pub struct UiState {
     // Status toast
     pub status_msg: String,
     pub status_ttl: u16,
+    // Hold-Edit (Z / A) categorized FX Command Picker modal
+    pub fx_picker: FxPickerState,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FxPickerState {
+    pub open: bool,
+    pub in_table: bool,
+    pub fx_index: usize,
+    pub cat_idx: usize,
+    pub row_idx: usize,
+    pub resolved_inst: Option<u8>,
+    pub original_cmd: FxCmd,
 }
 
 impl Default for UiState {
@@ -150,6 +163,7 @@ impl Default for UiState {
             last_fx_val: 0x80,
             status_msg: "SPACE/START:PLAY  SHIFT+DPAD:NAV  Z/A:EDIT".to_string(),
             status_ttl: 300,
+            fx_picker: FxPickerState::default(),
         }
     }
 }
@@ -178,13 +192,192 @@ impl UiState {
             Button::Play => self.held.play = down,
             Button::Alt => self.held.alt = down,
         }
+        // Releasing Edit (Z / A) while the FX Picker is open commits the selected FX command!
         if !down {
+            if btn == Button::Edit && self.fx_picker.open {
+                self.commit_fx_picker(project);
+            }
             return UiAction::None;
         }
         self.on_press(btn, project)
     }
 
+    fn resolve_phrase_instrument(&self, project: &Project, phrase_id: u8, row_idx: usize) -> Option<u8> {
+        let ph = project.phrases.get(phrase_id as usize)?;
+        // Walk backward from the current row to find the most recent instrument on this track
+        for r in (0..=row_idx.min(PHRASE_STEPS - 1)).rev() {
+            let inst = ph.rows[r].instrument;
+            if inst != EMPTY_U8 && (inst as usize) < INSTRUMENT_COUNT {
+                return Some(inst);
+            }
+        }
+        // Fallback: if any row in this phrase specifies an instrument, use the first one
+        for r in 0..PHRASE_STEPS {
+            let inst = ph.rows[r].instrument;
+            if inst != EMPTY_U8 && (inst as usize) < INSTRUMENT_COUNT {
+                return Some(inst);
+            }
+        }
+        None
+    }
+
+    fn resolve_table_instrument(&self, project: &Project, table_id: u8) -> Option<u8> {
+        for (i, inst) in project.instruments.iter().enumerate() {
+            if inst.default_table == table_id {
+                return Some(i as u8);
+            }
+        }
+        if (self.inst_id as usize) < INSTRUMENT_COUNT {
+            Some(self.inst_id)
+        } else {
+            None
+        }
+    }
+
+    fn picker_inst_kind(&self, project: &Project) -> Option<InstrumentKind> {
+        self.fx_picker
+            .resolved_inst
+            .and_then(|id| project.instruments.get(id as usize))
+            .map(|inst| inst.kind)
+    }
+
+    fn picker_selected_cmd(&self) -> FxCmd {
+        let cat = FxCategory::ALL[self.fx_picker.cat_idx % FxCategory::ALL.len()];
+        let cmds = FxCmd::in_category(cat);
+        cmds[self.fx_picker.row_idx.min(cmds.len().saturating_sub(1))]
+    }
+
+    fn open_fx_picker(&mut self, project: &Project, in_table: bool, fx_index: usize) {
+        let original_cmd = if in_table {
+            project.tables[self.table_id as usize].rows[self.table_row].fx[fx_index].cmd
+        } else {
+            project.phrases[self.phrase_id as usize].rows[self.phrase_row].fx[fx_index].cmd
+        };
+        let resolved_inst = if in_table {
+            self.resolve_table_instrument(project, self.table_id)
+        } else {
+            self.resolve_phrase_instrument(project, self.phrase_id, self.phrase_row)
+        };
+        let inst_kind = resolved_inst
+            .and_then(|id| project.instruments.get(id as usize))
+            .map(|i| i.kind);
+
+        // Start cursor on the cell's current command, or last_fx_cmd if empty and valid here
+        let start_cmd = if original_cmd != FxCmd::None {
+            original_cmd
+        } else if self.last_fx_cmd.check_available(inst_kind, in_table).is_ok() {
+            self.last_fx_cmd
+        } else {
+            FxCmd::None
+        };
+
+        let cat = start_cmd.category();
+        let cat_idx = FxCategory::ALL
+            .iter()
+            .position(|&c| c == cat)
+            .unwrap_or(0);
+        let cmds = FxCmd::in_category(cat);
+        let row_idx = cmds.iter().position(|&c| c == start_cmd).unwrap_or(0);
+
+        self.fx_picker = FxPickerState {
+            open: true,
+            in_table,
+            fx_index,
+            cat_idx,
+            row_idx,
+            resolved_inst,
+            original_cmd,
+        };
+    }
+
+    fn commit_fx_picker(&mut self, project: &mut Project) {
+        self.fx_picker.open = false;
+        let chosen = self.picker_selected_cmd();
+        let inst_kind = self.picker_inst_kind(project);
+        if let Err(reason) = chosen.check_available(inst_kind, self.fx_picker.in_table) {
+            self.set_status(format!("{} BLOCKED: {}", chosen.code(), reason));
+            return;
+        }
+
+        let fi = self.fx_picker.fx_index;
+        let slot = if self.fx_picker.in_table {
+            &mut project.tables[self.table_id as usize].rows[self.table_row].fx[fi]
+        } else {
+            &mut project.phrases[self.phrase_id as usize].rows[self.phrase_row].fx[fi]
+        };
+
+        let changed = slot.cmd != chosen;
+        slot.cmd = chosen;
+        if chosen == FxCmd::None {
+            slot.val = 0;
+            self.set_status("CLEARED FX");
+        } else {
+            if changed && (self.fx_picker.original_cmd == FxCmd::None || slot.val == 0) {
+                slot.val = chosen.default_val();
+            }
+            self.last_fx_cmd = chosen;
+            self.last_fx_val = slot.val;
+            self.set_status(format!("SET {} {:02X}", chosen.code(), slot.val));
+        }
+    }
+
     fn on_press(&mut self, btn: Button, project: &mut Project) -> UiAction {
+        // While the hold-Z FX Picker is open, D-pad browses the 6-column categorized grid & Opt clears!
+        if self.fx_picker.open {
+            match btn {
+                Button::Left => {
+                    self.fx_picker.cat_idx =
+                        (self.fx_picker.cat_idx + FxCategory::ALL.len() - 1) % FxCategory::ALL.len();
+                    let len = FxCmd::in_category(FxCategory::ALL[self.fx_picker.cat_idx]).len();
+                    self.fx_picker.row_idx = self.fx_picker.row_idx.min(len.saturating_sub(1));
+                }
+                Button::Right => {
+                    self.fx_picker.cat_idx = (self.fx_picker.cat_idx + 1) % FxCategory::ALL.len();
+                    let len = FxCmd::in_category(FxCategory::ALL[self.fx_picker.cat_idx]).len();
+                    self.fx_picker.row_idx = self.fx_picker.row_idx.min(len.saturating_sub(1));
+                }
+                Button::Up => {
+                    let len = FxCmd::in_category(FxCategory::ALL[self.fx_picker.cat_idx]).len();
+                    self.fx_picker.row_idx = (self.fx_picker.row_idx + len - 1) % len;
+                }
+                Button::Down => {
+                    let len = FxCmd::in_category(FxCategory::ALL[self.fx_picker.cat_idx]).len();
+                    self.fx_picker.row_idx = (self.fx_picker.row_idx + 1) % len;
+                }
+                Button::Opt => {
+                    // Opt while holding Edit clears the FX slot cleanly
+                    let fi = self.fx_picker.fx_index;
+                    let slot = if self.fx_picker.in_table {
+                        &mut project.tables[self.table_id as usize].rows[self.table_row].fx[fi]
+                    } else {
+                        &mut project.phrases[self.phrase_id as usize].rows[self.phrase_row].fx[fi]
+                    };
+                    slot.cmd = FxCmd::None;
+                    slot.val = 0;
+                    self.fx_picker.open = false;
+                    self.set_status("CLEARED FX");
+                }
+                Button::Play => {
+                    return UiAction::TogglePlaySong {
+                        start_row: self.song_row,
+                    };
+                }
+                _ => {}
+            }
+            return UiAction::None;
+        }
+
+        // Holding Edit (Z / A) on an FX command cell opens the full categorized FX Picker!
+        if btn == Button::Edit && !self.held.shift && !self.held.opt {
+            if self.screen == Screen::Phrase && matches!(self.phrase_col, 3 | 5 | 7) {
+                self.open_fx_picker(project, false, (self.phrase_col - 3) / 2);
+                return UiAction::None;
+            }
+            if self.screen == Screen::Table && matches!(self.table_col, 2 | 4 | 6) {
+                self.open_fx_picker(project, true, (self.table_col - 2) / 2);
+                return UiAction::None;
+            }
+        }
         // Play button: Song play or Shift+Play for Phrase solo loop
         if btn == Button::Play {
             if self.held.shift || self.screen == Screen::Phrase {
@@ -844,6 +1037,12 @@ impl UiState {
             Screen::Project => self.render_project(fb, project),
         }
 
+        // If the hold-Z FX Picker modal is open, render it full-screen over the tracker!
+        if self.fx_picker.open {
+            self.render_fx_picker(fb, project);
+            return;
+        }
+
         // Right-side M8 Screen Map Minimap (cols 42..53, rows 15..21)
         self.render_minimap(fb);
 
@@ -894,6 +1093,9 @@ impl UiState {
                 let row = project.phrases[self.phrase_id as usize].rows[self.phrase_row];
                 if self.phrase_col >= 3 {
                     let fi = (self.phrase_col - 3) / 2;
+                    if row.fx[fi].cmd == FxCmd::None && matches!(self.phrase_col, 3 | 5 | 7) {
+                        return "HOLD Z/A: OPEN FX PICKER (66 COMMANDS)".to_string();
+                    }
                     return row.fx[fi].cmd.help().to_string();
                 }
                 if row.instrument != EMPTY_U8 && (row.instrument as usize) < INSTRUMENT_COUNT {
@@ -1356,5 +1558,183 @@ impl UiState {
             );
         }
         let _ = COLS;
+    }
+
+    fn render_fx_picker(&self, fb: &mut Framebuffer, project: &Project) {
+        // Full-screen high-contrast FX Command Picker (fits all 66 commands across 6 color-coded columns!)
+        fb.clear(Color(10, 12, 18));
+
+        // Top header bar (row 0..2, 18 px)
+        fb.fill_rect(0, 0, FB_W, 18, theme::BG_BAR);
+        fb.fill_rect(0, 18, FB_W, 1, theme::BORDER);
+        fb.draw_str(1, 0, "FX PICKER", theme::FG_HEADER, None);
+
+        let inst_kind = self.picker_inst_kind(project);
+        let ctx_label = match (self.fx_picker.in_table, self.fx_picker.resolved_inst, inst_kind) {
+            (true, Some(id), Some(kind)) => format!(
+                "TBL {:02X} FX{} | I{:02X} {}",
+                self.table_id,
+                self.fx_picker.fx_index + 1,
+                id,
+                kind.name()
+            ),
+            (true, _, _) => format!(
+                "TBL {:02X} FX{} | ANY INST",
+                self.table_id,
+                self.fx_picker.fx_index + 1
+            ),
+            (false, Some(id), Some(kind)) => format!(
+                "PHR {:02X} FX{} | I{:02X} {}",
+                self.phrase_id,
+                self.fx_picker.fx_index + 1,
+                id,
+                kind.name()
+            ),
+            (false, _, _) => format!(
+                "PHR {:02X} FX{} | ANY INST",
+                self.phrase_id,
+                self.fx_picker.fx_index + 1
+            ),
+        };
+        let ctx_color = match inst_kind {
+            Some(InstrumentKind::Sampler) => theme::ACCENT_2,
+            Some(InstrumentKind::Macrosynth) | Some(InstrumentKind::Wavsynth) => theme::ACCENT,
+            Some(InstrumentKind::None) => theme::MUTED,
+            None => theme::FG_DIM,
+        };
+        fb.draw_str(13, 0, &ctx_label, ctx_color, None);
+
+        // 6 Category columns across 53 cols (x-positions in character cells)
+        const COL_X: [usize; 6] = [1, 10, 19, 28, 37, 45];
+        const CAT_COLORS: [Color; 6] = [
+            Color(110, 224, 255), // SEQ: Cyan
+            Color(138, 240, 148), // PT/SM: Mint
+            Color(255, 210, 96),  // MIX: Gold
+            Color(216, 148, 255), // SYNTH: Violet
+            Color(255, 162, 88),  // RL:TM: Orange
+            Color(255, 122, 178), // RL:CL: Coral
+        ];
+        const GREYED_OUT: Color = Color(50, 56, 70);
+        const DISQ_CURSOR_BG: Color = Color(86, 36, 44);
+        const DISQ_CURSOR_FG: Color = Color(210, 140, 148);
+
+        for (ci, &cat) in FxCategory::ALL.iter().enumerate() {
+            let cx = COL_X[ci];
+            let is_active_col = ci == self.fx_picker.cat_idx;
+
+            // Subtle column highlight behind the active category
+            if is_active_col {
+                let col_px = cx.saturating_sub(1) * 6 + 3;
+                fb.fill_rect(col_px, 20, 48, 179, Color(16, 20, 30));
+                fb.fill_rect(col_px, 29, 48, 1, CAT_COLORS[ci]);
+            }
+
+            // Category header (row 2)
+            fb.draw_str(
+                cx,
+                2,
+                cat.short_title(),
+                if is_active_col {
+                    CAT_COLORS[ci]
+                } else {
+                    Color(
+                        CAT_COLORS[ci].0 / 2 + 25,
+                        CAT_COLORS[ci].1 / 2 + 25,
+                        CAT_COLORS[ci].2 / 2 + 25,
+                    )
+                },
+                None,
+            );
+
+            // Command entries (rows 3..20, up to 17 entries — fits every single command with zero scroll!)
+            let cmds = FxCmd::in_category(cat);
+            for (ri, &cmd) in cmds.iter().enumerate() {
+                let y = 3 + ri;
+                if y >= 20 {
+                    break;
+                }
+                let avail = cmd.check_available(inst_kind, self.fx_picker.in_table).is_ok();
+                let is_cur = is_active_col && ri == self.fx_picker.row_idx;
+                let is_orig = cmd == self.fx_picker.original_cmd && cmd != FxCmd::None;
+
+                let (fg, bg) = if is_cur {
+                    if avail {
+                        (theme::CURSOR_FG, Some(theme::CURSOR_BG))
+                    } else {
+                        (DISQ_CURSOR_FG, Some(DISQ_CURSOR_BG))
+                    }
+                } else if !avail {
+                    (GREYED_OUT, None)
+                } else if is_orig {
+                    (theme::PLAYHEAD, None)
+                } else {
+                    (theme::FG, None)
+                };
+
+                if is_cur {
+                    let marker = if avail { ">" } else { "X" };
+                    fb.draw_str(
+                        cx.saturating_sub(1),
+                        y,
+                        marker,
+                        if avail { CAT_COLORS[ci] } else { theme::MUTED },
+                        None,
+                    );
+                } else if is_orig {
+                    fb.draw_str(cx.saturating_sub(1), y, "*", theme::PLAYHEAD, None);
+                }
+                fb.draw_str(cx, y, cmd.code(), fg, bg);
+            }
+        }
+
+        // Bottom inspector card (rows 20..24 = 40 px)
+        fb.fill_rect(0, 199, FB_W, 1, theme::BORDER);
+        fb.fill_rect(0, 200, FB_W, 40, theme::BG_BAR);
+
+        let selected = self.picker_selected_cmd();
+        let cat = selected.category();
+        let avail = selected.check_available(inst_kind, self.fx_picker.in_table);
+
+        fb.draw_str(
+            1,
+            20,
+            selected.code(),
+            if avail.is_ok() {
+                CAT_COLORS[self.fx_picker.cat_idx]
+            } else {
+                theme::MUTED
+            },
+            None,
+        );
+        fb.draw_str(6, 20, cat.full_title(), theme::FG_DIM, None);
+
+        match avail {
+            Ok(()) => {
+                let tag = if selected == FxCmd::None {
+                    "[CLEAR SLOT]".to_string()
+                } else {
+                    format!("[OK  DEF:{:02X}]", selected.default_val())
+                };
+                fb.draw_str(36, 20, &tag, theme::PLAYHEAD, None);
+            }
+            Err(reason) => {
+                fb.draw_str(28, 20, &format!("[DISABLED: {}]", reason), theme::MUTED, None);
+            }
+        }
+
+        fb.draw_str(
+            1,
+            21,
+            selected.help(),
+            if avail.is_ok() { theme::FG } else { theme::FG_DIM },
+            None,
+        );
+        fb.draw_str(
+            1,
+            23,
+            "HOLD Z+DPAD:SELECT  RELEASE Z:APPLY  X:CLEAR",
+            theme::FG_DIM,
+            None,
+        );
     }
 }
