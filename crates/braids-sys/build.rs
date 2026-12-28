@@ -8,20 +8,25 @@ fn main() {
     let vendor_dir = manifest_dir.join("vendor");
     let target = env::var("TARGET").unwrap_or_default();
 
-    let cxx = env::var("CXX").unwrap_or_else(|_| {
-        if target.starts_with("aarch64") {
-            "aarch64-linux-gnu-g++".to_string()
-        } else {
-            "g++".to_string()
-        }
-    });
-    let ar = env::var("AR").unwrap_or_else(|_| {
-        if target.starts_with("aarch64") {
-            "aarch64-linux-gnu-ar".to_string()
-        } else {
-            "ar".to_string()
-        }
-    });
+    let host = env::var("HOST").unwrap_or_default();
+    assert!(
+        !target.ends_with("msvc"),
+        "DomTracker builds with MinGW on Windows: \
+         cargo build --release --target x86_64-pc-windows-gnu"
+    );
+
+    // Cross-compilers carry their target's name; native tools don't
+    let prefix = if target == "aarch64-unknown-linux-gnu" && host != target {
+        "aarch64-linux-gnu-"
+    } else if target == "x86_64-pc-windows-gnu" && !host.contains("windows") {
+        "x86_64-w64-mingw32-"
+    } else {
+        ""
+    };
+    println!("cargo:rerun-if-env-changed=CXX");
+    println!("cargo:rerun-if-env-changed=AR");
+    let cxx = env::var("CXX").unwrap_or_else(|_| format!("{prefix}g++"));
+    let ar = env::var("AR").unwrap_or_else(|_| format!("{prefix}ar"));
 
     let sources = [
         "vendor/braids/analog_oscillator.cpp",

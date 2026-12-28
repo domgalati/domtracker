@@ -1,5 +1,9 @@
-//! DomTracker Phase 1 — Linux desktop & ARM handheld M8-class tracker.
+//! DomTracker: a music tracker for Linux handhelds and Linux and Windows PCs.
 
+// No console window beside the tracker when it's opened from Explorer
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod console;
 mod sdl2_dyn;
 mod session;
 
@@ -662,6 +666,7 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
 }
 
 fn main() {
+    console::attach();
     let args: Vec<String> = env::args().collect();
     let mut project_path = PathBuf::from(DEFAULT_PROJECT_FILE);
     let mut render_out: Option<(PathBuf, f32)> = None;
@@ -697,8 +702,12 @@ fn main() {
                 max_frames = args[i + 1].parse::<u32>().ok();
                 i += 2;
             }
+            "--version" | "-V" => {
+                println!("domtracker {}", env!("CARGO_PKG_VERSION"));
+                return;
+            }
             "--help" | "-h" => {
-                println!("domtracker - open-source M8/Renoise/Braids tracker for Linux & ARM handhelds");
+                println!("domtracker {} - a music tracker for handhelds and PCs", env!("CARGO_PKG_VERSION"));
                 println!("Usage:");
                 println!("  domtracker                          Launch interactive tracker");
                 println!("  domtracker --render out.wav [secs]  Render song offline to WAV");
@@ -757,8 +766,7 @@ fn main() {
 
     // --- Interactive SDL2 Application ---
     let sdl = Sdl2::load().unwrap_or_else(|e| {
-        eprintln!("{e}");
-        std::process::exit(1);
+        console::fatal(&e)
     });
 
     unsafe {
@@ -769,8 +777,7 @@ fn main() {
         if (sdl.init)(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER)
             != 0
         {
-            eprintln!("SDL_Init failed: {}", sdl.last_error());
-            std::process::exit(1);
+            console::fatal(&format!("SDL_Init failed: {}", sdl.last_error()));
         }
     }
 
@@ -796,8 +803,7 @@ fn main() {
         )
     };
     if window.is_null() {
-        eprintln!("SDL_CreateWindow failed: {}", sdl.last_error());
-        std::process::exit(1);
+        console::fatal(&format!("SDL_CreateWindow failed: {}", sdl.last_error()));
     }
 
     let mut renderer = unsafe {
@@ -811,8 +817,7 @@ fn main() {
         renderer = unsafe { (sdl.create_renderer)(window, -1, SDL_RENDERER_SOFTWARE) };
     }
     if renderer.is_null() {
-        eprintln!("SDL_CreateRenderer failed: {}", sdl.last_error());
-        std::process::exit(1);
+        console::fatal(&format!("SDL_CreateRenderer failed: {}", sdl.last_error()));
     }
     unsafe {
         (sdl.render_set_logical_size)(renderer, FB_W as c_int, FB_H as c_int);
@@ -828,8 +833,7 @@ fn main() {
         )
     };
     if texture.is_null() {
-        eprintln!("SDL_CreateTexture failed: {}", sdl.last_error());
-        std::process::exit(1);
+        console::fatal(&format!("SDL_CreateTexture failed: {}", sdl.last_error()));
     }
 
     // Open all connected GameControllers AND raw fallback Joysticks (never skipped by power/vol keys!)

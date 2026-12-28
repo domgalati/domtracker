@@ -67,6 +67,7 @@ impl SettingsFile {
         let path = env::var_os("XDG_CONFIG_HOME")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
+            .or_else(|| env::var_os("APPDATA").filter(|_| cfg!(windows)).map(PathBuf::from))
             .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
             .map(|d| d.join("domtracker").join("settings.txt"));
         if let Some(text) = path.as_ref().and_then(|p| fs::read_to_string(p).ok()) {

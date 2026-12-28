@@ -1,4 +1,4 @@
-//! Minimal dynamic loader for system `libSDL2-2.0.so.0`.
+//! Minimal dynamic loader for SDL2: the system `libSDL2-2.0.so.0`, or `SDL2.dll` on Windows.
 //!
 //! Loading SDL2 dynamically via `dlopen` has two major advantages for Linux ARM handhelds:
 //! 1. Zero compile-time `libsdl2-dev` sysroot dependency for desktop or ARM64 cross-compiles.
@@ -144,14 +144,57 @@ impl SDL_Event {
     }
 }
 
-#[link(name = "dl")]
-extern "C" {
-    fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
-    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-    fn dlclose(handle: *mut c_void) -> c_int;
+#[cfg(not(windows))]
+mod dl {
+    use super::{c_char, c_int, c_void};
+
+    #[link(name = "dl")]
+    extern "C" {
+        fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        fn dlclose(handle: *mut c_void) -> c_int;
+    }
+
+    const RTLD_NOW: c_int = 2;
+    pub const LIBRARIES: &[&str] = &["libSDL2-2.0.so.0", "libSDL2.so"];
+    pub const MISSING: &str = "SDL2 was not found. Install it with your package manager \
+        (libsdl2-2.0-0 on Debian and Ubuntu, sdl2 or sdl2-compat elsewhere).";
+
+    pub unsafe fn open(name: *const c_char) -> *mut c_void {
+        dlopen(name, RTLD_NOW)
+    }
+    pub unsafe fn symbol(handle: *mut c_void, name: *const c_char) -> *mut c_void {
+        dlsym(handle, name)
+    }
+    pub unsafe fn close(handle: *mut c_void) {
+        dlclose(handle);
+    }
 }
 
-const RTLD_NOW: c_int = 2;
+#[cfg(windows)]
+mod dl {
+    use super::{c_char, c_int, c_void};
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
+        fn FreeLibrary(module: *mut c_void) -> c_int;
+    }
+
+    pub const LIBRARIES: &[&str] = &["SDL2.dll"];
+    pub const MISSING: &str = "SDL2.dll was not found. Keep it in the same folder as domtracker.exe.";
+
+    pub unsafe fn open(name: *const c_char) -> *mut c_void {
+        LoadLibraryA(name)
+    }
+    pub unsafe fn symbol(handle: *mut c_void, name: *const c_char) -> *mut c_void {
+        GetProcAddress(handle, name)
+    }
+    pub unsafe fn close(handle: *mut c_void) {
+        FreeLibrary(handle);
+    }
+}
 
 pub struct Sdl2 {
     handle: *mut c_void,
@@ -198,7 +241,7 @@ pub struct Sdl2 {
 
 unsafe fn load_sym<T>(handle: *mut c_void, name: &str) -> Result<T, String> {
     let cname = CString::new(name).unwrap();
-    let ptr = dlsym(handle, cname.as_ptr());
+    let ptr = dl::symbol(handle, cname.as_ptr());
     if ptr.is_null() {
         return Err(format!("missing SDL2 symbol: {name}"));
     }
@@ -207,17 +250,16 @@ unsafe fn load_sym<T>(handle: *mut c_void, name: &str) -> Result<T, String> {
 
 impl Sdl2 {
     pub fn load() -> Result<Self, String> {
-        let candidates = ["libSDL2-2.0.so.0", "libSDL2.so"];
         let mut handle = std::ptr::null_mut();
-        for lib in candidates {
-            let cname = CString::new(lib).unwrap();
-            handle = unsafe { dlopen(cname.as_ptr(), RTLD_NOW) };
+        for lib in dl::LIBRARIES {
+            let cname = CString::new(*lib).unwrap();
+            handle = unsafe { dl::open(cname.as_ptr()) };
             if !handle.is_null() {
                 break;
             }
         }
         if handle.is_null() {
-            return Err("failed to dlopen libSDL2-2.0.so.0 (is SDL2 installed?)".to_string());
+            return Err(dl::MISSING.to_string());
         }
 
         unsafe {
@@ -271,7 +313,7 @@ impl Sdl2 {
 impl Drop for Sdl2 {
     fn drop(&mut self) {
         if !self.handle.is_null() {
-            unsafe { dlclose(self.handle) };
+            unsafe { dl::close(self.handle) };
         }
     }
 }
