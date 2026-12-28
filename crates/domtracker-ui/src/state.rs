@@ -226,6 +226,8 @@ pub enum UiAction {
     CancelExport,
     /// Save the song, then run the next action only if that worked.
     SaveThen(Box<UiAction>),
+    /// As `SaveThen`, once replacing a different song's file has been approved.
+    OverwriteThen(Box<UiAction>),
     RecoverAutosave,
     DismissAutosave,
     ResetDemo,

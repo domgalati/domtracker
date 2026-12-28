@@ -60,6 +60,7 @@ On-screen hints show gamepad or keyboard names, following whichever you used las
 
 ### Saving
 * A `*` after the song name means unsaved changes. `NEW SONG`, `LOAD` and `QUIT` then ask you to hold `Edit` to discard, or save first.
+* `SAVE` asks before replacing a file that belongs to a different song. Re-saving the open song never asks.
 * Unsaved work is autosaved every 20 seconds to `.domtracker-autosave.dtr` in the working directory and offered at the next launch.
 * The theme is stored in `~/.config/domtracker/settings.txt` (or under `$XDG_CONFIG_HOME`).
 

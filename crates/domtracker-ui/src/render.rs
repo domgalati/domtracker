@@ -96,12 +96,21 @@ impl UiState {
         fb.draw_rect_outline(40, 74, 240, 92, t.accent);
         fb.draw_str_px(52, 84, c.title, t.accent, None);
         fb.fill_rect(52, 95, 216, 1, t.border);
-        match c.kind {
+        match &c.kind {
             ConfirmKind::Recover => {
                 fb.draw_str_px(52, 103, "THE LAST SESSION ENDED WITHOUT", t.fg, None);
                 fb.draw_str_px(52, 114, "SAVING. ITS EDITS WERE KEPT.", t.fg, None);
                 fb.draw_str_px(52, 134, &self.hint("{E}:RECOVER"), t.green, None);
                 fb.draw_str_px(52, 148, &self.hint("{O}:SKIP (KEEPS A BACKUP)"), t.dim, None);
+            }
+            ConfirmKind::Overwrite { file, .. } => {
+                let file: String = file.chars().take(36).collect();
+                fb.draw_str_px(52, 103, &file, t.fg, None);
+                fb.draw_str_px(52, 118, &self.hint("HOLD {E}:REPLACE"), t.red, None);
+                let frac = c.held_ms as f32 / CONFIRM_HOLD_MS as f32;
+                fb.draw_blocks(166, 119, 17, frac, 5, 5, t.red, t.border);
+                fb.draw_str_px(52, 134, "TO KEEP BOTH, CANCEL AND RENAME", t.dim, None);
+                fb.draw_str_px(52, 148, &self.hint("{O}:CANCEL"), t.dim, None);
             }
             ConfirmKind::Discard(_) => {
                 fb.draw_str_px(52, 103, "THIS SONG HAS UNSAVED CHANGES.", t.fg, None);

@@ -440,6 +440,8 @@ impl UiState {
 pub enum ConfirmKind {
     /// Proceeding throws away unsaved edits, so Edit must be held.
     Discard(Box<UiAction>),
+    /// Saving would replace a different song's file, so Edit must be held.
+    Overwrite { file: String, next: Box<UiAction> },
     /// An autosave from a previous session was found.
     Recover,
 }
@@ -463,9 +465,19 @@ impl UiState {
             kind: ConfirmKind::Discard(Box::new(action)),
             title,
             held_ms: 0,
-            armed: false,
+            armed: !self.held.edit,
         });
         UiAction::None
+    }
+
+    /// Asks before saving over another song. `next` runs after the save.
+    pub fn ask_overwrite(&mut self, file: String, next: Box<UiAction>) {
+        self.confirm = Some(Confirm {
+            kind: ConfirmKind::Overwrite { file, next },
+            title: "REPLACE EXISTING SONG?",
+            held_ms: 0,
+            armed: !self.held.edit,
+        });
     }
 
     pub fn offer_recovery(&mut self) {
@@ -513,7 +525,7 @@ impl UiState {
                 self.confirm = None;
                 UiAction::DismissAutosave
             }
-            (ConfirmKind::Discard(_), Button::Opt) => {
+            (ConfirmKind::Discard(_) | ConfirmKind::Overwrite { .. }, Button::Opt) => {
                 self.confirm = None;
                 UiAction::None
             }
@@ -529,7 +541,11 @@ impl UiState {
     pub(crate) fn tick_confirm(&mut self, dt_ms: u32) -> UiAction {
         let holding = self.held.edit;
         let Some(c) = &mut self.confirm else { return UiAction::None };
-        let ConfirmKind::Discard(next) = &c.kind else { return UiAction::None };
+        let accepted = match &c.kind {
+            ConfirmKind::Discard(next) => (**next).clone(),
+            ConfirmKind::Overwrite { next, .. } => UiAction::OverwriteThen(next.clone()),
+            ConfirmKind::Recover => return UiAction::None,
+        };
         if !(holding && c.armed) {
             return UiAction::None;
         }
@@ -537,9 +553,8 @@ impl UiState {
         if c.held_ms < CONFIRM_HOLD_MS {
             return UiAction::None;
         }
-        let next = (**next).clone();
         self.confirm = None;
-        next
+        accepted
     }
 
     /// Holding Shift+D-pad would fly through every screen, so only browser paging repeats there.

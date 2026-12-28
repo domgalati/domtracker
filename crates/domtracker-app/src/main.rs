@@ -143,6 +143,15 @@ fn sanitize_filename(name: &str) -> String {
     }
 }
 
+/// True if `target` exists and isn't the file the open song was loaded from or last saved to.
+fn belongs_to_other_song(target: &std::path::Path, current: &std::path::Path) -> bool {
+    match (target.canonicalize(), current.canonicalize()) {
+        (Ok(t), Ok(c)) => t != c,
+        _ => target.exists(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn apply_ui_action(
     action: UiAction,
     ui_project: &mut Project,
@@ -222,25 +231,10 @@ fn apply_ui_action(
             }
             Err(e) => ui.set_status(format!("LOAD WAV ERR: {e}")),
         },
-        UiAction::SaveProject => {
-            let fname = format!("{}.dtr", sanitize_filename(&ui_project.name));
-            *project_path = PathBuf::from(&fname);
-            let mut snapshot = ui_project.clone();
-            snapshot.playtime_secs = snapshot
-                .playtime_secs
-                .saturating_add(ui.sys_stats.session_secs);
-            // Disk write happens completely outside the audio mutex!
-            if let Err(e) = save_project(&snapshot, project_path) {
-                ui.set_status(format!("SAVE ERR: {e}"));
-            } else {
-                ui_project.playtime_secs = snapshot.playtime_secs;
-                let mut g = shared.lock().unwrap();
-                g.project.playtime_secs = snapshot.playtime_secs;
-                ui.dirty = false;
-                Autosave::remove();
-                ui.set_status(format!("SAVED {fname}"));
-            }
-        }
+        UiAction::SaveProject => apply_ui_action(
+            UiAction::SaveThen(Box::new(UiAction::None)),
+            ui_project, shared, project_path, ui, export, running,
+        ),
         UiAction::LoadProject => match load_project(project_path) {
             Ok(mut loaded) => {
                 if loaded.samples.is_empty() {
@@ -291,7 +285,7 @@ fn apply_ui_action(
                 *project = fresh;
                 engine.sequencer.bpm = project.bpm;
             }
-            *project_path = PathBuf::from("UNTITLED.dtr");
+            *project_path = PathBuf::new(); // no file of its own yet
             ui.reset_history();
             Autosave::remove();
             ui.set_status("CREATED NEW BLANK SONG");
@@ -309,9 +303,35 @@ fn apply_ui_action(
             }
         }
         UiAction::SaveThen(next) => {
-            apply_ui_action(
-                UiAction::SaveProject, ui_project, shared, project_path, ui, export, running,
-            );
+            let file = format!("{}.dtr", sanitize_filename(&ui_project.name));
+            if belongs_to_other_song(std::path::Path::new(&file), project_path) {
+                ui.ask_overwrite(file, next);
+            } else {
+                apply_ui_action(
+                    UiAction::OverwriteThen(next),
+                    ui_project, shared, project_path, ui, export, running,
+                );
+            }
+        }
+        UiAction::OverwriteThen(next) => {
+            let fname = format!("{}.dtr", sanitize_filename(&ui_project.name));
+            let target = PathBuf::from(&fname);
+            let mut snapshot = ui_project.clone();
+            snapshot.playtime_secs = snapshot
+                .playtime_secs
+                .saturating_add(ui.sys_stats.session_secs);
+            // Disk write happens completely outside the audio mutex!
+            if let Err(e) = save_project(&snapshot, &target) {
+                ui.set_status(format!("SAVE ERR: {e}"));
+            } else {
+                *project_path = target;
+                ui_project.playtime_secs = snapshot.playtime_secs;
+                let mut g = shared.lock().unwrap();
+                g.project.playtime_secs = snapshot.playtime_secs;
+                ui.dirty = false;
+                Autosave::remove();
+                ui.set_status(format!("SAVED {fname}"));
+            }
             // Still dirty means the save failed: keep the song open with the error showing.
             if !ui.dirty {
                 apply_ui_action(*next, ui_project, shared, project_path, ui, export, running);
@@ -327,6 +347,7 @@ fn apply_ui_action(
                     g.engine.sequencer.bpm = g.project.bpm;
                 }
                 ui.reset_history();
+                *project_path = PathBuf::new(); // unknown origin, so saving over a file asks first
                 ui.dirty = true; // recovered work still needs a real save
                 ui.set_status(format!("RECOVERED {name} - REMEMBER TO SAVE"));
             }
@@ -494,6 +515,7 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
         (u.screen, u.project_row, u.dirty) = (Screen::Project, 7, true);
         tap(u, p, &[Button::Edit]);
     })?;
+    shot("overwrite", &|u, _| u.ask_overwrite("DEMO01.dtr".to_string(), Box::new(UiAction::None)))?;
     shot("recover", &|u, _| u.offer_recovery())?;
     shot("rendering", &|u, _| {
         u.screen = Screen::Project;

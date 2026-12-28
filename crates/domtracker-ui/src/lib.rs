@@ -330,4 +330,21 @@ mod tests {
         a.pad_hints = true;
         assert_eq!(a.hint("{E}+{A}"), "A+R1");
     }
+
+    #[test]
+    fn replacing_another_song_needs_a_hold_and_can_be_cancelled() {
+        use crate::state::UiAction;
+        let mut p = create_demo_project(44100);
+        let mut ui = UiState::default();
+        ui.ask_overwrite("A.dtr".into(), Box::new(UiAction::Quit));
+        tap(&mut ui, &mut p, &[Button::Edit]);
+        assert!(matches!(ui.tick_frame(5000), UiAction::None), "a tap is not enough");
+        ui.set_button(Button::Edit, true, &mut p);
+        assert!(matches!(ui.tick_frame(800), UiAction::OverwriteThen(next) if matches!(*next, UiAction::Quit)));
+        ui.set_button(Button::Edit, false, &mut p);
+
+        ui.ask_overwrite("A.dtr".into(), Box::new(UiAction::Quit));
+        tap(&mut ui, &mut p, &[Button::Opt]);
+        assert!(ui.confirm.is_none());
+    }
 }
