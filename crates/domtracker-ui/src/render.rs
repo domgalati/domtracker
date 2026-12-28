@@ -291,9 +291,9 @@ impl UiState {
     }
 
     /// One-line help for the cursor position. At most 52 characters fit.
-    fn context_help(&self, project: &Project) -> String {
+    pub(crate) fn context_help(&self, project: &Project) -> String {
         if self.selection.is_some() {
-            return "DPAD:SIZE  {O}:COPY  {E}:CUT  {S}+{O}:ALL/CANCEL".to_string();
+            return "{D}:SIZE  {O}:COPY  {E}:CUT  {S}+{O}:ALL/CANCEL".to_string();
         }
         match self.screen {
             Screen::Phrase => {
@@ -306,32 +306,32 @@ impl UiState {
                     return row.fx[fi].cmd.help().to_string();
                 }
                 if self.phrase_col == 0 {
-                    return "{E}+DPAD:NOTE  {O}+{E}:CLEAR/OFF  {S}+{O}:BLOCK".to_string();
+                    return "{E}+{D}:NOTE  {O}+{E}:CLEAR/OFF  {S}+{O}:BLOCK".to_string();
                 }
-                "{E}+DPAD:EDIT  {O}+{E}:CLEAR  {S}+{O}:BLOCK".to_string()
+                "{E}+{D}:EDIT  {O}+{E}:CLEAR  {S}+{O}:BLOCK".to_string()
             }
             Screen::Instrument => {
                 let inst = &project.instruments[self.inst_id as usize];
                 if self.inst_row == Self::inst_table_row(inst.kind) {
-                    return "TABLE RUN BY EACH NOTE  {E}+DPAD:SET  {S}+RT:OPEN".to_string();
+                    return "TABLE RUN BY EACH NOTE  {E}+{D}:SET  {S}+→:OPEN".to_string();
                 }
                 if inst.kind == InstrumentKind::Sampler && self.inst_row == 1 {
                     return "{E}:BROWSE .WAV SAMPLES  {A}:AUDITION".to_string();
                 }
-                "LT/RT:INST  {O}+LT/RT:+-16  {E}+DPAD:EDIT".to_string()
+                "←→:INST  {O}+←→:+-16  {E}+{D}:EDIT".to_string()
             }
-            Screen::Perform => "LT/RT:TRACK  UP/DN:MOVE  HOLD {E}:PLAY IT".to_string(),
-            Screen::Mixer => "{E}+DPAD:LEVEL  {O}:MUTE  {S}+{O}:SOLO".to_string(),
-            Screen::Table => "{O}+DPAD:TABLE  {E}+DPAD:EDIT  {S}+{O}:BLOCK".to_string(),
-            Screen::Groove => "LT/RT:GROOVE  {E}+DPAD:TICKS".to_string(),
-            Screen::Chain => "{O}+DPAD:TRACK/ROW  {E}+DPAD:EDIT  {S}+{O}:BLOCK".to_string(),
+            Screen::Perform => "←→:TRACK  ↑↓:MOVE  HOLD {E}:PLAY IT".to_string(),
+            Screen::Mixer => "{E}+{D}:LEVEL  {O}:MUTE  {S}+{O}:SOLO".to_string(),
+            Screen::Table => "{O}+{D}:TABLE  {E}+{D}:EDIT  {S}+{O}:BLOCK".to_string(),
+            Screen::Groove => "←→:GROOVE  {E}+{D}:TICKS".to_string(),
+            Screen::Chain => "{O}+{D}:TRACK/ROW  {E}+{D}:EDIT  {S}+{O}:BLOCK".to_string(),
             Screen::Song if self.live => "{P}:LAUNCH  {S}+{P}:ROW  {A}+{P}:STOP ALL".to_string(),
-            Screen::Song => "{E}+DPAD:EDIT  {S}+{O}:BLOCK  {S}+LT:LIVE MODE".to_string(),
+            Screen::Song => "{E}+{D}:EDIT  {S}+{O}:BLOCK  {S}+←:LIVE MODE".to_string(),
             Screen::Project => match self.project_sub {
-                ProjectSubView::Main => "{E}+DPAD:EDIT  {E}:OPEN/RUN  HOLD {M}:MAP",
-                ProjectSubView::NameEdit => "UP/DN:CHAR  LT/RT:POS  {A}:DEL  {E}:OK  {O}:BACK",
-                ProjectSubView::ThemeView => "UP/DN:COLOR  LT/RT:R/G/B  {E}+DPAD:TUNE  {O}:BACK",
-                ProjectSubView::RenderView => "{E}+LT/RT:CHANGE  {E} ON START:EXPORT  {O}:BACK",
+                ProjectSubView::Main => "{E}+{D}:EDIT  {E}:OPEN/RUN  HOLD {M}:MAP",
+                ProjectSubView::NameEdit => "↑↓:CHAR  ←→:POS  {A}:DEL  {E}:OK  {O}:BACK",
+                ProjectSubView::ThemeView => "↑↓:COLOR  ←→:R/G/B  {E}+{D}:TUNE  {O}:BACK",
+                ProjectSubView::RenderView => "{E}+←→:CHANGE  {E} ON START:EXPORT  {O}:BACK",
                 ProjectSubView::TimeStats => "LIVE BATTERY & PROJECT PLAYTIME  {O}:BACK",
             }
             .to_string(),
@@ -787,9 +787,9 @@ impl UiState {
             // Where this phrase sits in the song, and how to move from here
             let pos = format!("T{} CH{:02X}:{:X}", self.song_track + 1, self.chain_id, self.chain_row);
             fb.draw_str_px(230, 134, &pos, t.fg, None);
-            fb.draw_str_px(230, 150, &self.hint("{O}+LT/RT:"), t.dim, None);
+            fb.draw_str_px(230, 150, &self.hint("{O}+←→:"), t.dim, None);
             fb.draw_str_px(230, 160, "PREV/NEXT TRK", t.cyan, None);
-            fb.draw_str_px(230, 176, &self.hint("{O}+UP/DN:"), t.dim, None);
+            fb.draw_str_px(230, 176, &self.hint("{O}+↑↓:"), t.dim, None);
             fb.draw_str_px(230, 186, "PREV/NEXT PHR", t.cyan, None);
         }
     }
@@ -1027,7 +1027,7 @@ impl UiState {
             InstrumentKind::None => {
                 fb.draw_str_px(205, 31, "EMPTY SLOT", t.dim, None);
                 fb.fill_rect(205, 41, 102, 1, t.border);
-                fb.draw_str_px(205, 50, &self.hint("HOLD {E}+RT ON"), t.dim, None);
+                fb.draw_str_px(205, 50, &self.hint("HOLD {E}+→ ON"), t.dim, None);
                 fb.draw_str_px(205, 60, "TYPE TO PICK", t.dim, None);
                 fb.draw_str_px(205, 74, "- MACROSYN", t.accent, None);
                 fb.draw_str_px(205, 84, "- WAVSYNTH", t.cyan, None);
@@ -1431,7 +1431,7 @@ impl UiState {
             }
         }
 
-        fb.draw_str_px(30, 146, &self.hint("UP/DN:CHAR  LT/RT:MOVE  {A}:DEL"), t.dim, None);
+        fb.draw_str_px(30, 146, &self.hint("↑↓:CHAR  ←→:MOVE  {A}:DEL"), t.dim, None);
         fb.draw_str_px(30, 157, &self.hint("{E}:CONFIRM   {O}:CANCEL"), t.green, None);
     }
 
@@ -1516,8 +1516,8 @@ impl UiState {
         fb.fill_rect(212, 120, 96, 1, t.border);
         fb.draw_str_px(212, 127, "C-4 78 03", t.fg, None);
         fb.draw_str_px(212, 138, "AKA 68  PRE 38", t.pink, None);
-        fb.draw_str_px(212, 152, "LT/RT: R/G/B", t.dim, None);
-        fb.draw_str_px(212, 163, &self.hint("{E}+DPAD: TUNE"), t.dim, None);
+        fb.draw_str_px(212, 152, "←→: R/G/B", t.dim, None);
+        fb.draw_str_px(212, 163, &self.hint("{E}+{D}: TUNE"), t.dim, None);
     }
 
     fn render_render_view(&self, fb: &mut Framebuffer, project: &Project, t: &Theme) {
@@ -1788,7 +1788,7 @@ impl UiState {
         }
 
         fb.draw_str_px(7, 216, selected.help(), if avail.is_ok() { t.fg } else { t.dim }, None);
-        fb.draw_str_px(7, 229, &self.hint("HOLD {E}+DPAD:SELECT  RELEASE {E}:APPLY  {O}:CLEAR"), t.dim, None);
+        fb.draw_str_px(7, 229, &self.hint("HOLD {E}+{D}:SELECT  RELEASE {E}:APPLY  {O}:CLEAR"), t.dim, None);
     }
 
     fn render_sample_browser(&self, fb: &mut Framebuffer, t: &Theme) {
@@ -1907,20 +1907,20 @@ impl UiState {
             let kind_lbl = if ent.is_parent {
                 "PARENT FOLDER"
             } else if ent.is_dir {
-                "FOLDER ({E}/RT TO OPEN)"
+                "FOLDER ({E}/→ TO OPEN)"
             } else if is_proj {
                 "PROJECT FILE (PRESS {E} TO LOAD)"
             } else {
-                "WAV SAMPLE (RT/{A}:PREVIEW  {E}:LOAD)"
+                "WAV SAMPLE (→/{A}:PREVIEW  {E}:LOAD)"
             };
             fb.draw_str_px(7, 204, &self.hint(kind_lbl), if ent.is_dir { t.accent } else { t.green }, None);
             let short: String = ent.name.chars().take(50).collect();
             fb.draw_str_px(7, 215, &short, t.fg, None);
         }
         fb.draw_str_px(7, 228, &self.hint(if is_proj {
-            "UP/DN:MOVE  LT:UP  {E}:LOAD  {O}:BACK"
+            "↑↓:MOVE  ←:UP  {E}:LOAD  {O}:BACK"
         } else {
-            "UP/DN:MOVE  LT:UP  RT/{A}:PLAY  {E}:LOAD  {O}:BACK"
+            "↑↓:MOVE  ←:UP  →/{A}:PLAY  {E}:LOAD  {O}:BACK"
         }), t.dim, None);
     }
 }

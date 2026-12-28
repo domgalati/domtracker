@@ -519,14 +519,14 @@ impl UiState {
     }
 
     /// Fills in the button names of the current input device. Hints name buttons by role:
-    /// {E}dit, {O}pt, {S}hift, {P}lay, {A}lt and {M}ap.
+    /// {E}dit, {O}pt, {S}hift, {P}lay, {A}lt and {M}ap. {D} is all four directions; single ones are written as ← → ↑ ↓.
     pub fn hint(&self, s: &str) -> String {
         let names = if self.pad_hints {
-            ["A", "B", "L1", "START", "R1", "SELECT"]
+            ["A", "B", "L1", "START", "R1", "SELECT", "DPAD"]
         } else {
-            ["Z", "X", "SHIFT", "SPACE", "CTRL", "SHIFT"]
+            ["Z", "X", "SHIFT", "SPACE", "CTRL", "SHIFT", "ARROWS"]
         };
-        ["{E}", "{O}", "{S}", "{P}", "{A}", "{M}"]
+        ["{E}", "{O}", "{S}", "{P}", "{A}", "{M}", "{D}"]
             .iter()
             .zip(names)
             .fold(s.to_string(), |acc, (token, name)| acc.replace(token, name))
@@ -1340,7 +1340,7 @@ impl UiState {
                     let inst = &mut project.instruments[self.inst_id as usize];
                     if inst.default_table == EMPTY_U8 {
                         inst.default_table = free;
-                        self.set_status(format!("TABLE {free:02X} - {{S}}+RT:OPEN"));
+                        self.set_status(format!("TABLE {free:02X} - {{S}}+→:OPEN"));
                     }
                     return UiAction::None;
                 }

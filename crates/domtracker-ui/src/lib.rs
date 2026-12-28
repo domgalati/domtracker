@@ -336,6 +336,39 @@ mod tests {
     }
 
     #[test]
+    fn help_lines_fit_the_screen_on_every_device() {
+        use crate::state::ProjectSubView as Sub;
+        let p = create_demo_project(44100);
+        let mut ui = UiState::default();
+        let check = |ui: &mut UiState| {
+            for (pad, dirs) in [(true, "DPAD"), (false, "ARROWS")] {
+                ui.pad_hints = pad;
+                let help = ui.hint(&ui.context_help(&p));
+                assert!(help.chars().count() <= 52, "too long: {help}");
+                assert!(!help.contains('{'), "unknown button in: {help}");
+                assert_eq!(ui.hint("{D}"), dirs);
+            }
+        };
+        use Screen::*;
+        for screen in [Song, Chain, Phrase, Instrument, Table, Groove, Mixer, Perform] {
+            ui.screen = screen;
+            for col in 0..4 {
+                (ui.phrase_col, ui.inst_row, ui.inst_id) = (col, col, 3);
+                check(&mut ui);
+            }
+            ui.inst_row = 17; // a sampler's TABLE row
+            check(&mut ui);
+        }
+        (ui.screen, ui.live) = (Song, true);
+        check(&mut ui);
+        ui.screen = Project;
+        for sub in [Sub::Main, Sub::NameEdit, Sub::ThemeView, Sub::RenderView, Sub::TimeStats] {
+            ui.project_sub = sub;
+            check(&mut ui);
+        }
+    }
+
+    #[test]
     fn replacing_another_song_needs_a_hold_and_can_be_cancelled() {
         use crate::state::UiAction;
         let mut p = create_demo_project(44100);
