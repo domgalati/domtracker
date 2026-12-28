@@ -41,16 +41,27 @@ cargo test
 | **Shift (L1)** | L1 / X | `Shift` or `Q` |
 | **Play (Start)** | Start | `Space` or `Enter` |
 | **Audition (R1)** | R1 / Y | `Ctrl` or `W` |
-| Quit | — | `Esc` |
+| Quit | L1 + R1 + Start | `Esc` |
 
 ### M8 / LSDJ Chords
 * **`Shift + D-Pad`**: Navigate screens (`SONG` ↔ `CHAIN` ↔ `PHRASE` ↔ `INST` ↔ `TABLE`, `Up` for `PROJECT`/`GROOVE`, `Down` for `MIXER`)
 * **Tap `Edit`**: Insert value / audition note
 * **`Edit + Left/Right`**: Fine adjust (`±1` / semitone)
 * **`Edit + Up/Down`**: Coarse adjust (`±16` / octave)
-* **`Opt + Edit`**: Clear/cut cell
+* **`Opt + Edit`**: Clear/cut cell (on an already empty note: enter a note-off)
+* **`Opt + D-Pad`**: Move without leaving the screen: previous/next track and phrase (`PHRASE`), track and song row (`CHAIN`), page (`SONG`), table (`TABLE`), ±16 (`INST`)
+* **`Shift + Opt`**: Start a block selection; again for the whole screen, again to cancel. Then D-Pad resizes, `Opt` copies, `Edit` cuts (on `MIXER`: solo)
+* **`Audition + Opt`**: Paste
+* **`Audition + Edit`** (`Ctrl+Z`): Undo; add `Shift` to redo
 * **`Shift + Edit`**: Clone Chain or Phrase into next unused slot
-* **`Shift + Play`**: Loop current Phrase solo
+* **`Play`**: Play the song, or loop the current phrase on the `PHRASE` screen. `Shift + Play` does the other one
+
+On-screen hints show gamepad or keyboard names, following whichever you used last.
+
+### Saving
+* A `*` after the song name means unsaved changes. `NEW SONG`, `LOAD` and `QUIT` then ask you to hold `Edit` to discard, or save first.
+* Unsaved work is autosaved every 20 seconds to `.domtracker-autosave.dtr` in the working directory and offered at the next launch.
+* The theme is stored in `~/.config/domtracker/settings.txt` (or under `$XDG_CONFIG_HOME`).
 
 ## TrimUI Brick (Knulli) Cross-Compile & Deploy
 ```bash

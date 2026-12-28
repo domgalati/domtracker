@@ -579,6 +579,39 @@ impl FxCmd {
         }
     }
 
+    /// What the command does, without its code, X/Y legend or "(00=OFF)" suffix.
+    pub fn summary(self) -> &'static str {
+        match self {
+            FxCmd::Arp => return "ARPEGGIO",
+            FxCmd::Ret => return "RETRIGGER",
+            FxCmd::Vib => return "VIBRATO",
+            FxCmd::Vsl => return "VOLUME SLIDE",
+            _ => {}
+        }
+        let h = self.help();
+        let body = h.split_once(": ").map_or(h, |(_, b)| b);
+        let end = [" X:", " Y:", " ("].iter().filter_map(|p| body.find(p)).min();
+        &body[..end.unwrap_or(body.len())]
+    }
+
+    /// Meaning of the high and low digit for commands that take two separate values.
+    pub fn xy_labels(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            FxCmd::Arp => return Some(("SEMI", "SEMI")),
+            FxCmd::Ret => return Some(("VOL", "TICKS")),
+            FxCmd::Vib => return Some(("SPEED", "DEPTH")),
+            FxCmd::Vsl => return Some(("UP", "DOWN")),
+            FxCmd::Stu => return Some(("RATE", "GATE")),
+            _ => {}
+        }
+        let h = self.help();
+        let word = |tag: &str| {
+            let rest = &h[h.find(tag)? + tag.len()..];
+            Some(rest.split(' ').next().unwrap_or(rest))
+        };
+        Some((word(" X:")?, word(" Y:")?))
+    }
+
     pub fn from_code(s: &str) -> Self {
         for &c in Self::ALL {
             if c.code().eq_ignore_ascii_case(s) {

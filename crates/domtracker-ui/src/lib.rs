@@ -1,5 +1,7 @@
+pub mod edit;
 pub mod framebuffer;
 pub mod render;
+pub mod settings;
 pub mod state;
 
 #[cfg(test)]
@@ -163,5 +165,169 @@ mod tests {
         assert!(!ui.sample_browser.open);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    fn tap(ui: &mut UiState, p: &mut domtracker_core::model::Project, btns: &[Button]) {
+        for &b in btns {
+            ui.set_button(b, true, p);
+        }
+        for &b in btns {
+            ui.set_button(b, false, p);
+        }
+    }
+
+    fn phrase_ui(id: u8, row: usize, col: usize) -> UiState {
+        UiState {
+            screen: Screen::Phrase,
+            phrase_id: id,
+            phrase_row: row,
+            phrase_col: col,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn undo_treats_one_held_adjustment_as_one_step() {
+        let mut p = create_demo_project(44100);
+        let original = p.clone();
+        let mut ui = phrase_ui(0, 0, 0);
+        ui.set_button(Button::Edit, true, &mut p);
+        for _ in 0..5 {
+            tap(&mut ui, &mut p, &[Button::Right]);
+        }
+        ui.set_button(Button::Edit, false, &mut p);
+        assert_eq!(p.phrases[0].rows[0].note, 41);
+        assert!(ui.dirty);
+
+        p.mixer.track_muted[2] = true;
+        tap(&mut ui, &mut p, &[Button::Alt, Button::Edit]);
+        assert!(p.same_content(&original));
+        assert!(p.mixer.track_muted[2], "undo must leave live mutes alone");
+        tap(&mut ui, &mut p, &[Button::Shift, Button::Alt, Button::Edit]);
+        assert_eq!(p.phrases[0].rows[0].note, 41);
+    }
+
+    #[test]
+    fn block_copy_cut_and_paste() {
+        let mut p = create_demo_project(44100);
+        let src = p.phrases[0].clone();
+        let mut ui = phrase_ui(0, 0, 0);
+        tap(&mut ui, &mut p, &[Button::Shift, Button::Opt]);
+        tap(&mut ui, &mut p, &[Button::Shift, Button::Opt]); // whole phrase
+        tap(&mut ui, &mut p, &[Button::Edit]); // cut
+        assert!(p.phrases[0].is_empty());
+
+        ui.phrase_id = 9;
+        tap(&mut ui, &mut p, &[Button::Alt, Button::Opt]);
+        assert_eq!(p.phrases[9], src);
+
+        // Pasting past the end clips instead of wrapping
+        ui.phrase_id = 10;
+        ui.phrase_row = 14;
+        tap(&mut ui, &mut p, &[Button::Alt, Button::Opt]);
+        assert_eq!(p.phrases[10].rows[14..], src.rows[..2]);
+
+        // Song cells can't take notes
+        let song = p.song;
+        ui.screen = Screen::Song;
+        tap(&mut ui, &mut p, &[Button::Alt, Button::Opt]);
+        assert_eq!(p.song, song);
+    }
+
+    #[test]
+    fn discarding_unsaved_work_needs_a_fresh_full_hold() {
+        use crate::state::UiAction;
+        let mut p = create_demo_project(44100);
+        let mut ui = UiState { screen: Screen::Project, project_row: 7, ..Default::default() };
+        assert!(matches!(ui.set_button(Button::Edit, true, &mut p), UiAction::NewBlankProject));
+        ui.set_button(Button::Edit, false, &mut p);
+
+        ui.dirty = true;
+        assert!(matches!(ui.set_button(Button::Edit, true, &mut p), UiAction::None));
+        assert!(matches!(ui.tick_frame(5000), UiAction::None), "the opening press can't confirm");
+        ui.set_button(Button::Edit, false, &mut p);
+        ui.set_button(Button::Edit, true, &mut p);
+        assert!(matches!(ui.tick_frame(300), UiAction::None));
+        ui.set_button(Button::Edit, false, &mut p);
+        ui.set_button(Button::Edit, true, &mut p);
+        assert!(matches!(ui.tick_frame(500), UiAction::None), "releasing restarts the hold");
+        assert!(matches!(ui.tick_frame(500), UiAction::NewBlankProject));
+        assert!(ui.confirm.is_none());
+
+        assert!(matches!(ui.escape(), UiAction::None));
+        assert!(matches!(ui.set_button(Button::Alt, true, &mut p), UiAction::SaveThen(_)));
+    }
+
+    #[test]
+    fn previously_unreachable_features_work() {
+        use crate::state::UiAction;
+        use domtracker_core::model::{EMPTY_U8, NOTE_OFF};
+        let mut p = create_demo_project(44100);
+
+        // Note-off: clear an already empty note
+        let mut ui = phrase_ui(0, 1, 0);
+        tap(&mut ui, &mut p, &[Button::Opt, Button::Edit]);
+        assert_eq!(p.phrases[0].rows[1].note, NOTE_OFF);
+        tap(&mut ui, &mut p, &[Button::Opt, Button::Edit]);
+        assert_eq!(p.phrases[0].rows[1].note, EMPTY_U8);
+
+        // Song playback from Phrase; plain Play still loops the phrase
+        assert!(matches!(ui.set_button(Button::Play, true, &mut p), UiAction::TogglePlayPhrase { .. }));
+        ui.set_button(Button::Shift, true, &mut p);
+        assert!(matches!(ui.set_button(Button::Play, true, &mut p), UiAction::TogglePlaySong { .. }));
+        ui.set_button(Button::Shift, false, &mut p);
+
+        // Assign a table to an instrument, then open that table
+        ui.screen = Screen::Instrument;
+        ui.inst_id = 0;
+        for _ in 0..30 {
+            tap(&mut ui, &mut p, &[Button::Down]);
+        }
+        tap(&mut ui, &mut p, &[Button::Edit, Button::Up]);
+        assert_eq!(p.instruments[0].default_table, 0x10);
+        tap(&mut ui, &mut p, &[Button::Shift, Button::Right]);
+        assert_eq!((ui.screen, ui.table_id), (Screen::Table, 0x10));
+        tap(&mut ui, &mut p, &[Button::Opt, Button::Right]);
+        assert_eq!(ui.table_id, 0x11);
+    }
+
+    #[test]
+    fn opt_dpad_moves_between_tracks_and_phrases() {
+        let mut p = create_demo_project(44100);
+        let mut ui = phrase_ui(0, 0, 0);
+        tap(&mut ui, &mut p, &[Button::Opt, Button::Down]);
+        assert_eq!((ui.phrase_id, ui.chain_row), (1, 1));
+        tap(&mut ui, &mut p, &[Button::Opt, Button::Left]); // wraps past empty tracks 5-8
+        assert_eq!((ui.song_track, ui.chain_id, ui.phrase_id), (3, 3, 5));
+        tap(&mut ui, &mut p, &[Button::Opt, Button::Down]);
+        assert_eq!(ui.phrase_id, 5, "stays put at the end of the track");
+    }
+
+    #[test]
+    fn dpad_repeats_after_a_delay_until_released() {
+        let mut rep = crate::edit::DpadRepeat::default();
+        rep.on_button(Button::Down, true, 0);
+        assert_eq!(rep.poll(100), None);
+        assert_eq!(rep.poll(300), Some(Button::Down));
+        assert_eq!(rep.poll(310), None);
+        assert_eq!(rep.poll(360), Some(Button::Down));
+        rep.on_button(Button::Down, false, 361);
+        assert_eq!(rep.poll(2000), None);
+    }
+
+    #[test]
+    fn settings_round_trip_and_hints_follow_the_input_device() {
+        use crate::framebuffer::{Color, ThemeId};
+        let mut a = UiState::default();
+        a.set_theme_preset(ThemeId::Reef);
+        a.custom_theme.accent = Color(1, 2, 0xFE);
+        let mut b = UiState::default();
+        b.apply_settings(&a.settings_text());
+        b.apply_settings("garbage\nCOLOR BG zzzzzz\nCOLOR BG \n");
+        assert_eq!((b.theme_id, b.custom_theme), (a.theme_id, a.custom_theme));
+
+        assert_eq!(a.hint("{E}+{A}"), "Z+CTRL");
+        a.pad_hints = true;
+        assert_eq!(a.hint("{E}+{A}"), "A+R1");
     }
 }

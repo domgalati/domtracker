@@ -1,16 +1,17 @@
 //! Direction B Renderer — Horizontal Tab Deck + Split Lookahead + Switchable Hardware Themes.
 
 use braids_sys::SHAPE_NAMES;
-use domtracker_core::fx::{FxCategory, FxCmd};
+use domtracker_core::fx::{FxCategory, FxCmd, FxSlot};
 use domtracker_core::model::{
     format_note, Instrument, InstrumentKind, Project, SampleBuffer, CHAIN_STEPS, EMPTY_U8,
-    INSTRUMENT_COUNT, PHRASE_STEPS, SONG_ROWS, TABLE_STEPS, TRACK_COUNT,
+    PHRASE_STEPS, SONG_ROWS, TABLE_STEPS, TRACK_COUNT,
 };
 use domtracker_core::sequencer::{PlayMode, TrackPlayhead};
 use domtracker_dsp::engine::SCOPE_LEN;
 use domtracker_dsp::wavsynth::WAVSYNTH_SHAPES;
 
-use crate::framebuffer::{Color, Framebuffer, Theme, FB_W};
+use crate::edit::{ConfirmKind, CONFIRM_HOLD_MS};
+use crate::framebuffer::{Color, Framebuffer, Theme, FB_H, FB_W};
 use crate::state::{BrowserMode, ProjectSubView, RenderMode, Screen, UiState};
 
 fn format_hms(secs: u64) -> String {
@@ -20,8 +21,100 @@ fn format_hms(secs: u64) -> String {
     format!("{:02}:{:02}:{:02}", h, m, s)
 }
 
+/// Greedy word wrap for the narrow side panels.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split(' ') {
+        match lines.last_mut() {
+            Some(l) if l.len() + 1 + word.len() <= width => {
+                l.push(' ');
+                l.push_str(word);
+            }
+            _ => lines.push(word.to_string()),
+        }
+    }
+    lines
+}
+
+/// Row shading: every 4th row, then the playing row, then the cursor row on top.
+fn draw_row_bg(
+    fb: &mut Framebuffer,
+    (x, y, w): (usize, usize, usize),
+    row: usize,
+    is_cursor: bool,
+    is_playing: bool,
+    t: &Theme,
+) {
+    let y = y.saturating_sub(1);
+    if row % 4 == 0 {
+        fb.blend_rect(x, y, w, 9, t.border, 95);
+    }
+    if is_playing {
+        fb.blend_rect(x, y, w, 9, t.green, 60);
+    }
+    if is_cursor {
+        fb.blend_rect(x, y, w, 9, t.accent, 38);
+    }
+}
+
 impl UiState {
     pub fn render(
+        &self,
+        fb: &mut Framebuffer,
+        project: &Project,
+        play_mode: PlayMode,
+        playheads: &[TrackPlayhead; TRACK_COUNT],
+        peaks: &[f32; TRACK_COUNT],
+        scope: &[f32; SCOPE_LEN],
+    ) {
+        self.render_screen(fb, project, play_mode, playheads, peaks, scope);
+        self.render_confirm(fb, &self.custom_theme);
+    }
+
+    /// Text and background colours for one grid cell.
+    fn cell_colors(
+        &self,
+        row: usize,
+        col: usize,
+        is_cur: bool,
+        base: Color,
+        t: &Theme,
+    ) -> (Color, Option<Color>) {
+        if is_cur {
+            (t.on_accent, Some(t.accent))
+        } else if self.is_selected(row, col) {
+            (t.bg, Some(t.cyan))
+        } else {
+            (base, None)
+        }
+    }
+
+    fn render_confirm(&self, fb: &mut Framebuffer, t: &Theme) {
+        let Some(c) = &self.confirm else { return };
+        fb.blend_rect(0, 0, FB_W, FB_H, t.bg, 170);
+        self.draw_split_pane(fb, 40, 74, 240, 92, t);
+        fb.draw_rect_outline(40, 74, 240, 92, t.accent);
+        fb.draw_str_px(52, 84, c.title, t.accent, None);
+        fb.fill_rect(52, 95, 216, 1, t.border);
+        match c.kind {
+            ConfirmKind::Recover => {
+                fb.draw_str_px(52, 103, "THE LAST SESSION ENDED WITHOUT", t.fg, None);
+                fb.draw_str_px(52, 114, "SAVING. ITS EDITS WERE KEPT.", t.fg, None);
+                fb.draw_str_px(52, 134, &self.hint("{E}:RECOVER"), t.green, None);
+                fb.draw_str_px(52, 148, &self.hint("{O}:SKIP (KEEPS A BACKUP)"), t.dim, None);
+            }
+            ConfirmKind::Discard(_) => {
+                fb.draw_str_px(52, 103, "THIS SONG HAS UNSAVED CHANGES.", t.fg, None);
+                fb.draw_str_px(52, 118, &self.hint("HOLD {E}:DISCARD"), t.red, None);
+                let frac = c.held_ms as f32 / CONFIRM_HOLD_MS as f32;
+                fb.draw_blocks(166, 119, 17, frac, 5, 5, t.red, t.border);
+                fb.draw_str_px(52, 134, &self.hint("{A}:SAVE FIRST"), t.green, None);
+                fb.draw_str_px(52, 148, &self.hint("{O}:CANCEL"), t.dim, None);
+            }
+        }
+    }
+
+    fn render_screen(
         &self,
         fb: &mut Framebuffer,
         project: &Project,
@@ -53,7 +146,7 @@ impl UiState {
             Screen::Chain => self.render_chain(fb, project, playheads, &t),
             Screen::Phrase => self.render_phrase(fb, project, playheads, &t),
             Screen::Instrument => self.render_instrument(fb, project, &t),
-            Screen::Table => self.render_table(fb, project, &t),
+            Screen::Table => self.render_table(fb, project, playheads, &t),
             Screen::Groove => self.render_groove(fb, project, &t),
             Screen::Mixer => self.render_mixer(fb, project, peaks, &t),
             Screen::Project => self.render_project(fb, project, &t),
@@ -63,9 +156,12 @@ impl UiState {
         fb.fill_rect(0, 208, FB_W, 1, t.border);
         fb.fill_rect(0, 209, FB_W, 11, t.bg);
         if self.status_ttl > 0 {
-            fb.draw_str_px(7, 211, &self.status_msg, t.accent, None);
+            fb.draw_str_px(7, 211, &self.hint(&self.status_msg), t.accent, None);
+        } else if let Some(p) = self.render_cfg.progress {
+            fb.draw_str_px(7, 211, &format!("RENDERING {:3.0}%", p * 100.0), t.green, None);
+            fb.draw_blocks(100, 212, 35, p, 5, 5, t.green, t.border);
         } else {
-            let help = self.context_help(project);
+            let help = self.hint(&self.context_help(project));
             fb.draw_str_px(7, 211, &help, t.dim, None);
         }
 
@@ -82,30 +178,6 @@ impl UiState {
         t: &Theme,
     ) {
         fb.fill_rect(0, 0, FB_W, 20, t.panel);
-        fb.blend_line_v(0, 10, 10, t.faint, 90);
-        for x in 0..FB_W {
-            fb.blend_pixel(x, 10, t.faint, 80);
-        }
-
-        // Continuous full-width oscilloscope waveform behind all header text
-        let mut prev_y: usize = 10;
-        for x in 0..FB_W {
-            let pos = (x as f32 * (SCOPE_LEN - 1) as f32) / (FB_W - 1) as f32;
-            let i0 = pos.floor() as usize;
-            let i1 = (i0 + 1).min(SCOPE_LEN - 1);
-            let frac = pos - i0 as f32;
-            let s = ((scope[i0] * (1.0 - frac) + scope[i1] * frac) * 1.45).clamp(-1.0, 1.0);
-            let y = (10.0 - s * 8.5).clamp(1.0, 18.0).round() as usize;
-            if y != 10 {
-                fb.blend_line_v(x, 10, y, t.wave_fill, 95);
-            }
-            if x > 0 {
-                fb.blend_line_v(x, prev_y, y, t.wave_trace, 155);
-            } else {
-                fb.blend_pixel(x, y, t.wave_trace, 155);
-            }
-            prev_y = y;
-        }
         fb.fill_rect(0, 20, FB_W, 1, t.border);
 
         // Left: Solid accent screen badge + optional hex ID + project filename
@@ -136,9 +208,38 @@ impl UiState {
             x_cur += id.len() * 6 + 6;
         }
 
+        // Which song track the open chain / phrase was reached from
+        if matches!(self.screen, Screen::Chain | Screen::Phrase) {
+            fb.draw_str_px(x_cur, 6, &format!("T{}", self.song_track + 1), t.cyan, None);
+            x_cur += 18;
+        }
+
         fb.fill_rect(x_cur, 6, 1, 8, t.border_hi);
         x_cur += 6;
-        fb.draw_str_px(x_cur, 6, &project.name, t.fg, None);
+        let name: String = project.name.chars().take(12).collect();
+        fb.draw_str_px(x_cur, 6, &name, t.fg, None);
+        x_cur += name.chars().count() * 6;
+        if self.dirty {
+            fb.draw_str_px(x_cur, 6, "*", t.accent, None);
+        }
+        x_cur += 12;
+
+        // Oscilloscope fills the gap between the song name and the transport, never the text
+        const SCOPE_END: usize = 220;
+        let span = SCOPE_END.saturating_sub(x_cur);
+        let mut prev_y: usize = 10;
+        for i in 0..span {
+            let x = x_cur + i;
+            let pos = (i * (SCOPE_LEN - 1)) as f32 / span.max(2).saturating_sub(1) as f32;
+            let i0 = (pos as usize).min(SCOPE_LEN - 1);
+            let i1 = (i0 + 1).min(SCOPE_LEN - 1);
+            let frac = pos - i0 as f32;
+            let v = ((scope[i0] * (1.0 - frac) + scope[i1] * frac) * 1.45).clamp(-1.0, 1.0);
+            let y = (10.0 - v * 8.5).clamp(1.0, 18.0).round() as usize;
+            fb.blend_line_v(x, 10, y, t.wave_fill, 110);
+            fb.blend_line_v(x, if i == 0 { y } else { prev_y }, y, t.wave_trace, 220);
+            prev_y = y;
+        }
 
         // Right: symmetric 7px margin transport + BPM cluster
         let (play_tag, play_col, is_playing) = match play_mode {
@@ -189,55 +290,49 @@ impl UiState {
         }
     }
 
+    /// One-line help for the cursor position. At most 52 characters fit.
     fn context_help(&self, project: &Project) -> String {
+        if self.selection.is_some() {
+            return "DPAD:SIZE  {O}:COPY  {E}:CUT  {S}+{O}:ALL/CANCEL".to_string();
+        }
         match self.screen {
             Screen::Phrase => {
                 let row = project.phrases[self.phrase_id as usize].rows[self.phrase_row];
                 if self.phrase_col >= 3 {
                     let fi = (self.phrase_col - 3) / 2;
                     if row.fx[fi].cmd == FxCmd::None && matches!(self.phrase_col, 3 | 5 | 7) {
-                        return "HOLD Z/A: OPEN FX PICKER (66 COMMANDS)".to_string();
+                        return "HOLD {E}:OPEN FX PICKER".to_string();
                     }
                     return row.fx[fi].cmd.help().to_string();
                 }
-                if row.instrument != EMPTY_U8 && (row.instrument as usize) < INSTRUMENT_COUNT {
-                    let inst = &project.instruments[row.instrument as usize];
-                    return format!("I{:02X} {} {}", row.instrument, inst.kind.name(), inst.name);
+                if self.phrase_col == 0 {
+                    return "{E}+DPAD:NOTE  {O}+{E}:CLEAR/OFF  {S}+{O}:SELECT".to_string();
                 }
-                "Z+DPAD:EDIT  HOLD Z ON FX:PICKER  SHIFT+LT/RT:TABS".to_string()
+                "{E}+DPAD:EDIT  {O}+{E}:CLEAR  {S}+{O}:SELECT".to_string()
             }
             Screen::Instrument => {
                 let inst = &project.instruments[self.inst_id as usize];
-                match inst.kind {
-                    InstrumentKind::Macrosynth => format!(
-                        "BRAIDS {:02X}: {}   (R1/CTRL: AUDITION)",
-                        inst.shape,
-                        SHAPE_NAMES[(inst.shape as usize) % SHAPE_NAMES.len()]
-                    ),
-                    InstrumentKind::Sampler => {
-                        if self.inst_row == 1 {
-                            "PRESS Z/A: BROWSE .WAV SAMPLES  (R1: AUDITION)".to_string()
-                        } else {
-                            format!(
-                                "BEAT SYNC: {} ({} LINES)  SLICES: {}",
-                                inst.beat_sync.name(),
-                                inst.sync_lines,
-                                inst.slices
-                            )
-                        }
-                    }
-                    _ => "LT/RT:SWITCH INST  Z+DPAD:EDIT  R1:AUDITION".to_string(),
+                if self.inst_row == Self::inst_table_row(inst.kind) {
+                    return "TABLE RUN BY EACH NOTE  {E}+DPAD:SET  {S}+RT:OPEN".to_string();
                 }
+                if inst.kind == InstrumentKind::Sampler && self.inst_row == 1 {
+                    return "{E}:BROWSE .WAV SAMPLES  {A}:AUDITION".to_string();
+                }
+                "LT/RT:INST  {O}+LT/RT:+-16  {E}+DPAD:EDIT".to_string()
             }
-            Screen::Mixer => "Z+DPAD:LEVEL  X/B:MUTE  SHIFT+X:SOLO".to_string(),
+            Screen::Mixer => "{E}+DPAD:LEVEL  {O}:MUTE  {S}+{O}:SOLO".to_string(),
+            Screen::Table => "{O}+DPAD:TABLE  {E}+DPAD:EDIT  {S}+{O}:SELECT".to_string(),
+            Screen::Groove => "LT/RT:GROOVE  {E}+DPAD:TICKS".to_string(),
+            Screen::Chain => "{O}+DPAD:TRACK/ROW  {E}+DPAD:EDIT  {S}+{O}:SELECT".to_string(),
+            Screen::Song => "{E}+DPAD:EDIT  {O}+UP/DN:PAGE  {S}+{O}:SELECT".to_string(),
             Screen::Project => match self.project_sub {
-                ProjectSubView::Main => "Z+DPAD:EDIT  Z:OPEN/RUN  SHIFT+LT/RT:TABS".to_string(),
-                ProjectSubView::NameEdit => "UP/DN:CHAR  LT/RT:POS  R1:DEL  Z:OK  X:BACK".to_string(),
-                ProjectSubView::ThemeView => "UP/DN:COLOR  LT/RT:R/G/B  Z+DPAD:TUNE  X:BACK".to_string(),
-                ProjectSubView::RenderView => "Z+LT/RT:CHANGE  Z ON START:EXPORT  X:BACK".to_string(),
-                ProjectSubView::TimeStats => "LIVE BATTERY & PROJECT PLAYTIME  X:BACK".to_string(),
-            },
-            _ => "SHIFT+LT/RT:TABS  Z+DPAD:EDIT  X+Z:CLR  SPC:PLAY".to_string(),
+                ProjectSubView::Main => "{E}+DPAD:EDIT  {E}:OPEN/RUN  {S}+DPAD:SCREENS",
+                ProjectSubView::NameEdit => "UP/DN:CHAR  LT/RT:POS  {A}:DEL  {E}:OK  {O}:BACK",
+                ProjectSubView::ThemeView => "UP/DN:COLOR  LT/RT:R/G/B  {E}+DPAD:TUNE  {O}:BACK",
+                ProjectSubView::RenderView => "{E}+LT/RT:CHANGE  {E} ON START:EXPORT  {O}:BACK",
+                ProjectSubView::TimeStats => "LIVE BATTERY & PROJECT PLAYTIME  {O}:BACK",
+            }
+            .to_string(),
         }
     }
 
@@ -376,9 +471,7 @@ impl UiState {
                 break;
             }
             let py = 40 + i * 10;
-            if i % 4 == 0 {
-                fb.fill_rect(6, py.saturating_sub(1), 212, 9, t.row_alt);
-            }
+            draw_row_bg(fb, (6, py, 212), r, r == self.song_row, false, t);
             fb.draw_str_px(8, py, &format!("{:02X}", r), t.dim, None);
             for tr in 0..TRACK_COUNT {
                 let tx = 26 + tr * 24;
@@ -390,17 +483,11 @@ impl UiState {
                 };
                 let is_cur = r == self.song_row && tr == self.song_track;
                 let is_play = playheads[tr].active && playheads[tr].song_row == r;
-                let (fg, bg) = if is_cur {
-                    (t.on_accent, Some(t.accent))
-                } else if is_play {
-                    (t.green, None)
-                } else if c == EMPTY_U8 {
-                    (t.faint, None)
-                } else {
-                    (t.fg, None)
-                };
-                if is_play && !is_cur {
-                    fb.draw_str_px(tx.saturating_sub(6), py, ">", t.green, None);
+                let base = if c == EMPTY_U8 { t.faint } else { t.fg };
+                let (fg, bg) = self.cell_colors(r, tr, is_cur, base, t);
+                if is_play {
+                    fb.blend_rect(tx - 7, py - 1, 22, 9, t.green, 80);
+                    fb.draw_str_px(tx - 6, py, ">", t.green, None);
                 }
                 fb.draw_str_px(tx, py, &txt, fg, bg);
             }
@@ -412,7 +499,7 @@ impl UiState {
         if cur_chain == EMPTY_U8 {
             fb.draw_str_px(230, 31, "EMPTY CELL", t.dim, None);
             fb.fill_rect(230, 41, 78, 1, t.border);
-            fb.draw_str_px(230, 48, "TAP Z TO", t.dim, None);
+            fb.draw_str_px(230, 48, &self.hint("TAP {E} TO"), t.dim, None);
             fb.draw_str_px(230, 58, "CREATE NEW", t.dim, None);
             fb.draw_str_px(230, 68, "CHAIN", t.accent, None);
         } else {
@@ -487,13 +574,11 @@ impl UiState {
         let chain = &project.chains[self.chain_id as usize];
         for r in 0..CHAIN_STEPS {
             let py = 40 + r * 10;
-            if r % 4 == 0 {
-                fb.fill_rect(6, py.saturating_sub(1), 120, 9, t.row_alt);
-            }
             let row = chain.rows[r];
             let playing = playheads
                 .iter()
                 .any(|p| p.active && p.chain == self.chain_id && p.chain_row == r);
+            draw_row_bg(fb, (6, py, 120), r, r == self.chain_row, playing, t);
             fb.draw_str_px(8, py, &format!("{:X}", r), if playing { t.green } else { t.dim }, None);
             if playing {
                 fb.draw_str_px(18, py, ">", t.green, None);
@@ -506,20 +591,12 @@ impl UiState {
             let tr_txt = format!("{:+03}", row.transpose);
             let cur_p = r == self.chain_row && self.chain_col == 0;
             let cur_t = r == self.chain_row && self.chain_col == 1;
-            fb.draw_str_px(
-                32,
-                py,
-                &ph_txt,
-                if cur_p { t.on_accent } else if row.phrase == EMPTY_U8 { t.faint } else { t.fg },
-                if cur_p { Some(t.accent) } else { None },
-            );
-            fb.draw_str_px(
-                62,
-                py,
-                &tr_txt,
-                if cur_t { t.on_accent } else { t.cyan },
-                if cur_t { Some(t.accent) } else { None },
-            );
+            let base = if row.phrase == EMPTY_U8 { t.faint } else { t.fg };
+            let (fg, bg) = self.cell_colors(r, 0, cur_p, base, t);
+            fb.draw_str_px(32, py, &ph_txt, fg, bg);
+            let base = if row.transpose == 0 { t.faint } else { t.cyan };
+            let (fg, bg) = self.cell_colors(r, 1, cur_t, base, t);
+            fb.draw_str_px(62, py, &tr_txt, fg, bg);
         }
 
         // Right Split Lookahead: live Phrase preview for highlighted chain row!
@@ -528,7 +605,7 @@ impl UiState {
         if ph_id == EMPTY_U8 {
             fb.draw_str_px(148, 31, "NO PHRASE", t.dim, None);
             fb.fill_rect(148, 41, 158, 1, t.border);
-            fb.draw_str_px(148, 50, "TAP Z TO ASSIGN", t.dim, None);
+            fb.draw_str_px(148, 50, &self.hint("TAP {E} TO ASSIGN"), t.dim, None);
         } else {
             fb.draw_str_px(148, 31, &format!("PHRASE {:02X} PREVIEW", ph_id), t.accent, None);
             fb.fill_rect(148, 41, 158, 1, t.border);
@@ -584,13 +661,11 @@ impl UiState {
 
         for r in 0..PHRASE_STEPS {
             let py = 40 + r * 10;
-            if r % 4 == 0 {
-                fb.fill_rect(6, py.saturating_sub(1), 212, 9, t.row_alt);
-            }
             let row = ph.rows[r];
             let playing = playheads
                 .iter()
                 .any(|p| p.active && p.phrase == self.phrase_id && p.phrase_row == r);
+            draw_row_bg(fb, (6, py, 212), r, r == self.phrase_row, playing, t);
             fb.draw_str_px(8, py, &format!("{:X}", r), if playing { t.green } else { t.dim }, None);
             if playing {
                 fb.draw_str_px(14, py, ">", t.green, None);
@@ -642,13 +717,8 @@ impl UiState {
 
             for (ci, (px, text, base_fg)) in cells.iter().enumerate() {
                 let is_cur = r == self.phrase_row && ci == self.phrase_col;
-                fb.draw_str_px(
-                    *px,
-                    py,
-                    text,
-                    if is_cur { t.on_accent } else { *base_fg },
-                    if is_cur { Some(t.accent) } else { None },
-                );
+                let (fg, bg) = self.cell_colors(r, ci, is_cur, *base_fg, t);
+                fb.draw_str_px(*px, py, text, fg, bg);
             }
         }
 
@@ -692,28 +762,44 @@ impl UiState {
             fb.fill_rect(230, 41, 78, 1, t.border);
         }
 
-        // Bottom half of Lookahead Pane: active row's FX badges!
         fb.fill_rect(230, 128, 78, 1, t.border);
-        fb.draw_str_px(230, 134, "ROW FX", t.dim, None);
-        let cur_row = ph.rows[self.phrase_row];
-        let mut fy = 146usize;
-        for (fi, fx) in cur_row.fx.iter().enumerate() {
-            let txt = if fx.is_empty() {
-                format!("{} --- --", fi + 1)
-            } else {
-                format!("{} {} {:02X}", fi + 1, fx.cmd.code(), fx.val)
-            };
-            let is_sel = self.phrase_col >= 3 && (self.phrase_col - 3) / 2 == fi;
-            fb.draw_str_px(
-                230,
-                fy,
-                &txt,
-                if is_sel { t.accent } else if fx.is_empty() { t.faint } else { t.pink },
-                None,
-            );
-            fy += 11;
+        if self.phrase_col >= 3 {
+            let fx = ph.rows[self.phrase_row].fx[(self.phrase_col - 3) / 2];
+            self.draw_fx_card(fb, fx, 230, 134, t);
+        } else {
+            // Where this phrase sits in the song, and how to move from here
+            let pos = format!("T{} CH{:02X}:{:X}", self.song_track + 1, self.chain_id, self.chain_row);
+            fb.draw_str_px(230, 134, &pos, t.fg, None);
+            fb.draw_str_px(230, 150, &self.hint("{O}+LT/RT:"), t.dim, None);
+            fb.draw_str_px(230, 160, "PREV/NEXT TRK", t.cyan, None);
+            fb.draw_str_px(230, 176, &self.hint("{O}+UP/DN:"), t.dim, None);
+            fb.draw_str_px(230, 186, "PREV/NEXT PHR", t.cyan, None);
         }
-        fb.draw_str_px(230, 186, "HOLD Z:FX", t.dim, None);
+    }
+
+    /// Explains one FX slot: what it does and what its current value means. 13 characters wide.
+    fn draw_fx_card(&self, fb: &mut Framebuffer, fx: FxSlot, x: usize, y: usize, t: &Theme) {
+        if fx.is_empty() {
+            fb.draw_str_px(x, y, "NO FX", t.dim, None);
+            fb.draw_str_px(x, y + 14, &self.hint("HOLD {E} ON"), t.dim, None);
+            fb.draw_str_px(x, y + 24, "--- TO PICK", t.dim, None);
+            return;
+        }
+        fb.draw_str_px(x, y, &format!("{} {:02X}", fx.cmd.code(), fx.val), t.pink, None);
+        let mut ly = y + 12;
+        for line in wrap(fx.cmd.summary(), 13).iter().take(3) {
+            fb.draw_str_px(x, ly, line, t.fg, None);
+            ly += 9;
+        }
+        ly += 3;
+        if fx.val == 0 && fx.cmd.help().contains("(00=OFF)") {
+            fb.draw_str_px(x, ly, "00 = OFF", t.dim, None);
+        } else if let Some((xl, yl)) = fx.cmd.xy_labels() {
+            fb.draw_str_px(x, ly, &format!("X:{:X} {}", fx.val >> 4, xl), t.cyan, None);
+            fb.draw_str_px(x, ly + 10, &format!("Y:{:X} {}", fx.val & 15, yl), t.cyan, None);
+        } else {
+            fb.draw_blocks(x, ly + 1, 13, fx.val as f32 / 255.0, 5, 5, t.cyan, t.border);
+        }
     }
 
     fn render_instrument(&self, fb: &mut Framebuffer, project: &Project, t: &Theme) {
@@ -726,7 +812,7 @@ impl UiState {
             } else {
                 inst.sample_name.clone()
             };
-            rows.push(("SAMPLE", format!("{} [Z]", sname)));
+            rows.push(("SAMPLE", self.hint(&format!("{sname} [{{E}}]"))));
             rows.push(("BEATSYNC", inst.beat_sync.name().to_string()));
             rows.push(("SYNCLINE", format!("{:03} L", inst.sync_lines)));
             rows.push(("SLICES", format!("{:02}", inst.slices)));
@@ -766,6 +852,14 @@ impl UiState {
         rows.push(("CHORUS", format!("{:02X}", inst.chorus_send)));
         rows.push(("DELAY", format!("{:02X}", inst.delay_send)));
         rows.push(("REVERB", format!("{:02X}", inst.reverb_send)));
+        rows.push((
+            "TABLE",
+            if inst.default_table == EMPTY_U8 {
+                "--".to_string()
+            } else {
+                format!("{:02X}", inst.default_table)
+            },
+        ));
 
         fb.draw_str_px(
             8,
@@ -776,10 +870,28 @@ impl UiState {
         );
         fb.fill_rect(6, 35, 184, 1, t.border);
 
+        // Rows 9px apart, with a ruled gap and heading at the start of each group
+        let mut py = 38usize;
         for (i, (label, val)) in rows.iter().enumerate() {
-            let py = 38 + i * 10;
+            let group = match *label {
+                "TYPE" => "SOURCE",
+                "ATTACK" => "ENV",
+                "FILTER" => "FILTER",
+                "VOLUME" => "MIX",
+                "TABLE" => "MOD",
+                _ => "",
+            };
+            if i > 0 && !group.is_empty() {
+                fb.fill_rect(6, py - 1, 184, 1, t.border);
+                py += 1;
+            }
+            fb.draw_str_px(190 - group.len() * 6, py, group, t.cyan, None);
+
             let is_cur = i == self.inst_row;
-            fb.draw_str_px(8, py, label, t.dim, None);
+            if is_cur {
+                fb.blend_rect(6, py - 1, 184, 9, t.accent, 38);
+            }
+            fb.draw_str_px(8, py, label, if is_cur { t.fg } else { t.dim }, None);
             let val_fg = if is_cur {
                 t.on_accent
             } else if inst.kind == InstrumentKind::Sampler && i == 1 {
@@ -787,13 +899,33 @@ impl UiState {
             } else {
                 t.fg
             };
-            fb.draw_str_px(
-                68,
-                py,
-                val,
-                val_fg,
-                if is_cur { Some(t.accent) } else { None },
-            );
+            fb.draw_str_px(68, py, val, val_fg, if is_cur { Some(t.accent) } else { None });
+
+            let level = match *label {
+                "TIMBRE" => Some(inst.timbre),
+                "COLOR" => Some(inst.color),
+                "ATTACK" => Some(inst.env_attack),
+                "HOLD" => Some(inst.env_hold),
+                "DECAY" => Some(inst.env_decay),
+                "CUTOFF" => Some(inst.cutoff),
+                "RES" => Some(inst.resonance),
+                "VOLUME" => Some(inst.volume),
+                "CHORUS" => Some(inst.chorus_send),
+                "DELAY" => Some(inst.delay_send),
+                "REVERB" => Some(inst.reverb_send),
+                _ => None,
+            };
+            if let Some(v) = level {
+                fb.fill_rect(88, py + 2, 64, 3, t.border);
+                fb.fill_rect(88, py + 2, v as usize / 4 + (v > 0) as usize, 3, t.cyan);
+            } else if *label == "PAN" {
+                // Centre-origin bar: extends left or right from the middle
+                let (mid, pos) = (88 + 32, 88 + inst.pan as usize / 4);
+                fb.fill_rect(88, py + 2, 64, 3, t.border);
+                fb.fill_rect(mid.min(pos), py + 2, mid.abs_diff(pos) + 1, 3, t.cyan);
+                fb.fill_rect(mid, py + 1, 1, 5, t.border_hi);
+            }
+            py += 9;
         }
 
         // Wider Right Split Lookahead Pane (x=198..314, y=25..204): Waveform / Synth Visualizer!
@@ -816,7 +948,7 @@ impl UiState {
                     );
                 } else {
                     fb.draw_str_px(205, 56, "NO WAV LOADED", t.dim, None);
-                    fb.draw_str_px(205, 68, "PRESS Z ON", t.dim, None);
+                    fb.draw_str_px(205, 68, &self.hint("PRESS {E} ON"), t.dim, None);
                     fb.draw_str_px(205, 78, "SAMPLE ROW", t.accent, None);
                 }
                 fb.draw_str_px(205, 148, "ENVELOPE", t.dim, None);
@@ -845,12 +977,12 @@ impl UiState {
                 fb.draw_blocks(205, 151, 16, inst.color as f32 / 255.0, 5, 5, t.cyan, t.border);
                 fb.draw_str_px(205, 162, "CUTOFF", t.dim, None);
                 fb.draw_blocks(205, 171, 16, inst.cutoff as f32 / 255.0, 5, 5, t.green, t.border);
-                fb.draw_str_px(205, 184, "R1:AUDITION", t.dim, None);
+                fb.draw_str_px(205, 184, &self.hint("{A}:AUDITION"), t.dim, None);
             }
             InstrumentKind::None => {
                 fb.draw_str_px(205, 31, "EMPTY SLOT", t.dim, None);
                 fb.fill_rect(205, 41, 102, 1, t.border);
-                fb.draw_str_px(205, 50, "HOLD Z+RT ON", t.dim, None);
+                fb.draw_str_px(205, 50, &self.hint("HOLD {E}+RT ON"), t.dim, None);
                 fb.draw_str_px(205, 60, "TYPE TO PICK", t.dim, None);
                 fb.draw_str_px(205, 74, "- MACROSYN", t.accent, None);
                 fb.draw_str_px(205, 84, "- WAVSYNTH", t.cyan, None);
@@ -859,15 +991,20 @@ impl UiState {
         }
     }
 
-    fn render_table(&self, fb: &mut Framebuffer, project: &Project, t: &Theme) {
+    fn render_table(
+        &self,
+        fb: &mut Framebuffer,
+        project: &Project,
+        playheads: &[TrackPlayhead; TRACK_COUNT],
+        t: &Theme,
+    ) {
         fb.draw_str_px(8, 26, "ST TRN VL FX1    FX2    FX3", t.dim, None);
         fb.fill_rect(6, 36, 212, 1, t.border);
         let tbl = &project.tables[self.table_id as usize];
         for r in 0..TABLE_STEPS {
             let py = 40 + r * 10;
-            if r % 4 == 0 {
-                fb.fill_rect(6, py.saturating_sub(1), 212, 9, t.row_alt);
-            }
+            let playing = playheads.iter().any(|p| p.active && p.table == self.table_id && p.table_row == r);
+            draw_row_bg(fb, (6, py, 212), r, r == self.table_row, playing, t);
             let row = tbl.rows[r];
             fb.draw_str_px(8, py, &format!("{:X}", r), t.dim, None);
             let cells: [(usize, String, Color); 8] = [
@@ -886,25 +1023,38 @@ impl UiState {
             ];
             for (ci, (px, text, base_fg)) in cells.iter().enumerate() {
                 let is_cur = r == self.table_row && ci == self.table_col;
-                fb.draw_str_px(
-                    *px,
-                    py,
-                    text,
-                    if is_cur { t.on_accent } else { *base_fg },
-                    if is_cur { Some(t.accent) } else { None },
-                );
+                let (fg, bg) = self.cell_colors(r, ci, is_cur, *base_fg, t);
+                fb.draw_str_px(*px, py, text, fg, bg);
             }
         }
 
         self.draw_split_pane(fb, 224, 25, 90, 179, t);
         fb.draw_str_px(230, 31, &format!("TABLE {:02X}", self.table_id), t.accent, None);
         fb.fill_rect(230, 41, 78, 1, t.border);
-        fb.draw_str_px(230, 48, "16 STEPS", t.fg, None);
-        fb.draw_str_px(230, 58, "RUNS PER", t.dim, None);
-        fb.draw_str_px(230, 68, "TICK DIV", t.dim, None);
-        fb.draw_str_px(230, 86, "HOLD Z ON", t.cyan, None);
-        fb.draw_str_px(230, 96, "FX FOR", t.cyan, None);
-        fb.draw_str_px(230, 106, "PICKER", t.cyan, None);
+        fb.draw_str_px(230, 48, "USED BY", t.dim, None);
+        let users: Vec<(usize, &Instrument)> = project
+            .instruments
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.default_table == self.table_id)
+            .collect();
+        if users.is_empty() {
+            fb.draw_str_px(230, 58, "NO INSTRUMENT", t.faint, None);
+        }
+        for (n, (id, inst)) in users.iter().take(5).enumerate() {
+            let name: String = inst.name.chars().take(9).collect();
+            fb.draw_str_px(230, 58 + n * 10, &format!("I{id:02X} {name}"), t.cyan, None);
+        }
+        fb.fill_rect(230, 114, 78, 1, t.border);
+        if self.table_col >= 2 {
+            let fx = tbl.rows[self.table_row].fx[(self.table_col - 2) / 2];
+            self.draw_fx_card(fb, fx, 230, 121, t);
+        } else {
+            fb.draw_str_px(230, 121, "SET THE TABLE", t.dim, None);
+            fb.draw_str_px(230, 131, "ROW ON THE", t.dim, None);
+            fb.draw_str_px(230, 141, "INST SCREEN,", t.dim, None);
+            fb.draw_str_px(230, 151, "OR USE TBL FX", t.dim, None);
+        }
     }
 
     fn render_groove(&self, fb: &mut Framebuffer, project: &Project, t: &Theme) {
@@ -914,6 +1064,7 @@ impl UiState {
         for r in 0..16 {
             let py = 40 + r * 10;
             let is_cur = r == self.groove_row;
+            draw_row_bg(fb, (6, py, 180), r, is_cur, false, t);
             fb.draw_str_px(8, py, &format!("{:X}", r), t.dim, None);
             let txt = if g.steps[r] == 0 {
                 "--".to_string()
@@ -1071,7 +1222,7 @@ impl UiState {
         fb.fill_rect(6, 83, 190, 1, t.border);
 
         let file_rows: [(usize, &str, String); 5] = [
-            (3, "NAME", format!("{} [Z]", project.name)),
+            (3, "NAME", self.hint(&format!("{} [{{E}}]", project.name))),
             (4, "LOAD", "BROWSE .DTR >".to_string()),
             (5, "SAVE", format!("{}.DTR", project.name)),
             (6, "BUNDLE", "SONG + SAMPLES".to_string()),
@@ -1155,7 +1306,7 @@ impl UiState {
                 fb.draw_str_px(208, 89, &format!("{}_BND/", &project.name.chars().take(8).collect::<String>()), t.cyan, None);
                 fb.draw_str_px(208, 100, " + SONG .DTR", t.dim, None);
                 fb.draw_str_px(208, 110, " + SAMPLES/*", t.dim, None);
-                fb.draw_str_px(208, 132, "PRESS Z TO RUN", t.accent, None);
+                fb.draw_str_px(208, 132, &self.hint("PRESS {E} TO RUN"), t.accent, None);
             }
             8 => {
                 fb.draw_str_px(208, 31, "THEME PREVIEW", t.accent, None);
@@ -1165,7 +1316,7 @@ impl UiState {
                 for (i, &c) in swatches.iter().enumerate() {
                     fb.fill_rect(208 + i * 16, 62, 13, 13, c);
                 }
-                fb.draw_str_px(208, 86, "PRESS Z TO", t.dim, None);
+                fb.draw_str_px(208, 86, &self.hint("PRESS {E} TO"), t.dim, None);
                 fb.draw_str_px(208, 96, "CUSTOMIZE RGB", t.cyan, None);
                 fb.draw_str_px(208, 106, "OR PRESETS", t.cyan, None);
             }
@@ -1177,7 +1328,7 @@ impl UiState {
                 fb.draw_str_px(208, 60, &format!("{:02} BARS", self.render_cfg.bars), t.fg, None);
                 fb.draw_str_px(208, 70, &format!("{:.1} SECS", secs), t.dim, None);
                 fb.draw_str_px(208, 88, "44.1K 16B WAV", t.dim, None);
-                fb.draw_str_px(208, 106, "PRESS Z FOR", t.dim, None);
+                fb.draw_str_px(208, 106, &self.hint("PRESS {E} FOR"), t.dim, None);
                 fb.draw_str_px(208, 116, "RENDER VIEW", t.cyan, None);
             }
             _ => {
@@ -1234,12 +1385,12 @@ impl UiState {
             }
         }
 
-        fb.draw_str_px(30, 146, "UP/DN:CHAR  LT/RT:MOVE  R1:DEL", t.dim, None);
-        fb.draw_str_px(30, 157, "Z:CONFIRM   X:CANCEL", t.green, None);
+        fb.draw_str_px(30, 146, &self.hint("UP/DN:CHAR  LT/RT:MOVE  {A}:DEL"), t.dim, None);
+        fb.draw_str_px(30, 157, &self.hint("{E}:CONFIRM   {O}:CANCEL"), t.green, None);
     }
 
     fn render_theme_view(&self, fb: &mut Framebuffer, t: &Theme) {
-        fb.draw_str_px(8, 25, "THEME VIEW  (X:BACK)", t.cyan, None);
+        fb.draw_str_px(8, 25, &self.hint("THEME VIEW  ({O}:BACK)"), t.cyan, None);
         fb.fill_rect(6, 34, 194, 1, t.border);
 
         // Row 0: Preset
@@ -1320,18 +1471,23 @@ impl UiState {
         fb.draw_str_px(212, 127, "C-4 78 03", t.fg, None);
         fb.draw_str_px(212, 138, "AKA 68  PRE 38", t.pink, None);
         fb.draw_str_px(212, 152, "LT/RT: R/G/B", t.dim, None);
-        fb.draw_str_px(212, 163, "Z+DPAD: TUNE", t.dim, None);
+        fb.draw_str_px(212, 163, &self.hint("{E}+DPAD: TUNE"), t.dim, None);
     }
 
     fn render_render_view(&self, fb: &mut Framebuffer, project: &Project, t: &Theme) {
-        fb.draw_str_px(8, 25, "RENDER VIEW  (X:BACK)", t.cyan, None);
+        fb.draw_str_px(8, 25, &self.hint("RENDER VIEW  ({O}:BACK)"), t.cyan, None);
         fb.fill_rect(6, 34, 190, 1, t.border);
 
         let secs = self.render_cfg.bars as f32 * 4.0 * 60.0 / project.bpm.max(40.0);
         let items: [(usize, &str, String); 3] = [
             (0, "MODE", self.render_cfg.mode.name().to_string()),
             (1, "LENGTH", format!("{:02} BARS ({:.1}S)", self.render_cfg.bars, secs)),
-            (2, "ACTION", "[START RENDER]".to_string()),
+            (
+                2,
+                "ACTION",
+                if self.render_cfg.progress.is_some() { "[CANCEL RENDER]" } else { "[START RENDER]" }
+                    .to_string(),
+            ),
         ];
         for (idx, lbl, val) in items {
             let py = 46 + idx * 22;
@@ -1352,6 +1508,10 @@ impl UiState {
             );
         }
 
+        if let Some(p) = self.render_cfg.progress {
+            fb.draw_str_px(10, 110, &format!("RENDERING {:3.0}%", p * 100.0), t.green, None);
+            fb.draw_blocks(100, 111, 15, p, 5, 5, t.green, t.border);
+        }
         if let Some(ref last) = self.render_cfg.last_export {
             fb.fill_rect(6, 128, 190, 1, t.border);
             fb.draw_str_px(10, 136, "LAST EXPORT:", t.dim, None);
@@ -1389,7 +1549,7 @@ impl UiState {
     }
 
     fn render_time_stats(&self, fb: &mut Framebuffer, project: &Project, t: &Theme) {
-        fb.draw_str_px(8, 25, "TIME & POWER STATS  (X:BACK)", t.cyan, None);
+        fb.draw_str_px(8, 25, &self.hint("TIME & POWER STATS  ({O}:BACK)"), t.cyan, None);
         fb.fill_rect(6, 34, 190, 1, t.border);
 
         // Battery block
@@ -1580,7 +1740,7 @@ impl UiState {
         }
 
         fb.draw_str_px(7, 216, selected.help(), if avail.is_ok() { t.fg } else { t.dim }, None);
-        fb.draw_str_px(7, 229, "HOLD Z+DPAD:SELECT  RELEASE Z:APPLY  X:CLEAR", t.dim, None);
+        fb.draw_str_px(7, 229, &self.hint("HOLD {E}+DPAD:SELECT  RELEASE {E}:APPLY  {O}:CLEAR"), t.dim, None);
     }
 
     fn render_sample_browser(&self, fb: &mut Framebuffer, t: &Theme) {
@@ -1699,16 +1859,20 @@ impl UiState {
             let kind_lbl = if ent.is_parent {
                 "PARENT FOLDER"
             } else if ent.is_dir {
-                "FOLDER (Z/RT TO OPEN)"
+                "FOLDER ({E}/RT TO OPEN)"
             } else if is_proj {
-                "PROJECT FILE (PRESS Z TO LOAD)"
+                "PROJECT FILE (PRESS {E} TO LOAD)"
             } else {
-                "WAV SAMPLE (RT/R1:PREVIEW  Z:LOAD)"
+                "WAV SAMPLE (RT/{A}:PREVIEW  {E}:LOAD)"
             };
-            fb.draw_str_px(7, 204, kind_lbl, if ent.is_dir { t.accent } else { t.green }, None);
+            fb.draw_str_px(7, 204, &self.hint(kind_lbl), if ent.is_dir { t.accent } else { t.green }, None);
             let short: String = ent.name.chars().take(50).collect();
             fb.draw_str_px(7, 215, &short, t.fg, None);
         }
-        fb.draw_str_px(7, 228, "UP/DN:MOVE  LT:UP  RT/R1:PLAY  Z:LOAD  X:BACK", t.dim, None);
+        fb.draw_str_px(7, 228, &self.hint(if is_proj {
+            "UP/DN:MOVE  LT:UP  {E}:LOAD  {O}:BACK"
+        } else {
+            "UP/DN:MOVE  LT:UP  RT/{A}:PLAY  {E}:LOAD  {O}:BACK"
+        }), t.dim, None);
     }
 }

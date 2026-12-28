@@ -252,20 +252,47 @@ impl AudioEngine {
     }
 }
 
+/// Called with 0.0..=1.0 as an export advances. Return `false` to cancel it.
+pub type ExportProgress<'a> = &'a mut dyn FnMut(f32) -> bool;
+
+fn export_frames(project: &Project, bars: u16, sample_rate: u32) -> usize {
+    let bars = bars.clamp(1, 128) as f64;
+    let secs = bars * 4.0 * 60.0 / (project.bpm.max(40.0) as f64);
+    (secs * sample_rate as f64).round() as usize
+}
+
+/// Renders from song row 0, reporting progress several times per second of audio.
+fn render_offline(
+    project: &Project,
+    frames: usize,
+    sample_rate: u32,
+    progress: ExportProgress,
+) -> io::Result<Vec<f32>> {
+    const CHUNK_FRAMES: usize = 8192; // multiple of the engine's 64-frame sub-block
+    let mut engine = AudioEngine::new(sample_rate);
+    engine.start_song(project, 0);
+    let mut buf = vec![0.0f32; frames * 2];
+    let mut done = 0usize;
+    for chunk in buf.chunks_mut(CHUNK_FRAMES * 2) {
+        if !progress(done as f32 / frames.max(1) as f32) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "CANCELLED"));
+        }
+        engine.render(project, chunk);
+        done += chunk.len() / 2;
+    }
+    Ok(buf)
+}
+
 /// Offline export of the full song stereo mix for an exact number of 4-beat bars.
 pub fn export_stereo_mix(
     project: &Project,
     bars: u16,
     sample_rate: u32,
     out_wav: &Path,
+    progress: ExportProgress,
 ) -> io::Result<usize> {
-    let bars = bars.clamp(1, 128) as f64;
-    let secs = bars * 4.0 * 60.0 / (project.bpm.max(40.0) as f64);
-    let total_frames = (secs * sample_rate as f64).round() as usize;
-    let mut engine = AudioEngine::new(sample_rate);
-    engine.start_song(project, 0);
-    let mut buf = vec![0.0f32; total_frames * 2];
-    engine.render(project, &mut buf);
+    let total_frames = export_frames(project, bars, sample_rate);
+    let buf = render_offline(project, total_frames, sample_rate, progress)?;
     write_wav_stereo_i16(out_wav, sample_rate, &buf)?;
     Ok(total_frames)
 }
@@ -276,28 +303,24 @@ pub fn export_stems(
     bars: u16,
     sample_rate: u32,
     out_dir: &Path,
+    progress: ExportProgress,
 ) -> io::Result<Vec<PathBuf>> {
     std::fs::create_dir_all(out_dir)?;
-    let bars_f = bars.clamp(1, 128) as f64;
-    let secs = bars_f * 4.0 * 60.0 / (project.bpm.max(40.0) as f64);
-    let total_frames = (secs * sample_rate as f64).round() as usize;
+    let total_frames = export_frames(project, bars, sample_rate);
+    let active: Vec<usize> = (0..TRACK_COUNT)
+        .filter(|&tr| project.song.iter().any(|row| row[tr] != EMPTY_U8))
+        .collect();
 
     let mut written = Vec::new();
-    for tr in 0..TRACK_COUNT {
-        let track_has_data = project.song.iter().any(|row| row[tr] != EMPTY_U8);
-        if !track_has_data {
-            continue;
-        }
+    for (n, &tr) in active.iter().enumerate() {
         let mut isolated = project.clone();
         isolated.mixer.track_muted = [false; TRACK_COUNT];
         isolated.mixer.track_solo = [false; TRACK_COUNT];
         isolated.mixer.track_solo[tr] = true;
 
-        let mut engine = AudioEngine::new(sample_rate);
-        engine.start_song(&isolated, 0);
-        let mut buf = vec![0.0f32; total_frames * 2];
-        engine.render(&isolated, &mut buf);
-
+        let buf = render_offline(&isolated, total_frames, sample_rate, &mut |f| {
+            progress((n as f32 + f) / active.len() as f32)
+        })?;
         let path = out_dir.join(format!("trk{}.wav", tr + 1));
         write_wav_stereo_i16(&path, sample_rate, &buf)?;
         written.push(path);

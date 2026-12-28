@@ -574,6 +574,34 @@ impl Default for Project {
 }
 
 impl Project {
+    /// True when both projects hold the same song. Ignores playtime and mute/solo, which are
+    /// performance state rather than edits. Samples compare by shared pointer, so it is cheap.
+    pub fn same_content(&self, o: &Project) -> bool {
+        let (a, b) = (&self.mixer, &o.mixer);
+        self.name == o.name
+            && self.bpm == o.bpm
+            && self.transpose == o.transpose
+            && self.song == o.song
+            && self.chains == o.chains
+            && self.phrases == o.phrases
+            && self.tables == o.tables
+            && self.grooves == o.grooves
+            && self.instruments == o.instruments
+            && a.master_volume == b.master_volume
+            && a.track_volume == b.track_volume
+            && a.chorus_depth == b.chorus_depth
+            && a.delay_time == b.delay_time
+            && a.delay_feedback == b.delay_feedback
+            && a.reverb_size == b.reverb_size
+            && a.reverb_damp == b.reverb_damp
+            && self.samples.len() == o.samples.len()
+            && self
+                .samples
+                .iter()
+                .zip(&o.samples)
+                .all(|(x, y)| Arc::ptr_eq(&x.data, &y.data))
+    }
+
     pub fn next_unused_chain(&self) -> Option<u8> {
         self.chains
             .iter()

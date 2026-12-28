@@ -1,0 +1,584 @@
+//! Editing safety and speed: undo/redo, block selection + clipboard, hold-to-confirm dialogs,
+//! D-pad auto-repeat, and moving between tracks/phrases without leaving the screen.
+
+use std::collections::VecDeque;
+
+use domtracker_core::fx::FxCmd;
+use domtracker_core::model::{
+    Project, CHAIN_STEPS, EMPTY_U8, PHRASE_STEPS, SONG_ROWS, TABLE_COUNT, TABLE_STEPS, TRACK_COUNT,
+};
+
+use crate::state::{Button, Screen, UiAction, UiState};
+
+const UNDO_LIMIT: usize = 64;
+/// How long Edit must be held to accept a dialog that discards work.
+pub const CONFIRM_HOLD_MS: u32 = 700;
+
+// --- Undo / redo ---
+
+#[derive(Default)]
+pub struct History {
+    undo: VecDeque<Project>,
+    redo: Vec<Project>,
+    /// Set while Edit stays held, so one hold-and-adjust gesture is one undo step.
+    gesture_open: bool,
+}
+
+impl UiState {
+    /// Records the state before a change. Returns without effect if nothing really changed.
+    pub fn record_change(&mut self, before: Project, after: &Project) {
+        if before.same_content(after) {
+            return;
+        }
+        self.mark_dirty();
+        self.history.redo.clear();
+        if !self.history.gesture_open {
+            if self.history.undo.len() == UNDO_LIMIT {
+                self.history.undo.pop_front();
+            }
+            self.history.undo.push_back(before);
+        }
+        self.history.gesture_open = self.held.edit;
+    }
+
+    pub(crate) fn end_gesture(&mut self) {
+        self.history.gesture_open = false;
+    }
+
+    pub(crate) fn mark_dirty(&mut self) {
+        self.dirty = true;
+        self.edit_rev = self.edit_rev.wrapping_add(1);
+    }
+
+    /// Call after a different song replaces the current one.
+    pub fn reset_history(&mut self) {
+        self.history = History::default();
+        self.selection = None;
+        self.dirty = false;
+    }
+
+    pub(crate) fn undo(&mut self, project: &mut Project, redo: bool) {
+        let next = if redo { self.history.redo.pop() } else { self.history.undo.pop_back() };
+        let Some(mut next) = next else {
+            self.set_status(if redo { "NOTHING TO REDO" } else { "NOTHING TO UNDO" });
+            return;
+        };
+        // Mutes, solos and playtime are live state, not edits.
+        next.mixer.track_muted = project.mixer.track_muted;
+        next.mixer.track_solo = project.mixer.track_solo;
+        next.playtime_secs = project.playtime_secs;
+        let current = std::mem::replace(project, next);
+        if redo {
+            self.history.undo.push_back(current);
+        } else {
+            self.history.redo.push(current);
+        }
+        self.end_gesture();
+        self.mark_dirty();
+        let left = self.history.undo.len();
+        self.set_status(format!("{} ({} LEFT)", if redo { "REDO" } else { "UNDO" }, left));
+    }
+}
+
+// --- Block selection + clipboard ---
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Selection {
+    pub row: usize,
+    pub col: usize,
+}
+
+/// One grid value, tagged by type so it can only be pasted where it makes sense.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cell {
+    Chain(u8),
+    Phrase(u8),
+    Transpose(i8),
+    Note(u8),
+    Velocity(u8),
+    Instrument(u8),
+    FxCmd(FxCmd),
+    FxVal(u8),
+}
+
+impl Cell {
+    fn cleared(self) -> Self {
+        match self {
+            Cell::Chain(_) => Cell::Chain(EMPTY_U8),
+            Cell::Phrase(_) => Cell::Phrase(EMPTY_U8),
+            Cell::Transpose(_) => Cell::Transpose(0),
+            Cell::Note(_) => Cell::Note(EMPTY_U8),
+            Cell::Velocity(_) => Cell::Velocity(EMPTY_U8),
+            Cell::Instrument(_) => Cell::Instrument(EMPTY_U8),
+            Cell::FxCmd(_) => Cell::FxCmd(FxCmd::None),
+            Cell::FxVal(_) => Cell::FxVal(0),
+        }
+    }
+
+    fn same_kind(self, o: Cell) -> bool {
+        std::mem::discriminant(&self) == std::mem::discriminant(&o)
+    }
+}
+
+#[derive(Default)]
+pub struct Clipboard {
+    cells: Vec<Vec<Cell>>,
+    screen: Option<Screen>,
+    col: usize,
+}
+
+impl UiState {
+    fn grid_dims(&self) -> Option<(usize, usize)> {
+        match self.screen {
+            Screen::Song => Some((SONG_ROWS, TRACK_COUNT)),
+            Screen::Chain => Some((CHAIN_STEPS, 2)),
+            Screen::Phrase => Some((PHRASE_STEPS, 9)),
+            Screen::Table => Some((TABLE_STEPS, 8)),
+            _ => None,
+        }
+    }
+
+    fn grid_cursor(&self) -> (usize, usize) {
+        match self.screen {
+            Screen::Song => (self.song_row, self.song_track),
+            Screen::Chain => (self.chain_row, self.chain_col),
+            Screen::Phrase => (self.phrase_row, self.phrase_col),
+            _ => (self.table_row, self.table_col),
+        }
+    }
+
+    fn set_grid_cursor(&mut self, row: usize, col: usize) {
+        match self.screen {
+            Screen::Song => {
+                self.song_track = col;
+                self.set_song_row(row);
+            }
+            Screen::Chain => (self.chain_row, self.chain_col) = (row, col),
+            Screen::Phrase => (self.phrase_row, self.phrase_col) = (row, col),
+            _ => (self.table_row, self.table_col) = (row, col),
+        }
+    }
+
+    pub(crate) fn set_song_row(&mut self, row: usize) {
+        self.song_row = row.min(SONG_ROWS - 1);
+        if self.song_row < self.song_scroll {
+            self.song_scroll = self.song_row;
+        } else if self.song_row >= self.song_scroll + 16 {
+            self.song_scroll = self.song_row - 15;
+        }
+    }
+
+    fn read_cell(&self, p: &Project, row: usize, col: usize) -> Cell {
+        match self.screen {
+            Screen::Song => Cell::Chain(p.song[row][col]),
+            Screen::Chain => {
+                let r = &p.chains[self.chain_id as usize].rows[row];
+                if col == 0 { Cell::Phrase(r.phrase) } else { Cell::Transpose(r.transpose) }
+            }
+            Screen::Phrase => {
+                let r = &p.phrases[self.phrase_id as usize].rows[row];
+                match col {
+                    0 => Cell::Note(r.note),
+                    1 => Cell::Velocity(r.velocity),
+                    2 => Cell::Instrument(r.instrument),
+                    c if c % 2 == 1 => Cell::FxCmd(r.fx[(c - 3) / 2].cmd),
+                    c => Cell::FxVal(r.fx[(c - 3) / 2].val),
+                }
+            }
+            _ => {
+                let r = &p.tables[self.table_id as usize].rows[row];
+                match col {
+                    0 => Cell::Transpose(r.transpose),
+                    1 => Cell::Velocity(r.velocity),
+                    c if c % 2 == 0 => Cell::FxCmd(r.fx[(c - 2) / 2].cmd),
+                    c => Cell::FxVal(r.fx[(c - 2) / 2].val),
+                }
+            }
+        }
+    }
+
+    /// Writes a cell whose kind already matches the target column.
+    fn write_cell(&self, p: &mut Project, row: usize, col: usize, cell: Cell) {
+        let in_table = self.screen == Screen::Table;
+        let fx_index = col.saturating_sub(if in_table { 2 } else { 3 }) / 2;
+        let (chain, phrase, table) =
+            (self.chain_id as usize, self.phrase_id as usize, self.table_id as usize);
+        match cell {
+            Cell::Chain(v) => p.song[row][col] = v,
+            Cell::Phrase(v) => p.chains[chain].rows[row].phrase = v,
+            Cell::Transpose(v) if in_table => p.tables[table].rows[row].transpose = v,
+            Cell::Transpose(v) => p.chains[chain].rows[row].transpose = v,
+            Cell::Note(v) => p.phrases[phrase].rows[row].note = v,
+            Cell::Velocity(v) if in_table => p.tables[table].rows[row].velocity = v,
+            Cell::Velocity(v) => p.phrases[phrase].rows[row].velocity = v,
+            Cell::Instrument(v) => p.phrases[phrase].rows[row].instrument = v,
+            Cell::FxCmd(v) if in_table => p.tables[table].rows[row].fx[fx_index].cmd = v,
+            Cell::FxCmd(v) => p.phrases[phrase].rows[row].fx[fx_index].cmd = v,
+            Cell::FxVal(v) if in_table => p.tables[table].rows[row].fx[fx_index].val = v,
+            Cell::FxVal(v) => p.phrases[phrase].rows[row].fx[fx_index].val = v,
+        }
+    }
+
+    /// Inclusive (top, left, bottom, right) of the active block.
+    fn selection_rect(&self) -> Option<(usize, usize, usize, usize)> {
+        let s = self.selection?;
+        let (r, c) = self.grid_cursor();
+        Some((s.row.min(r), s.col.min(c), s.row.max(r), s.col.max(c)))
+    }
+
+    pub(crate) fn is_selected(&self, row: usize, col: usize) -> bool {
+        self.selection_rect()
+            .is_some_and(|(r0, c0, r1, c1)| (r0..=r1).contains(&row) && (c0..=c1).contains(&col))
+    }
+
+    /// Shift+Opt cycles: start a block at the cursor -> select everything -> cancel.
+    pub(crate) fn cycle_selection(&mut self) {
+        let Some((rows, cols)) = self.grid_dims() else { return };
+        let all = (0, 0, rows - 1, cols - 1);
+        if self.selection.is_none() {
+            let (row, col) = self.grid_cursor();
+            self.selection = Some(Selection { row, col });
+        } else if self.selection_rect() != Some(all) {
+            self.selection = Some(Selection { row: 0, col: 0 });
+            self.set_grid_cursor(rows - 1, cols - 1);
+        } else {
+            self.selection = None;
+            self.set_status("SELECTION CANCELLED");
+        }
+    }
+
+    /// Handles a press while a block is active. Returns false if normal handling should continue.
+    pub(crate) fn selection_press(&mut self, btn: Button, project: &mut Project) -> bool {
+        let Some((rows, cols)) = self.grid_dims() else {
+            self.selection = None;
+            return false;
+        };
+        let (r, c) = self.grid_cursor();
+        match btn {
+            Button::Play => return false,
+            Button::Up | Button::Down | Button::Left | Button::Right if self.held.shift => {
+                self.selection = None;
+                return false;
+            }
+            Button::Up => self.set_grid_cursor(r.saturating_sub(1), c),
+            Button::Down => self.set_grid_cursor((r + 1).min(rows - 1), c),
+            Button::Left => self.set_grid_cursor(r, c.saturating_sub(1)),
+            Button::Right => self.set_grid_cursor(r, (c + 1).min(cols - 1)),
+            Button::Opt if self.held.shift => self.cycle_selection(),
+            Button::Opt => self.copy_selection(project, false),
+            Button::Edit => self.copy_selection(project, true),
+            Button::Alt | Button::Shift => {}
+        }
+        true
+    }
+
+    fn copy_selection(&mut self, project: &mut Project, cut: bool) {
+        let Some((r0, c0, r1, c1)) = self.selection_rect() else { return };
+        self.clipboard = Clipboard {
+            cells: (r0..=r1)
+                .map(|r| (c0..=c1).map(|c| self.read_cell(project, r, c)).collect())
+                .collect(),
+            screen: Some(self.screen),
+            col: c0,
+        };
+        if cut {
+            for r in r0..=r1 {
+                for c in c0..=c1 {
+                    let cleared = self.read_cell(project, r, c).cleared();
+                    self.write_cell(project, r, c, cleared);
+                }
+            }
+        }
+        self.selection = None;
+        self.set_grid_cursor(r0, c0);
+        self.set_status(format!(
+            "{} {}X{} - {{A}}+{{O}}:PASTE",
+            if cut { "CUT" } else { "COPIED" },
+            r1 - r0 + 1,
+            c1 - c0 + 1
+        ));
+    }
+
+    pub(crate) fn paste(&mut self, project: &mut Project) {
+        let Some((rows, cols)) = self.grid_dims() else {
+            self.set_status("CAN'T PASTE ON THIS SCREEN");
+            return;
+        };
+        let clip = std::mem::take(&mut self.clipboard);
+        let Some(&first) = clip.cells.first().and_then(|r| r.first()) else {
+            self.set_status("CLIPBOARD EMPTY - {S}+{O}:SELECT");
+            return;
+        };
+        let (row, mut col) = self.grid_cursor();
+        // On a column of another type, fall back to the column the block came from.
+        if !self.read_cell(project, row, col).same_kind(first) && clip.screen == Some(self.screen) {
+            col = clip.col;
+        }
+        let mut pasted = 0usize;
+        let mut skipped = 0usize;
+        for (dr, line) in clip.cells.iter().enumerate() {
+            // A command that isn't allowed here is skipped together with its value.
+            let mut skip_val = false;
+            for (dc, &cell) in line.iter().enumerate() {
+                let (r, c) = (row + dr, col + dc);
+                if r >= rows || c >= cols || !self.read_cell(project, r, c).same_kind(cell) {
+                    skipped += 1;
+                    continue;
+                }
+                if let Cell::FxCmd(cmd) = cell {
+                    skip_val = cmd
+                        .check_available(None, self.screen == Screen::Table)
+                        .is_err();
+                }
+                if skip_val && matches!(cell, Cell::FxCmd(_) | Cell::FxVal(_)) {
+                    skipped += 1;
+                    continue;
+                }
+                self.write_cell(project, r, c, cell);
+                pasted += 1;
+            }
+        }
+        self.clipboard = clip;
+        self.set_status(match (pasted, skipped) {
+            (0, _) => "CAN'T PASTE THAT HERE".to_string(),
+            (_, 0) => "PASTED".to_string(),
+            _ => format!("PASTED ({skipped} CELLS DIDN'T FIT)"),
+        });
+    }
+
+    // --- Previous / next without leaving the screen (Opt + D-pad) ---
+
+    pub(crate) fn quick_nav(&mut self, btn: Button, project: &Project) {
+        let (dx, dy): (i32, i32) = match btn {
+            Button::Left => (-1, 0),
+            Button::Right => (1, 0),
+            Button::Up => (0, -1),
+            _ => (0, 1),
+        };
+        match self.screen {
+            Screen::Song => self.set_song_row((self.song_row as i32 + dy * 16).max(0) as usize),
+            Screen::Chain | Screen::Phrase if dx != 0 => self.step_track(dx, project),
+            Screen::Chain => {
+                self.step_song_row(dy, project);
+            }
+            Screen::Phrase => self.step_phrase(dy, project),
+            Screen::Instrument => {
+                let n = project.instruments.len() as i32;
+                self.inst_id = (self.inst_id as i32 + dx * 16).rem_euclid(n) as u8;
+            }
+            Screen::Table => {
+                self.table_id =
+                    (self.table_id as i32 + dx + dy * 16).rem_euclid(TABLE_COUNT as i32) as u8;
+            }
+            _ => {}
+        }
+    }
+
+    /// Opens the chain at the current song position. Fails if it has nothing for this screen.
+    fn follow_song_cell(&mut self, row: usize, track: usize, from_end: bool, p: &Project) -> bool {
+        let id = p.song[row][track];
+        if id == EMPTY_U8 {
+            return false;
+        }
+        let filled = |r: &usize| p.chains[id as usize].rows[*r].phrase != EMPTY_U8;
+        let target = if filled(&self.chain_row) && !from_end && row == self.song_row {
+            Some(self.chain_row)
+        } else if from_end {
+            (0..CHAIN_STEPS).rev().find(filled)
+        } else {
+            (0..CHAIN_STEPS).find(filled)
+        };
+        if self.screen == Screen::Phrase {
+            let Some(r) = target else { return false };
+            self.chain_row = r;
+            self.phrase_id = p.chains[id as usize].rows[r].phrase;
+        }
+        self.chain_id = id;
+        self.song_track = track;
+        self.set_song_row(row);
+        true
+    }
+
+    fn step_track(&mut self, dx: i32, p: &Project) {
+        for n in 1..TRACK_COUNT as i32 {
+            let tr = (self.song_track as i32 + dx * n).rem_euclid(TRACK_COUNT as i32) as usize;
+            if self.follow_song_cell(self.song_row, tr, false, p) {
+                return;
+            }
+        }
+        self.set_status(format!("NO OTHER TRACK ON SONG ROW {:02X}", self.song_row));
+    }
+
+    fn step_song_row(&mut self, dy: i32, p: &Project) -> bool {
+        let row = self.song_row as i32 + dy;
+        let ok = (0..SONG_ROWS as i32).contains(&row)
+            && self.follow_song_cell(row as usize, self.song_track, dy < 0, p);
+        if !ok {
+            self.set_status(if dy < 0 { "START OF TRACK" } else { "END OF TRACK" });
+        }
+        ok
+    }
+
+    fn step_phrase(&mut self, dy: i32, p: &Project) {
+        let mut r = self.chain_row as i32 + dy;
+        while (0..CHAIN_STEPS as i32).contains(&r) {
+            let ph = p.chains[self.chain_id as usize].rows[r as usize].phrase;
+            if ph != EMPTY_U8 {
+                self.chain_row = r as usize;
+                self.phrase_id = ph;
+                return;
+            }
+            r += dy;
+        }
+        self.step_song_row(dy, p);
+    }
+}
+
+// --- Dialogs ---
+
+#[derive(Debug, Clone)]
+pub enum ConfirmKind {
+    /// Proceeding throws away unsaved edits, so Edit must be held.
+    Discard(Box<UiAction>),
+    /// An autosave from a previous session was found.
+    Recover,
+}
+
+#[derive(Debug, Clone)]
+pub struct Confirm {
+    pub kind: ConfirmKind,
+    pub title: &'static str,
+    pub held_ms: u32,
+    /// The press that opened the dialog must be released before it can count as an answer.
+    armed: bool,
+}
+
+impl UiState {
+    /// Runs `action` right away, or asks first when there are unsaved edits.
+    pub(crate) fn guard_unsaved(&mut self, title: &'static str, action: UiAction) -> UiAction {
+        if !self.dirty {
+            return action;
+        }
+        self.confirm = Some(Confirm {
+            kind: ConfirmKind::Discard(Box::new(action)),
+            title,
+            held_ms: 0,
+            armed: false,
+        });
+        UiAction::None
+    }
+
+    pub fn offer_recovery(&mut self) {
+        self.confirm = Some(Confirm {
+            kind: ConfirmKind::Recover,
+            title: "RECOVER UNSAVED SONG?",
+            held_ms: 0,
+            armed: true,
+        });
+    }
+
+    pub fn recovery_pending(&self) -> bool {
+        matches!(&self.confirm, Some(c) if matches!(c.kind, ConfirmKind::Recover))
+    }
+
+    /// Esc on the desktop: closes an open question, otherwise asks to quit.
+    pub fn escape(&mut self) -> UiAction {
+        if self.recovery_pending() {
+            return UiAction::Quit; // leaves the autosave in place for next time
+        }
+        if self.confirm.take().is_some() {
+            return UiAction::None;
+        }
+        self.guard_unsaved("QUIT", UiAction::Quit)
+    }
+
+    pub(crate) fn confirm_button(&mut self, btn: Button, down: bool) -> UiAction {
+        let Some(c) = &mut self.confirm else { return UiAction::None };
+        if btn == Button::Edit {
+            c.held_ms = 0;
+            if !down {
+                c.armed = true;
+                return UiAction::None;
+            }
+        }
+        if !down {
+            return UiAction::None;
+        }
+        match (&c.kind, btn) {
+            (ConfirmKind::Recover, Button::Edit) if c.armed => {
+                self.confirm = None;
+                UiAction::RecoverAutosave
+            }
+            (ConfirmKind::Recover, Button::Opt) => {
+                self.confirm = None;
+                UiAction::DismissAutosave
+            }
+            (ConfirmKind::Discard(_), Button::Opt) => {
+                self.confirm = None;
+                UiAction::None
+            }
+            (ConfirmKind::Discard(next), Button::Alt) => {
+                let next = next.clone();
+                self.confirm = None;
+                UiAction::SaveThen(next)
+            }
+            _ => UiAction::None,
+        }
+    }
+
+    pub(crate) fn tick_confirm(&mut self, dt_ms: u32) -> UiAction {
+        let holding = self.held.edit;
+        let Some(c) = &mut self.confirm else { return UiAction::None };
+        let ConfirmKind::Discard(next) = &c.kind else { return UiAction::None };
+        if !(holding && c.armed) {
+            return UiAction::None;
+        }
+        c.held_ms += dt_ms;
+        if c.held_ms < CONFIRM_HOLD_MS {
+            return UiAction::None;
+        }
+        let next = (**next).clone();
+        self.confirm = None;
+        next
+    }
+
+    /// Holding Shift+D-pad would fly through every screen, so only browser paging repeats there.
+    pub fn allows_repeat(&self) -> bool {
+        self.confirm.is_none() && (!self.held.shift || self.sample_browser.open)
+    }
+}
+
+// --- D-pad auto-repeat for gamepads (keyboards already repeat via the OS) ---
+
+#[derive(Debug, Default)]
+pub struct DpadRepeat {
+    held: Option<(Button, u64)>, // button, next repeat time in ms
+}
+
+impl DpadRepeat {
+    const DELAY_MS: u64 = 280;
+    const INTERVAL_MS: u64 = 55;
+
+    pub fn on_button(&mut self, btn: Button, down: bool, now_ms: u64) {
+        let is_dpad = matches!(btn, Button::Up | Button::Down | Button::Left | Button::Right);
+        if down {
+            // Pressing another button changes what the D-pad does, so restart the delay.
+            if is_dpad {
+                self.held = Some((btn, now_ms + Self::DELAY_MS));
+            } else if let Some((_, at)) = &mut self.held {
+                *at = now_ms + Self::DELAY_MS;
+            }
+        } else if self.held.is_some_and(|(b, _)| b == btn) {
+            self.held = None;
+        }
+    }
+
+    pub fn poll(&mut self, now_ms: u64) -> Option<Button> {
+        let (btn, at) = self.held.as_mut()?;
+        if now_ms < *at {
+            return None;
+        }
+        *at = now_ms + Self::INTERVAL_MS;
+        Some(*btn)
+    }
+}

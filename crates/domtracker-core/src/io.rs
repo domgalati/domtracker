@@ -6,10 +6,13 @@ use std::path::Path;
 
 use crate::fx::{FxCmd, FxSlot};
 use crate::model::{
-    BeatSyncMode, FilterMode, Instrument, InstrumentKind, ModDest, ModKind, Modulator, Project,
-    SampleBuffer, SamplePlayMode, EMPTY_U8, FX_COLS, NOTE_OFF, PHRASE_STEPS, SONG_ROWS,
+    BeatSyncMode, FilterMode, Groove, Instrument, InstrumentKind, ModDest, ModKind, Modulator, Project,
+    SampleBuffer, SamplePlayMode, EMPTY_U8, FX_COLS, GROOVE_STEPS, PHRASE_STEPS, SONG_ROWS,
     TABLE_STEPS, TRACK_COUNT,
 };
+
+const DEMO_BREAK_NAME: &str = "BRK140";
+const DEMO_BREAK_RATE: u32 = 44100;
 
 /// Generates a crisp 1-bar synthesized drum break at 140 BPM native tempo so the
 /// Sampler's Renoise-style Beat Sync (sync_lines = 16) can be demonstrated at any song BPM!
@@ -83,7 +86,7 @@ pub fn make_demo_breakbeat(sample_rate: u32) -> SampleBuffer {
         *s = (*s * 1.25).tanh() * 0.85;
     }
 
-    SampleBuffer::from_mono("BRK140", sample_rate, &mono)
+    SampleBuffer::from_mono(DEMO_BREAK_NAME, sample_rate, &mono)
 }
 
 /// Creates a playable demo project showcasing Braids, Wavsynth, Beat-Synced Breakbeat Sampler,
@@ -509,10 +512,64 @@ pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
         ));
         if let Some(ref spath) = inst.sample_path {
             out.push_str(&format!("SP {:02X} {}\n", ii, spath));
+        } else if inst.sample_slot.is_some() && inst.sample_name == DEMO_BREAK_NAME {
+            // The built-in break has no file on disk, so record that it must be regenerated.
+            out.push_str(&format!("SB {:02X}\n", ii));
+        }
+        if !inst.name.trim().is_empty() {
+            out.push_str(&format!("INAME {:02X} {}\n", ii, inst.name.trim()));
+        }
+        out.push_str(&format!(
+            "IX {:02X} {} {} {} {} {} {} {} {}",
+            ii,
+            inst.play_mode as u8,
+            inst.transpose,
+            inst.default_table,
+            inst.fine_tune,
+            inst.base_note,
+            inst.sample_start,
+            inst.sample_length,
+            inst.dry,
+        ));
+        for m in &inst.mods {
+            out.push_str(&format!(
+                " {} {} {} {} {}",
+                m.kind as u8, m.dest as u8, m.amount, m.rate, m.decay
+            ));
+        }
+        out.push('\n');
+    }
+
+    for (gi, groove) in project.grooves.iter().enumerate() {
+        if *groove != Groove::default() {
+            out.push_str(&format!("GR {:02X}", gi));
+            for s in groove.steps {
+                out.push_str(&format!(" {}", s));
+            }
+            out.push('\n');
         }
     }
 
-    fs::write(path, out)
+    let mx = &project.mixer;
+    out.push_str("MX");
+    for v in mx.track_volume {
+        out.push_str(&format!(" {}", v));
+    }
+    out.push_str(&format!(
+        " {} {} {} {} {}\n",
+        mx.chorus_depth, mx.delay_time, mx.delay_feedback, mx.reverb_size, mx.reverb_damp
+    ));
+
+    // Write beside the target, then rename, so losing power mid-save can't truncate a song.
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    {
+        let mut f = fs::File::create(&tmp)?;
+        io::Write::write_all(&mut f, out.as_bytes())?;
+        f.sync_all()?;
+    }
+    fs::rename(&tmp, path)
 }
 
 /// Bundles the project and copies/exports every used sample into a self-contained folder:
@@ -707,6 +764,68 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
                     }
                 }
             }
+            "SB" if parts.len() >= 2 => {
+                if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
+                    if ii < p.instruments.len() {
+                        let slot = p.samples.len() as u16;
+                        p.samples.push(make_demo_breakbeat(DEMO_BREAK_RATE));
+                        p.instruments[ii].sample_slot = Some(slot);
+                        p.instruments[ii].sample_name = DEMO_BREAK_NAME.to_string();
+                    }
+                }
+            }
+            "INAME" if parts.len() >= 3 => {
+                if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
+                    if ii < p.instruments.len() {
+                        p.instruments[ii].name = parts[2..].join(" ");
+                    }
+                }
+            }
+            "IX" if parts.len() >= 20 => {
+                if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
+                    if ii < p.instruments.len() {
+                        let inst = &mut p.instruments[ii];
+                        inst.play_mode =
+                            SamplePlayMode::Forward.step(parts[2].parse::<u8>().unwrap_or(0) as i32);
+                        inst.transpose = parts[3].parse().unwrap_or(0);
+                        inst.default_table = parts[4].parse().unwrap_or(EMPTY_U8);
+                        inst.fine_tune = parts[5].parse().unwrap_or(0);
+                        inst.base_note = parts[6].parse().unwrap_or(60);
+                        inst.sample_start = parts[7].parse().unwrap_or(0);
+                        inst.sample_length = parts[8].parse().unwrap_or(0xFF);
+                        inst.dry = parts[9].parse().unwrap_or(0xFF);
+                        for (mi, m) in inst.mods.iter_mut().enumerate() {
+                            let f = &parts[10 + mi * 5..15 + mi * 5];
+                            m.kind = ModKind::Off.step(f[0].parse::<u8>().unwrap_or(0) as i32);
+                            m.dest = ModDest::Off.step(f[1].parse::<u8>().unwrap_or(0) as i32);
+                            m.amount = f[2].parse().unwrap_or(0);
+                            m.rate = f[3].parse().unwrap_or(0);
+                            m.decay = f[4].parse().unwrap_or(0);
+                        }
+                    }
+                }
+            }
+            "GR" if parts.len() >= 2 + GROOVE_STEPS => {
+                if let Ok(gi) = usize::from_str_radix(parts[1], 16) {
+                    if gi < p.grooves.len() {
+                        for (s, v) in p.grooves[gi].steps.iter_mut().zip(&parts[2..]) {
+                            *s = v.parse().unwrap_or(0);
+                        }
+                    }
+                }
+            }
+            "MX" if parts.len() >= 6 + TRACK_COUNT => {
+                let mx = &mut p.mixer;
+                for (v, s) in mx.track_volume.iter_mut().zip(&parts[1..]) {
+                    *v = s.parse().unwrap_or(*v);
+                }
+                let f = &parts[1 + TRACK_COUNT..];
+                mx.chorus_depth = f[0].parse().unwrap_or(mx.chorus_depth);
+                mx.delay_time = f[1].parse().unwrap_or(mx.delay_time);
+                mx.delay_feedback = f[2].parse().unwrap_or(mx.delay_feedback);
+                mx.reverb_size = f[3].parse().unwrap_or(mx.reverb_size);
+                mx.reverb_damp = f[4].parse().unwrap_or(mx.reverb_damp);
+            }
             "SP" if parts.len() >= 3 => {
                 if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
                     if ii < p.instruments.len() {
@@ -726,7 +845,9 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
                                     p.instruments[ii].sample_slot = Some(slot);
                                     p.instruments[ii].sample_name = sname;
                                 }
-                                p.instruments[ii].sample_path = Some(path_str);
+                                // Keep the resolved path so re-saving elsewhere still finds the WAV.
+                                p.instruments[ii].sample_path =
+                                    Some(resolved.to_string_lossy().into_owned());
                             }
                         }
                     }
@@ -735,6 +856,5 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
             _ => {}
         }
     }
-    let _ = NOTE_OFF;
     Ok(p)
 }

@@ -186,7 +186,7 @@ impl ThemeId {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Theme {
     pub bg: Color,
     pub panel: Color,
@@ -272,6 +272,14 @@ impl Framebuffer {
                 self.pixels[idx + 1] = c.1;
                 self.pixels[idx + 2] = c.2;
                 self.pixels[idx + 3] = 255;
+            }
+        }
+    }
+
+    pub fn blend_rect(&mut self, x: usize, y: usize, w: usize, h: usize, c: Color, alpha: u8) {
+        for py in y..y + h {
+            for px in x..x + w {
+                self.blend_pixel(px, py, c, alpha);
             }
         }
     }

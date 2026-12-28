@@ -1,0 +1,172 @@
+//! What outlives a single frame or session: autosave, saved settings and background exports.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use std::{env, fs, io};
+
+use domtracker_core::io::save_project;
+use domtracker_core::model::Project;
+use domtracker_dsp::engine::{export_stems, export_stereo_mix};
+use domtracker_ui::state::{RenderMode, UiState};
+
+/// Kept in the working directory beside the songs. The dot hides it from the song browser.
+pub const AUTOSAVE_FILE: &str = ".domtracker-autosave.dtr";
+const AUTOSAVE_BACKUP: &str = "autosave-backup.dtr";
+const AUTOSAVE_EVERY: Duration = Duration::from_secs(20);
+
+pub struct Autosave {
+    last: Instant,
+    saved_rev: u64,
+}
+
+impl Autosave {
+    pub fn new() -> Self {
+        Self { last: Instant::now(), saved_rev: 0 }
+    }
+
+    pub fn exists() -> bool {
+        Path::new(AUTOSAVE_FILE).is_file()
+    }
+
+    pub fn remove() {
+        let _ = fs::remove_file(AUTOSAVE_FILE);
+    }
+
+    /// Moves a declined autosave out of the way without deleting it.
+    pub fn set_aside() -> io::Result<&'static str> {
+        fs::rename(AUTOSAVE_FILE, AUTOSAVE_BACKUP)?;
+        Ok(AUTOSAVE_BACKUP)
+    }
+
+    pub fn tick(&mut self, ui: &mut UiState, project: &Project) {
+        if ui.dirty && ui.edit_rev != self.saved_rev && self.last.elapsed() >= AUTOSAVE_EVERY {
+            self.write(ui, project);
+        }
+    }
+
+    pub fn write(&mut self, ui: &mut UiState, project: &Project) {
+        self.last = Instant::now();
+        self.saved_rev = ui.edit_rev;
+        if let Err(e) = save_project(project, Path::new(AUTOSAVE_FILE)) {
+            eprintln!("[autosave] {e}");
+            ui.set_status(format!("AUTOSAVE ERR: {e}"));
+        }
+    }
+}
+
+pub struct SettingsFile {
+    path: Option<PathBuf>,
+    saved: String,
+}
+
+impl SettingsFile {
+    pub fn load(ui: &mut UiState) -> Self {
+        let path = env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+            .map(|d| d.join("domtracker").join("settings.txt"));
+        if let Some(text) = path.as_ref().and_then(|p| fs::read_to_string(p).ok()) {
+            ui.apply_settings(&text);
+        }
+        Self { path, saved: ui.settings_text() }
+    }
+
+    /// Waits for Edit to be released, so tuning a colour writes once rather than every step.
+    pub fn save_if_changed(&mut self, ui: &UiState) {
+        if ui.held.edit {
+            return;
+        }
+        let text = ui.settings_text();
+        if text == self.saved {
+            return;
+        }
+        if let Some(p) = &self.path {
+            let result = p.parent().map_or(Ok(()), fs::create_dir_all).and_then(|_| fs::write(p, &text));
+            if let Err(e) = result {
+                eprintln!("[settings] {}: {e}", p.display());
+            }
+        }
+        self.saved = text;
+    }
+}
+
+enum ExportMsg {
+    Progress(f32),
+    Done(io::Result<String>),
+}
+
+/// A WAV export on its own thread, so the UI and playback keep running.
+pub struct ExportJob {
+    rx: mpsc::Receiver<ExportMsg>,
+    cancelled: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
+}
+
+impl ExportJob {
+    pub fn start(project: Project, mode: RenderMode, bars: u16, rate: u32, base: String) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = cancelled.clone();
+        let thread = std::thread::spawn(move || {
+            let mut progress = |f: f32| {
+                let _ = tx.send(ExportMsg::Progress(f));
+                !stop.load(Ordering::Relaxed)
+            };
+            let result = match mode {
+                RenderMode::StereoMix => {
+                    let name = format!("{base}_mix.wav");
+                    export_stereo_mix(&project, bars, rate, Path::new(&name), &mut progress)
+                        .map(|_| name)
+                }
+                RenderMode::Stems => {
+                    let dir = format!("{base}_stems");
+                    export_stems(&project, bars, rate, Path::new(&dir), &mut progress)
+                        .map(|paths| format!("{dir}/ ({} STEMS)", paths.len()))
+                }
+            };
+            let _ = tx.send(ExportMsg::Done(result));
+        });
+        Self { rx, cancelled, thread }
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub fn join(self) {
+        let _ = self.thread.join();
+    }
+
+    /// Passes news to the UI. Returns true once the job is over.
+    pub fn poll(&mut self, ui: &mut UiState) -> bool {
+        loop {
+            match self.rx.try_recv() {
+                Ok(ExportMsg::Progress(f)) => ui.render_cfg.progress = Some(f),
+                Ok(ExportMsg::Done(result)) => {
+                    ui.render_cfg.progress = None;
+                    match result {
+                        Ok(label) => {
+                            ui.set_status(format!("EXPORTED {label}"));
+                            ui.render_cfg.last_export = Some(label);
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                            ui.set_status("RENDER CANCELLED");
+                        }
+                        Err(e) => ui.set_status(format!("RENDER ERR: {e}")),
+                    }
+                    return true;
+                }
+                Err(mpsc::TryRecvError::Empty) => return false,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    ui.render_cfg.progress = None;
+                    ui.set_status("RENDER FAILED");
+                    return true;
+                }
+            }
+        }
+    }
+}

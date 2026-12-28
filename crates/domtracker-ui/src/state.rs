@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use domtracker_core::fx::{FxCategory, FxCmd};
 use domtracker_core::model::{
     InstrumentKind, Project, CHAIN_STEPS, EMPTY_U8, INSTRUMENT_COUNT, NOTE_OFF, PHRASE_STEPS,
-    SONG_ROWS, TABLE_STEPS, TRACK_COUNT,
+    TABLE_STEPS, TRACK_COUNT,
 };
 
+use crate::edit::{Clipboard, Confirm, History, Selection};
 use crate::framebuffer::{Color, Theme, ThemeId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +103,8 @@ pub struct RenderSettings {
     pub bars: u16,
     pub cursor: usize, // 0=MODE, 1=BARS, 2=START RENDER
     pub last_export: Option<String>,
+    /// 0.0..=1.0 while a background export is running.
+    pub progress: Option<f32>,
 }
 
 impl Default for RenderSettings {
@@ -111,6 +114,7 @@ impl Default for RenderSettings {
             bars: 4,
             cursor: 0,
             last_export: None,
+            progress: None,
         }
     }
 }
@@ -219,6 +223,11 @@ pub enum UiAction {
     BundleProject,
     NewBlankProject,
     RenderExport { mode: RenderMode, bars: u16 },
+    CancelExport,
+    /// Save the song, then run the next action only if that worked.
+    SaveThen(Box<UiAction>),
+    RecoverAutosave,
+    DismissAutosave,
     ResetDemo,
     Quit,
     None,
@@ -268,6 +277,16 @@ pub struct UiState {
     pub last_inst: u8,
     pub last_fx_cmd: FxCmd,
     pub last_fx_val: u8,
+    // Undo, block selection, dialogs (see edit.rs)
+    pub history: History,
+    pub selection: Option<Selection>,
+    pub clipboard: Clipboard,
+    pub confirm: Option<Confirm>,
+    /// Edits since the last save, and a counter so autosave can tell when there are new ones.
+    pub dirty: bool,
+    pub edit_rev: u64,
+    /// Show gamepad button names in hints. Follows whichever input was used last.
+    pub pad_hints: bool,
     // Status toast
     pub status_msg: String,
     pub status_ttl: u16,
@@ -443,7 +462,14 @@ impl Default for UiState {
             last_inst: 0,
             last_fx_cmd: FxCmd::Tmb,
             last_fx_val: 0x80,
-            status_msg: "SPACE/START:PLAY  SHIFT+DPAD:NAV  Z/A:EDIT".to_string(),
+            history: History::default(),
+            selection: None,
+            clipboard: Clipboard::default(),
+            confirm: None,
+            dirty: false,
+            edit_rev: 0,
+            pad_hints: false,
+            status_msg: "{P}:PLAY  {S}+DPAD:SCREENS  {E}:EDIT".to_string(),
             status_ttl: 300,
             fx_picker: FxPickerState::default(),
             sample_browser: SampleBrowserState::default(),
@@ -457,10 +483,24 @@ impl UiState {
         self.status_ttl = 180;
     }
 
-    pub fn tick_frame(&mut self) {
-        if self.status_ttl > 0 {
-            self.status_ttl -= 1;
-        }
+    /// Fills in the button names of the current input device. Hints name buttons by role:
+    /// {E}dit, {O}pt, {S}hift, {P}lay and {A}lt.
+    pub fn hint(&self, s: &str) -> String {
+        let names = if self.pad_hints {
+            ["A", "B", "L1", "START", "R1"]
+        } else {
+            ["Z", "X", "SHIFT", "SPACE", "CTRL"]
+        };
+        ["{E}", "{O}", "{S}", "{P}", "{A}"]
+            .iter()
+            .zip(names)
+            .fold(s.to_string(), |acc, (token, name)| acc.replace(token, name))
+    }
+
+    /// Advances timers. Returns the action of a dialog whose hold just completed.
+    pub fn tick_frame(&mut self, dt_ms: u32) -> UiAction {
+        self.status_ttl = self.status_ttl.saturating_sub(1);
+        self.tick_confirm(dt_ms)
     }
 
     pub fn set_button(&mut self, btn: Button, down: bool, project: &mut Project) -> UiAction {
@@ -475,14 +515,33 @@ impl UiState {
             Button::Play => self.held.play = down,
             Button::Alt => self.held.alt = down,
         }
-        // Releasing Edit (Z / A) while the FX Picker is open commits the selected FX command!
-        if !down {
-            if btn == Button::Edit && self.fx_picker.open {
-                self.commit_fx_picker(project);
-            }
+        if self.confirm.is_some() {
+            return self.confirm_button(btn, down);
+        }
+        // Undo / redo swap whole snapshots, so they must not be recorded as edits themselves.
+        let modal = self.sample_browser.open
+            || self.fx_picker.open
+            || (self.screen == Screen::Project && self.project_sub != ProjectSubView::Main);
+        if down && btn == Button::Edit && self.held.alt && !modal && self.selection.is_none() {
+            self.undo(project, self.held.shift);
             return UiAction::None;
         }
-        self.on_press(btn, project)
+        // Releasing Edit (Z / A) while the FX Picker is open commits the selected FX command!
+        let commits_picker = !down && btn == Button::Edit && self.fx_picker.open;
+        let mut action = UiAction::None;
+        if down || commits_picker {
+            let before = project.clone();
+            if down {
+                action = self.on_press(btn, project);
+            } else {
+                self.commit_fx_picker(project);
+            }
+            self.record_change(before, project);
+        }
+        if btn == Button::Edit && !down {
+            self.end_gesture();
+        }
+        action
     }
 
     pub(crate) fn resolve_phrase_instrument(
@@ -770,8 +829,10 @@ impl UiState {
                                 self.render_cfg.mode = self.render_cfg.mode.toggle();
                                 return UiAction::None;
                             }
+                            2 if self.render_cfg.progress.is_some() => {
+                                return UiAction::CancelExport;
+                            }
                             2 => {
-                                self.set_status("RENDERING WAV...");
                                 return UiAction::RenderExport {
                                     mode: self.render_cfg.mode,
                                     bars: self.render_cfg.bars,
@@ -844,8 +905,10 @@ impl UiState {
                                     };
                                 }
                                 BrowserMode::Project => {
-                                    self.set_status(format!("LOADING {}", ent.name));
-                                    return UiAction::LoadProjectFile { path: ent.path };
+                                    return self.guard_unsaved(
+                                        "LOAD SONG",
+                                        UiAction::LoadProjectFile { path: ent.path },
+                                    );
                                 }
                             }
                         }
@@ -926,6 +989,10 @@ impl UiState {
             return UiAction::None;
         }
 
+        if self.selection.is_some() && self.selection_press(btn, project) {
+            return UiAction::None;
+        }
+
         // Holding Edit (Z / A) on an FX command cell opens the full categorized FX Picker!
         if btn == Button::Edit && !self.held.shift && !self.held.opt {
             if self.screen == Screen::Phrase && matches!(self.phrase_col, 3 | 5 | 7) {
@@ -949,12 +1016,12 @@ impl UiState {
             }
         }
         // Play button: L1 + R1 + Start (Shift + Alt + Play) exits cleanly on handhelds;
-        // otherwise Song play or Shift+Play for Phrase solo loop.
+        // otherwise Song play or Shift+Play for Phrase solo loop (swapped on the Phrase screen).
         if btn == Button::Play {
             if self.held.shift && self.held.alt {
-                return UiAction::Quit;
+                return self.guard_unsaved("QUIT", UiAction::Quit);
             }
-            if self.held.shift || self.screen == Screen::Phrase {
+            if self.held.shift != (self.screen == Screen::Phrase) {
                 return UiAction::TogglePlayPhrase {
                     track: self.song_track,
                     phrase: self.phrase_id,
@@ -982,8 +1049,26 @@ impl UiState {
                     self.set_status(format!("TRACK {} SOLO {}", t + 1, project.mixer.track_solo[t]));
                     return UiAction::None;
                 }
+                Button::Opt if !self.held.edit => {
+                    self.cycle_selection();
+                    return UiAction::None;
+                }
                 _ => {}
             }
+        }
+
+        if btn == Button::Opt && self.held.alt {
+            self.paste(project);
+            return UiAction::None;
+        }
+
+        // OPT + D-PAD = previous / next track, phrase, table... without leaving the screen
+        if self.held.opt
+            && !self.held.edit
+            && matches!(btn, Button::Left | Button::Right | Button::Up | Button::Down)
+        {
+            self.quick_nav(btn, project);
+            return UiAction::None;
         }
 
         // OPT + EDIT = Clear/Cut cell (classic LSDJ/M8 B+A)
@@ -1041,6 +1126,11 @@ impl UiState {
         UiAction::None
     }
 
+    /// Index of the TABLE row, which is always last on the Instrument screen.
+    pub(crate) fn inst_table_row(kind: InstrumentKind) -> usize {
+        if kind == InstrumentKind::Sampler { 17 } else { 16 }
+    }
+
     fn navigate_screen(&mut self, dir: Button, project: &Project) {
         // Horizontal tab deck order: PRJ <-> SNG <-> CHN <-> PHR <-> INS <-> TBL <-> GRV <-> MIX
         self.screen = match (self.screen, dir) {
@@ -1081,7 +1171,13 @@ impl UiState {
             (Screen::Phrase, Button::Down) => Screen::Mixer,
 
             (Screen::Instrument, Button::Left) => Screen::Phrase,
-            (Screen::Instrument, Button::Right) => Screen::Table,
+            (Screen::Instrument, Button::Right) => {
+                let tbl = project.instruments[self.inst_id as usize].default_table;
+                if tbl != EMPTY_U8 {
+                    self.table_id = tbl;
+                }
+                Screen::Table
+            }
             (Screen::Instrument, Button::Up) => Screen::Groove,
             (Screen::Instrument, Button::Down) => Screen::Mixer,
 
@@ -1103,12 +1199,7 @@ impl UiState {
         match self.screen {
             Screen::Song => {
                 self.song_track = (self.song_track as i32 + dx).rem_euclid(TRACK_COUNT as i32) as usize;
-                self.song_row = (self.song_row as i32 + dy).clamp(0, (SONG_ROWS - 1) as i32) as usize;
-                if self.song_row < self.song_scroll {
-                    self.song_scroll = self.song_row;
-                } else if self.song_row >= self.song_scroll + 16 {
-                    self.song_scroll = self.song_row - 15;
-                }
+                self.set_song_row((self.song_row as i32 + dy).max(0) as usize);
             }
             Screen::Chain => {
                 self.chain_col = (self.chain_col as i32 + dx).clamp(0, 1) as usize;
@@ -1122,12 +1213,8 @@ impl UiState {
                 if dx != 0 {
                     self.inst_id = (self.inst_id as i32 + dx).rem_euclid(INSTRUMENT_COUNT as i32) as u8;
                 }
-                let max_row = if project.instruments[self.inst_id as usize].kind == InstrumentKind::Sampler {
-                    16
-                } else {
-                    15
-                };
-                self.inst_row = (self.inst_row as i32 + dy).clamp(0, max_row) as usize;
+                let max_row = Self::inst_table_row(project.instruments[self.inst_id as usize].kind);
+                self.inst_row = (self.inst_row as i32 + dy).clamp(0, max_row as i32) as usize;
             }
             Screen::Table => {
                 self.table_col = (self.table_col as i32 + dx).clamp(0, 7) as usize;
@@ -1238,6 +1325,16 @@ impl UiState {
                 }
             }
             Screen::Instrument => {
+                let kind = project.instruments[self.inst_id as usize].kind;
+                if self.inst_row == Self::inst_table_row(kind) {
+                    let free = project.next_unused_table().unwrap_or(0);
+                    let inst = &mut project.instruments[self.inst_id as usize];
+                    if inst.default_table == EMPTY_U8 {
+                        inst.default_table = free;
+                        self.set_status(format!("TABLE {free:02X} - {{S}}+RT:OPEN"));
+                    }
+                    return UiAction::None;
+                }
                 return UiAction::Audition {
                     track: self.song_track,
                     instrument: self.inst_id,
@@ -1253,7 +1350,6 @@ impl UiState {
                     self.open_project_browser(None);
                 }
                 5 => {
-                    self.set_status(format!("SAVED {}.dtr", project.name));
                     return UiAction::SaveProject;
                 }
                 6 => {
@@ -1261,8 +1357,7 @@ impl UiState {
                     return UiAction::BundleProject;
                 }
                 7 => {
-                    self.set_status("NEW BLANK PROJECT");
-                    return UiAction::NewBlankProject;
+                    return self.guard_unsaved("NEW SONG", UiAction::NewBlankProject);
                 }
                 8 => {
                     self.project_sub = ProjectSubView::ThemeView;
@@ -1274,7 +1369,7 @@ impl UiState {
                     self.project_sub = ProjectSubView::TimeStats;
                 }
                 11 => {
-                    return UiAction::Quit;
+                    return self.guard_unsaved("QUIT", UiAction::Quit);
                 }
                 _ => {}
             },
@@ -1366,6 +1461,13 @@ impl UiState {
             }
             Screen::Instrument => {
                 let inst = &mut project.instruments[self.inst_id as usize];
+                if self.inst_row == Self::inst_table_row(inst.kind) {
+                    // Below table 00 is "no table".
+                    let cur = if inst.default_table == EMPTY_U8 { -1 } else { inst.default_table as i32 };
+                    let next = (cur + step).clamp(-1, 0xFE);
+                    inst.default_table = if next < 0 { EMPTY_U8 } else { next as u8 };
+                    return UiAction::None;
+                }
                 let adj_u8 = |v: &mut u8| {
                     *v = (*v as i32 + step).clamp(0, 255) as u8;
                 };
@@ -1540,6 +1642,11 @@ impl UiState {
             Screen::Phrase => {
                 let row = &mut project.phrases[self.phrase_id as usize].rows[self.phrase_row];
                 match self.phrase_col {
+                    // Clearing an already empty note enters a note-off, as on the M8.
+                    0 if row.note == EMPTY_U8 => {
+                        row.note = NOTE_OFF;
+                        self.set_status("NOTE OFF");
+                    }
                     0 => row.note = EMPTY_U8,
                     1 => row.velocity = EMPTY_U8,
                     2 => row.instrument = EMPTY_U8,
@@ -1562,6 +1669,12 @@ impl UiState {
                         row.fx[fi].val = 0;
                     }
                     _ => {}
+                }
+            }
+            Screen::Instrument => {
+                let inst = &mut project.instruments[self.inst_id as usize];
+                if self.inst_row == Self::inst_table_row(inst.kind) {
+                    inst.default_table = EMPTY_U8;
                 }
             }
             _ => {}

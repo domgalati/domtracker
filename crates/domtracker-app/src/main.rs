@@ -1,6 +1,7 @@
 //! DomTracker Phase 1 — Linux desktop & ARM handheld M8-class tracker.
 
 mod sdl2_dyn;
+mod session;
 
 use std::collections::HashSet;
 use std::env;
@@ -14,11 +15,13 @@ use domtracker_core::io::{
 };
 use domtracker_core::model::{BeatSyncMode, InstrumentKind, Project};
 use domtracker_core::sequencer::PlayMode;
-use domtracker_dsp::engine::{export_stems, export_stereo_mix, AudioEngine};
+use domtracker_dsp::engine::AudioEngine;
+use domtracker_ui::edit::DpadRepeat;
 use domtracker_ui::framebuffer::{Framebuffer, FB_H, FB_W};
 use domtracker_ui::state::{Button, ProjectSubView, RenderMode, Screen, UiAction, UiState};
 
 use crate::sdl2_dyn::*;
+use crate::session::{Autosave, ExportJob, SettingsFile, AUTOSAVE_FILE};
 
 const SAMPLE_RATE: u32 = 44100;
 const DEFAULT_PROJECT_FILE: &str = "domtracker.dtr";
@@ -146,6 +149,7 @@ fn apply_ui_action(
     shared: &Mutex<SharedState>,
     project_path: &mut PathBuf,
     ui: &mut UiState,
+    export: &mut Option<ExportJob>,
     running: &mut bool,
 ) {
     match action {
@@ -190,6 +194,7 @@ fn apply_ui_action(
         }
         UiAction::LoadWav { instrument, path } => match load_wav(&path) {
             Ok(sample) => {
+                let before = ui_project.clone();
                 let sname = sample.name.clone();
                 let slot = ui_project.samples.len() as u16;
                 ui_project.samples.push(sample);
@@ -204,6 +209,7 @@ fn apply_ui_action(
                         inst.name = sname.clone();
                     }
                 }
+                ui.record_change(before, ui_project);
                 let updated = ui_project.clone();
                 {
                     let mut g = shared.lock().unwrap();
@@ -230,6 +236,8 @@ fn apply_ui_action(
                 ui_project.playtime_secs = snapshot.playtime_secs;
                 let mut g = shared.lock().unwrap();
                 g.project.playtime_secs = snapshot.playtime_secs;
+                ui.dirty = false;
+                Autosave::remove();
                 ui.set_status(format!("SAVED {fname}"));
             }
         }
@@ -255,6 +263,8 @@ fn apply_ui_action(
                     g.engine.sequencer.bpm = g.project.bpm;
                 }
                 *project_path = path.clone();
+                ui.reset_history();
+                Autosave::remove();
                 ui.set_status(format!("LOADED {name}"));
             }
             Err(e) => ui.set_status(format!("LOAD ERR: {e}")),
@@ -282,35 +292,50 @@ fn apply_ui_action(
                 engine.sequencer.bpm = project.bpm;
             }
             *project_path = PathBuf::from("UNTITLED.dtr");
+            ui.reset_history();
+            Autosave::remove();
             ui.set_status("CREATED NEW BLANK SONG");
         }
         UiAction::RenderExport { mode, bars } => {
-            let snapshot = ui_project.clone();
-            let base = sanitize_filename(&snapshot.name);
-            match mode {
-                RenderMode::StereoMix => {
-                    let out_name = format!("{base}_mix.wav");
-                    match export_stereo_mix(&snapshot, bars, SAMPLE_RATE, std::path::Path::new(&out_name)) {
-                        Ok(_) => {
-                            ui.render_cfg.last_export = Some(out_name.clone());
-                            ui.set_status(format!("EXPORTED {out_name}"));
-                        }
-                        Err(e) => ui.set_status(format!("RENDER ERR: {e}")),
-                    }
-                }
-                RenderMode::Stems => {
-                    let out_dir = format!("{base}_stems");
-                    match export_stems(&snapshot, bars, SAMPLE_RATE, std::path::Path::new(&out_dir)) {
-                        Ok(paths) => {
-                            let label = format!("{out_dir}/ ({} STEMS)", paths.len());
-                            ui.render_cfg.last_export = Some(label.clone());
-                            ui.set_status(format!("EXPORTED {label}"));
-                        }
-                        Err(e) => ui.set_status(format!("RENDER ERR: {e}")),
-                    }
-                }
+            if export.is_none() {
+                ui.render_cfg.progress = Some(0.0);
+                let base = sanitize_filename(&ui_project.name);
+                *export = Some(ExportJob::start(ui_project.clone(), mode, bars, SAMPLE_RATE, base));
             }
         }
+        UiAction::CancelExport => {
+            if let Some(job) = export {
+                job.cancel();
+            }
+        }
+        UiAction::SaveThen(next) => {
+            apply_ui_action(
+                UiAction::SaveProject, ui_project, shared, project_path, ui, export, running,
+            );
+            // Still dirty means the save failed: keep the song open with the error showing.
+            if !ui.dirty {
+                apply_ui_action(*next, ui_project, shared, project_path, ui, export, running);
+            }
+        }
+        UiAction::RecoverAutosave => match load_project(std::path::Path::new(AUTOSAVE_FILE)) {
+            Ok(loaded) => {
+                let name = loaded.name.clone();
+                *ui_project = loaded.clone();
+                {
+                    let mut g = shared.lock().unwrap();
+                    g.project = loaded;
+                    g.engine.sequencer.bpm = g.project.bpm;
+                }
+                ui.reset_history();
+                ui.dirty = true; // recovered work still needs a real save
+                ui.set_status(format!("RECOVERED {name} - REMEMBER TO SAVE"));
+            }
+            Err(e) => ui.set_status(format!("RECOVER ERR: {e}")),
+        },
+        UiAction::DismissAutosave => match Autosave::set_aside() {
+            Ok(name) => ui.set_status(format!("KEPT AS {name}")),
+            Err(e) => ui.set_status(format!("BACKUP ERR: {e}")),
+        },
         UiAction::ResetDemo => {
             *ui_project = create_demo_project(SAMPLE_RATE);
             let demo = ui_project.clone();
@@ -319,11 +344,22 @@ fn apply_ui_action(
             g.engine.sequencer.bpm = g.project.bpm;
         }
         UiAction::Quit => {
+            // Reached only once edits are saved or knowingly discarded, except while an older
+            // autosave is still waiting for an answer.
+            if !ui.recovery_pending() {
+                ui.dirty = false;
+                Autosave::remove();
+            }
             *running = false;
         }
     }
 }
 
+fn now_ms(start: Instant) -> u64 {
+    start.elapsed().as_millis() as u64
+}
+
+#[allow(clippy::too_many_arguments)]
 fn dispatch_button(
     btn: Button,
     down: bool,
@@ -331,6 +367,7 @@ fn dispatch_button(
     ui_project: &mut Project,
     shared: &Mutex<SharedState>,
     project_path: &mut PathBuf,
+    export: &mut Option<ExportJob>,
     running: &mut bool,
 ) {
     // Run UI state & any directory browsing completely OUTSIDE the real-time audio mutex!
@@ -342,7 +379,7 @@ fn dispatch_button(
         g.project = snap;
         g.engine.sequencer.bpm = g.project.bpm;
     }
-    apply_ui_action(action, ui_project, shared, project_path, ui, running);
+    apply_ui_action(action, ui_project, shared, project_path, ui, export, running);
 }
 
 fn run_headless_render(project: &Project, out_path: &PathBuf, secs: f32) -> Result<(), String> {
@@ -414,6 +451,55 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
     ui_sb.open_sample_browser(3, None);
     ui_sb.render(&mut fb, project, engine.sequencer.mode, &heads, &engine.track_peaks, &engine.scope);
     write_ppm(&dir.join("sample_browser.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
+
+    // Block selection, FX explanation, synth instrument, table, chain and mixer
+    let mut shot = |name: &str, setup: &dyn Fn(&mut UiState, &mut Project)| -> Result<(), String> {
+        let mut u = UiState { pad_hints: true, status_ttl: 0, ..Default::default() };
+        let mut p = project.clone();
+        setup(&mut u, &mut p);
+        u.render(&mut fb, &p, engine.sequencer.mode, &heads, &engine.track_peaks, &engine.scope);
+        write_ppm(&dir.join(format!("{name}.ppm")), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())
+    };
+    let tap = |u: &mut UiState, p: &mut Project, btns: &[Button]| {
+        for &b in btns {
+            u.set_button(b, true, p);
+        }
+        for &b in btns {
+            u.set_button(b, false, p);
+        }
+    };
+    shot("phrase_select", &|u, p| {
+        u.screen = Screen::Phrase;
+        u.phrase_row = 2;
+        tap(u, p, &[Button::Shift, Button::Opt]);
+        for b in [Button::Down, Button::Down, Button::Right, Button::Right] {
+            tap(u, p, &[b]);
+        }
+    })?;
+    shot("phrase_fx", &|u, _| {
+        u.screen = Screen::Phrase;
+        u.phrase_id = 5;
+        (u.phrase_row, u.phrase_col, u.song_track) = (12, 6, 3);
+        u.dirty = true;
+    })?;
+    shot("inst_synth", &|u, _| (u.screen, u.inst_row) = (Screen::Instrument, 9))?;
+    shot("table", &|u, p| {
+        u.screen = Screen::Table;
+        p.instruments[1].default_table = 0;
+    })?;
+    shot("chain", &|u, _| u.screen = Screen::Chain)?;
+    shot("mixer", &|u, _| u.screen = Screen::Mixer)?;
+    shot("groove", &|u, _| u.screen = Screen::Groove)?;
+    shot("confirm", &|u, p| {
+        (u.screen, u.project_row, u.dirty) = (Screen::Project, 7, true);
+        tap(u, p, &[Button::Edit]);
+    })?;
+    shot("recover", &|u, _| u.offer_recovery())?;
+    shot("rendering", &|u, _| {
+        u.screen = Screen::Project;
+        u.project_sub = ProjectSubView::RenderView;
+        u.render_cfg.progress = Some(0.43);
+    })?;
 
     // 5. Revamped Project Hub + Sub-Views (Theme, Render, Time Stats)
     let mut ui_prj = UiState::default();
@@ -690,6 +776,16 @@ fn main() {
     let session_start = Instant::now();
     let mut last_bat_poll = Instant::now();
 
+    let mut settings = SettingsFile::load(&mut ui);
+    let mut autosave = Autosave::new();
+    if Autosave::exists() {
+        ui.offer_recovery();
+    }
+    let mut export: Option<ExportJob> = None;
+    let mut repeat = DpadRepeat::default();
+    let mut last_frame = Instant::now();
+    ui.pad_hints = !opened_controllers.is_empty() || !opened_joysticks.is_empty();
+
     let mut fb = Framebuffer::new();
     let mut ev = SDL_Event::default();
     let mut running = true;
@@ -704,8 +800,12 @@ fn main() {
                     let down = ev.event_type() == SDL_KEYDOWN;
                     let sc = ev.key_scancode();
                     if down && sc == SCANCODE_ESCAPE {
-                        running = false;
-                        break;
+                        let action = ui.escape();
+                        apply_ui_action(
+                            action, &mut ui_project, &shared, &mut project_path, &mut ui,
+                            &mut export, &mut running,
+                        );
+                        continue;
                     }
                     // Allow key repeat on D-pad movement, suppress repeat on toggles/modifiers
                     let is_repeat = ev.key_repeat() != 0;
@@ -714,15 +814,18 @@ fn main() {
                             btn,
                             Button::Up | Button::Down | Button::Left | Button::Right
                         );
-                        if !is_repeat || allow_repeat {
-                            dispatch_button(btn, down, &mut ui, &mut ui_project, &shared, &mut project_path, &mut running);
+                        ui.pad_hints = false;
+                        if !is_repeat || (allow_repeat && ui.allows_repeat()) {
+                            dispatch_button(btn, down, &mut ui, &mut ui_project, &shared, &mut project_path, &mut export, &mut running);
                         }
                     }
                 }
                 SDL_CONTROLLERBUTTONDOWN | SDL_CONTROLLERBUTTONUP => {
                     let down = ev.event_type() == SDL_CONTROLLERBUTTONDOWN;
                     if let Some(btn) = map_controller_button(ev.joy_button()) {
-                        dispatch_button(btn, down, &mut ui, &mut ui_project, &shared, &mut project_path, &mut running);
+                        ui.pad_hints = true;
+                        repeat.on_button(btn, down, now_ms(session_start));
+                        dispatch_button(btn, down, &mut ui, &mut ui_project, &shared, &mut project_path, &mut export, &mut running);
                     }
                 }
                 SDL_JOYBUTTONDOWN | SDL_JOYBUTTONUP => {
@@ -730,7 +833,9 @@ fn main() {
                     if !controller_ids.contains(&ev.joy_which()) {
                         let down = ev.event_type() == SDL_JOYBUTTONDOWN;
                         if let Some(btn) = map_raw_joy_button(ev.joy_button()) {
-                            dispatch_button(btn, down, &mut ui, &mut ui_project, &shared, &mut project_path, &mut running);
+                            ui.pad_hints = true;
+                        repeat.on_button(btn, down, now_ms(session_start));
+                        dispatch_button(btn, down, &mut ui, &mut ui_project, &shared, &mut project_path, &mut export, &mut running);
                         }
                     }
                 }
@@ -747,7 +852,9 @@ fn main() {
                             let was = (prev_hat & bit) != 0;
                             let now = (val & bit) != 0;
                             if was != now {
-                                dispatch_button(btn, now, &mut ui, &mut ui_project, &shared, &mut project_path, &mut running);
+                                ui.pad_hints = true;
+                                repeat.on_button(btn, now, now_ms(session_start));
+                                dispatch_button(btn, now, &mut ui, &mut ui_project, &shared, &mut project_path, &mut export, &mut running);
                             }
                         }
                         prev_hat = val;
@@ -757,7 +864,27 @@ fn main() {
             }
         }
 
-        ui.tick_frame();
+        if let Some(btn) = repeat.poll(now_ms(session_start)) {
+            if ui.allows_repeat() {
+                dispatch_button(btn, true, &mut ui, &mut ui_project, &shared, &mut project_path, &mut export, &mut running);
+            }
+        }
+
+        let dt_ms = last_frame.elapsed().as_millis().min(100) as u32;
+        last_frame = Instant::now();
+        let action = ui.tick_frame(dt_ms);
+        apply_ui_action(
+            action, &mut ui_project, &shared, &mut project_path, &mut ui, &mut export, &mut running,
+        );
+
+        if let Some(job) = &mut export {
+            if job.poll(&mut ui) {
+                export = None;
+            }
+        }
+        autosave.tick(&mut ui, &ui_project);
+        settings.save_if_changed(&ui);
+
         ui.sys_stats.session_secs = session_start.elapsed().as_secs();
         if last_bat_poll.elapsed().as_secs() >= 5 {
             let (bpct, bstat) = read_linux_battery();
@@ -798,6 +925,15 @@ fn main() {
                 running = false;
             }
         }
+    }
+
+    // The window can close without asking, so keep unsaved work for the next launch.
+    if ui.dirty {
+        autosave.write(&mut ui, &ui_project);
+    }
+    if let Some(job) = export {
+        job.cancel();
+        job.join();
     }
 
     // Clean shutdown

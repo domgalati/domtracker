@@ -91,4 +91,36 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn save_keeps_every_editable_field() {
+        let mut p = create_demo_project(44100);
+        p.instruments[3].play_mode = super::model::SamplePlayMode::PingPong;
+        p.instruments[1].transpose = -7;
+        p.instruments[1].default_table = 0x0A;
+        p.grooves[2].steps[0] = 8;
+        p.mixer.track_volume[4] = 0x33;
+        p.mixer.delay_time = 5;
+        p.phrases[0].rows[1].note = super::model::NOTE_OFF;
+        let tmp = std::env::temp_dir().join("domtracker_test_full_roundtrip.dtr");
+        save_project(&p, &tmp).expect("save failed");
+        let l = load_project(&tmp).expect("load failed");
+        let _ = std::fs::remove_file(&tmp);
+
+        assert_eq!(l.instruments, p.instruments);
+        assert_eq!(l.grooves, p.grooves);
+        assert_eq!(l.mixer, p.mixer);
+        assert_eq!(l.phrases, p.phrases);
+        assert_eq!(l.samples.len(), 1);
+    }
+
+    #[test]
+    fn every_fx_has_a_readable_summary() {
+        for &c in FxCmd::ALL {
+            assert!(!c.summary().is_empty(), "{}", c.code());
+            assert_eq!(c.xy_labels().is_some(), c.help().contains(" XY:"), "{}", c.code());
+        }
+        assert_eq!(FxCmd::Aka.summary(), "AKAI STRETCH");
+        assert_eq!(FxCmd::Aka.xy_labels(), Some(("CYC", "SPD")));
+    }
 }
