@@ -116,6 +116,27 @@ mod tests {
     }
 
     #[test]
+    fn every_instrument_kind_survives_a_save() {
+        use crate::model::InstrumentKind;
+        let mut p = crate::model::Project::default();
+        let mut kind = InstrumentKind::None;
+        for i in 0..5 {
+            p.instruments[i].kind = kind;
+            p.instruments[i].shape = 5;
+            kind = kind.step(1);
+        }
+        assert_eq!(kind, InstrumentKind::None, "cover every kind");
+        let path = std::env::temp_dir().join("domtracker_kinds_test.dtr");
+        crate::io::save_project(&p, &path).unwrap();
+        let q = crate::io::load_project(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        for i in 1..5 {
+            assert_eq!(q.instruments[i].kind, p.instruments[i].kind);
+            assert_eq!(q.instruments[i].shape, 5);
+        }
+    }
+
+    #[test]
     fn every_fx_has_a_readable_summary() {
         for &c in FxCmd::ALL {
             assert!(!c.summary().is_empty(), "{}", c.code());

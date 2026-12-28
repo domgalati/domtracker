@@ -475,6 +475,7 @@ pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
             InstrumentKind::Macrosynth => 1,
             InstrumentKind::Wavsynth => 2,
             InstrumentKind::Sampler => 3,
+            InstrumentKind::Chiptune => 4,
         };
         let sync_id = match inst.beat_sync {
             BeatSyncMode::Off => 0,
@@ -727,6 +728,7 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
                             1 => InstrumentKind::Macrosynth,
                             2 => InstrumentKind::Wavsynth,
                             3 => InstrumentKind::Sampler,
+                            4 => InstrumentKind::Chiptune,
                             _ => InstrumentKind::None,
                         };
                         inst.shape = parts[3].parse().unwrap_or(0);

@@ -537,6 +537,18 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
         u.dirty = true;
     })?;
     shot("inst_synth", &|u, _| (u.screen, u.inst_row) = (Screen::Instrument, 9))?;
+    shot("inst_chip", &|u, p| {
+        (u.screen, u.inst_row) = (Screen::Instrument, 2);
+        (p.instruments[0].kind, p.instruments[0].shape) = (InstrumentKind::Chiptune, 3);
+    })?;
+    shot("inst_chip_tri", &|u, p| {
+        (u.screen, u.inst_row) = (Screen::Instrument, 1);
+        (p.instruments[0].kind, p.instruments[0].shape) = (InstrumentKind::Chiptune, 4);
+    })?;
+    shot("phrase_chip", &|u, p| {
+        u.screen = Screen::Phrase;
+        (p.instruments[0].kind, p.instruments[0].shape) = (InstrumentKind::Chiptune, 0);
+    })?;
     shot("table", &|u, p| {
         u.screen = Screen::Table;
         p.instruments[1].default_table = 0;

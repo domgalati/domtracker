@@ -196,6 +196,7 @@ pub enum InstrumentKind {
     None,
     Macrosynth, // Mutable Instruments Braids (48 models)
     Wavsynth,   // Pure Rust chiptune/analog wave synth
+    Chiptune,   // NES and Game Boy sound channels
     Sampler,    // WAV sampler with Renoise-style Beat Sync
 }
 
@@ -205,15 +206,17 @@ impl InstrumentKind {
             InstrumentKind::None => "NONE",
             InstrumentKind::Macrosynth => "MACROSYN",
             InstrumentKind::Wavsynth => "WAVSYNTH",
+            InstrumentKind::Chiptune => "CHIPTUNE",
             InstrumentKind::Sampler => "SAMPLER",
         }
     }
 
     pub fn step(self, delta: i32) -> Self {
-        const ALL: [InstrumentKind; 4] = [
+        const ALL: [InstrumentKind; 5] = [
             InstrumentKind::None,
             InstrumentKind::Macrosynth,
             InstrumentKind::Wavsynth,
+            InstrumentKind::Chiptune,
             InstrumentKind::Sampler,
         ];
         let idx = ALL.iter().position(|&k| k == self).unwrap_or(0) as i32;
@@ -409,8 +412,8 @@ pub struct Modulator {
 pub struct Instrument {
     pub name: String,
     pub kind: InstrumentKind,
-    // Synth parameters (Macrosynth / Wavsynth)
-    pub shape: u8,    // 0..47 for Braids; 0..7 for Wavsynth
+    // Synth parameters (Macrosynth / Wavsynth / Chiptune)
+    pub shape: u8,    // 0..47 for Braids; 0..7 for Wavsynth and Chiptune
     pub timbre: u8,   // 0..=255
     pub color: u8,    // 0..=255
     // Sampler parameters

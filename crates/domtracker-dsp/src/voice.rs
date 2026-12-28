@@ -1,10 +1,11 @@
-//! Per-track stereo voice supporting Braids Macrosynth, Wavsynth, and Renoise Beat-Sync Sampler.
+//! Per-track stereo voice supporting Braids Macrosynth, Wavsynth, Chiptune, and Renoise Beat-Sync Sampler.
 
 use braids_sys::{MacroOscillator, BLOCK_SIZE};
 use domtracker_core::model::{
     BeatSyncMode, Instrument, InstrumentKind, ModDest, Project, SampleBuffer, SamplePlayMode,
 };
 
+use crate::chip::ChipOsc;
 use crate::components::{AhdEnv, DcBlocker, ModRuntime, StereoSvf};
 use crate::wavsynth::WavsynthOsc;
 
@@ -31,6 +32,7 @@ pub struct Voice {
     braids_fifo: [i16; BLOCK_SIZE],
     braids_pos: usize,
     wavsynth: WavsynthOsc,
+    chip: ChipOsc,
     sample_pos: f64,
     sample_dir: f64, // +1.0 or -1.0
     // Per-voice processing
@@ -63,6 +65,7 @@ impl Voice {
             braids_fifo: [0; BLOCK_SIZE],
             braids_pos: BLOCK_SIZE,
             wavsynth: WavsynthOsc::default(),
+            chip: ChipOsc::default(),
             sample_pos: 0.0,
             sample_dir: 1.0,
             dc: DcBlocker::new(sample_rate, 15.0),
@@ -121,6 +124,9 @@ impl Voice {
             }
             InstrumentKind::Wavsynth => {
                 self.wavsynth.reset();
+            }
+            InstrumentKind::Chiptune => {
+                self.chip.reset(inst.shape);
             }
             InstrumentKind::Sampler => {
                 if let Some(slot) = inst.sample_slot {
@@ -307,6 +313,13 @@ impl Voice {
                 let freq = 440.0 * 2.0f32.powf((midi - 69.0) / 12.0);
                 let s = self.wavsynth.next(shape, freq, timbre, color, sr_f);
                 (s, s)
+            }
+            InstrumentKind::Chiptune => {
+                let freq = 440.0 * 2.0f32.powf((midi - 69.0) / 12.0);
+                let s = self.chip.next(shape, freq, timbre, color, sr_f);
+                // Narrow duties and stopped DPCM samples sit off-centre
+                let clean = self.dc.process(s);
+                (clean, clean)
             }
             InstrumentKind::Sampler => {
                 self.render_sampler_frame(project, inst, midi, bpm, avg_ticks_per_line)

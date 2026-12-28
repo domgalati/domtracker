@@ -8,6 +8,7 @@ use domtracker_core::model::{
     TABLE_STEPS, TRACK_COUNT,
 };
 use domtracker_core::perform::Bend;
+use domtracker_dsp::chip::chip_params;
 
 use crate::edit::{Clipboard, Confirm, History, Selection};
 use crate::framebuffer::{Color, Theme, ThemeId};
@@ -1491,11 +1492,15 @@ impl UiState {
                                 let d = if coarse { sign * 8 } else { sign };
                                 inst.shape = (inst.shape as i32 + d).rem_euclid(48) as u8;
                             }
-                            InstrumentKind::Wavsynth => {
+                            InstrumentKind::Wavsynth | InstrumentKind::Chiptune => {
                                 inst.shape = (inst.shape as i32 + sign).rem_euclid(8) as u8;
                             }
                             _ => {}
                         },
+                        // Chip channels without this control show "--", so leave it alone
+                        r @ (2 | 3)
+                            if inst.kind == InstrumentKind::Chiptune
+                                && chip_params(inst.shape, 0, 0)[r - 2].is_none() => {}
                         2 => adj_u8(&mut inst.timbre),
                         3 => adj_u8(&mut inst.color),
                         4 => inst.transpose = (inst.transpose as i32 + sign).clamp(-48, 48) as i8,

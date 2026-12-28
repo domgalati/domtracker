@@ -8,6 +8,7 @@ use domtracker_core::model::{
 };
 use domtracker_core::sequencer::{PlayMode, TrackPlayhead};
 use domtracker_dsp::engine::SCOPE_LEN;
+use domtracker_dsp::chip::{chip_params, CHIP_SHAPES};
 use domtracker_dsp::wavsynth::WAVSYNTH_SHAPES;
 
 use crate::edit::{ConfirmKind, CONFIRM_HOLD_MS};
@@ -551,6 +552,7 @@ impl UiState {
                         InstrumentKind::Wavsynth => {
                             WAVSYNTH_SHAPES[(inst.shape as usize) % WAVSYNTH_SHAPES.len()]
                         }
+                        InstrumentKind::Chiptune => CHIP_SHAPES[(inst.shape as usize) % CHIP_SHAPES.len()],
                         _ => "--",
                     };
                     fb.draw_str_px(230, 139, sub, t.fg, None);
@@ -751,6 +753,16 @@ impl UiState {
                     fb.draw_str_px(230, 56, sh, t.accent, None);
                     self.draw_env_curve(fb, inst, 230, 68, 78, 36, t);
                 }
+                InstrumentKind::Chiptune => {
+                    let sh = CHIP_SHAPES[(inst.shape as usize) % CHIP_SHAPES.len()];
+                    fb.draw_str_px(230, 46, "CHIPTUNE", t.dim, None);
+                    fb.draw_str_px(230, 56, sh, t.accent, None);
+                    self.draw_env_curve(fb, inst, 230, 68, 78, 30, t);
+                    let params = chip_params(inst.shape, inst.timbre, inst.color);
+                    for (i, (_, val)) in params.iter().flatten().enumerate() {
+                        fb.draw_str_px(230, 103 + i * 10, val, t.cyan, None);
+                    }
+                }
                 InstrumentKind::None => {
                     fb.draw_str_px(230, 46, "EMPTY SLOT", t.dim, None);
                 }
@@ -833,10 +845,25 @@ impl UiState {
                         WAVSYNTH_SHAPES[(inst.shape as usize) % WAVSYNTH_SHAPES.len()]
                     ),
                 ),
+                InstrumentKind::Chiptune => {
+                    let sh = inst.shape as usize % CHIP_SHAPES.len();
+                    ("CHANNEL", format!("{:02X} {}", sh, CHIP_SHAPES[sh]))
+                }
                 _ => ("SHAPE", "--".to_string()),
             });
-            rows.push(("TIMBRE", format!("{:02X}", inst.timbre)));
-            rows.push(("COLOR", format!("{:02X}", inst.color)));
+            if inst.kind == InstrumentKind::Chiptune {
+                // Named after what they do on this channel; still TMB and CLR to the FX commands
+                let raw = [inst.timbre, inst.color];
+                for (param, v) in chip_params(inst.shape, raw[0], raw[1]).into_iter().zip(raw) {
+                    rows.push(match param {
+                        Some((label, val)) => (label, format!("{v:02X} {val}")),
+                        None => ("--", "--".to_string()),
+                    });
+                }
+            } else {
+                rows.push(("TIMBRE", format!("{:02X}", inst.timbre)));
+                rows.push(("COLOR", format!("{:02X}", inst.color)));
+            }
             rows.push(("TRANSPOS", format!("{:+03}", inst.transpose)));
         }
         rows.push(("ATTACK", format!("{:02X}", inst.env_attack)));
@@ -977,6 +1004,19 @@ impl UiState {
                 fb.draw_blocks(205, 171, 16, inst.cutoff as f32 / 255.0, 5, 5, t.green, t.border);
                 fb.draw_str_px(205, 184, &self.hint("{A}:AUDITION"), t.dim, None);
             }
+            InstrumentKind::Chiptune => {
+                let sh = inst.shape as usize % CHIP_SHAPES.len();
+                fb.draw_str_px(205, 31, "CHIPTUNE", t.cyan, None);
+                fb.fill_rect(205, 41, 102, 1, t.border);
+                // Every channel at a glance, the selected one highlighted
+                for (i, name) in CHIP_SHAPES.iter().enumerate() {
+                    let fg = if i == sh { t.accent } else { t.dim };
+                    fb.draw_str_px(205, 47 + i * 10, &format!("{i:02X} {name}"), fg, None);
+                }
+                fb.draw_str_px(205, 134, "ENVELOPE", t.dim, None);
+                self.draw_env_curve(fb, inst, 205, 144, 102, 34, t);
+                fb.draw_str_px(205, 184, &self.hint("{A}:AUDITION"), t.dim, None);
+            }
             InstrumentKind::None => {
                 fb.draw_str_px(205, 31, "EMPTY SLOT", t.dim, None);
                 fb.fill_rect(205, 41, 102, 1, t.border);
@@ -984,7 +1024,8 @@ impl UiState {
                 fb.draw_str_px(205, 60, "TYPE TO PICK", t.dim, None);
                 fb.draw_str_px(205, 74, "- MACROSYN", t.accent, None);
                 fb.draw_str_px(205, 84, "- WAVSYNTH", t.cyan, None);
-                fb.draw_str_px(205, 94, "- SAMPLER", t.green, None);
+                fb.draw_str_px(205, 94, "- CHIPTUNE", t.cyan, None);
+                fb.draw_str_px(205, 104, "- SAMPLER", t.green, None);
             }
         }
     }
@@ -1636,7 +1677,9 @@ impl UiState {
         };
         let ctx_color = match inst_kind {
             Some(InstrumentKind::Sampler) => t.green,
-            Some(InstrumentKind::Macrosynth) | Some(InstrumentKind::Wavsynth) => t.accent,
+            Some(
+                InstrumentKind::Macrosynth | InstrumentKind::Wavsynth | InstrumentKind::Chiptune,
+            ) => t.accent,
             Some(InstrumentKind::None) => t.red,
             None => t.dim,
         };

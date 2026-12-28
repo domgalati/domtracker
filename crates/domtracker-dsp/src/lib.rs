@@ -1,3 +1,4 @@
+pub mod chip;
 pub mod components;
 pub mod engine;
 pub mod fx_bus;
@@ -151,6 +152,28 @@ mod tests {
             assert!(s.is_file());
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chiptune_channels_play_through_the_engine() {
+        use domtracker_core::model::{InstrumentKind, Project};
+        for shape in 0..8 {
+            let mut p = Project::default();
+            p.song[0][0] = 0;
+            p.chains[0].rows[0].phrase = 0;
+            p.instruments[0].kind = InstrumentKind::Chiptune;
+            p.instruments[0].shape = shape;
+            p.phrases[0].rows[0].note = 60;
+            p.phrases[0].rows[0].instrument = 0;
+            p.phrases[0].rows[0].velocity = 0x7F;
+            let mut engine = AudioEngine::new(44100);
+            engine.start_song(&p, 0);
+            let mut buf = vec![0.0f32; 44100];
+            engine.render(&p, &mut buf);
+            let peak = buf.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            println!("{} peak {peak:.3}", crate::chip::CHIP_SHAPES[shape as usize]);
+            assert!(peak > 0.05 && peak <= 1.0, "shape {shape}: peak {peak}");
+        }
     }
 
     #[test]
