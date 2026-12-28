@@ -1,6 +1,8 @@
 name: Release
 
-# Push a tag like v0.9.0-beta.1 to publish it. Tags with a "-" are marked as pre-releases.
+# Push a tag like v0.9.0-beta.1 to publish it.
+# Betas are published as the latest release too: the README's download links follow "latest",
+# which skips anything marked as a pre-release.
 on:
   push:
     tags: ["v*"]
@@ -37,5 +39,4 @@ jobs:
           awk -v v="## ${TAG#v}" 'index($0, v) == 1 {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
           grep -q '[^[:space:]]' notes.md
           (cd files && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
-          case "$TAG" in *-*) pre=--prerelease ;; *) pre= ;; esac
-          gh release create "$TAG" files/* --verify-tag --title "DomTracker ${TAG#v}" --notes-file notes.md $pre
+          gh release create "$TAG" files/* --verify-tag --title "DomTracker ${TAG#v}" --notes-file notes.md --latest

@@ -37,10 +37,16 @@ If you've used a Dirtywave M8, LSDJ or Renoise, you'll feel at home. If you have
 </p>
 
 ## Download
-Get the latest version from the **[releases page](https://github.com/domgalati/domtracker/releases)**.
+| System | Latest version |
+| --- | --- |
+| **TrimUI Brick** | [domtracker-trimui-brick.zip](https://github.com/domgalati/domtracker/releases/latest/download/domtracker-trimui-brick.zip) |
+| **Windows** | [domtracker-windows-x86_64.zip](https://github.com/domgalati/domtracker/releases/latest/download/domtracker-windows-x86_64.zip) |
+| **Linux** | [domtracker-linux-x86_64.tar.gz](https://github.com/domgalati/domtracker/releases/latest/download/domtracker-linux-x86_64.tar.gz) |
+
+These links always get the newest version. See [what's new](https://github.com/domgalati/domtracker/releases/latest), or browse [older versions](https://github.com/domgalati/domtracker/releases).
 
 ### TrimUI Brick (Knulli)
-1. Download the file ending in `trimui-brick.zip` and unzip it.
+1. Download [domtracker-trimui-brick.zip](https://github.com/domgalati/domtracker/releases/latest/download/domtracker-trimui-brick.zip) and unzip it.
 2. Copy `DomTracker.sh` and the `domtracker` folder into `roms/ports` on your SD card or over the network.
 3. Update the games list, then open **DomTracker** from Ports.
 
@@ -49,14 +55,14 @@ Your songs are saved in the `domtracker` folder. To update, copy the new files o
 Other 64-bit ARM Linux handhelds may work too, but haven't been tested. If the picture is the wrong size, change `DOMTRACKER_WIDTH` and `DOMTRACKER_HEIGHT` in `DomTracker.sh`.
 
 ### Windows
-1. Download the file ending in `windows-x86_64.zip` and unzip it.
+1. Download [domtracker-windows-x86_64.zip](https://github.com/domgalati/domtracker/releases/latest/download/domtracker-windows-x86_64.zip) and unzip it.
 2. Open `domtracker.exe`.
 
 Windows may warn that it doesn't recognise the app, because the program isn't signed. Choose **More info**, then **Run anyway**. Keep `SDL2.dll` in the same folder.
 
 ### Linux
 1. Install SDL2 if you don't have it: `sudo apt install libsdl2-2.0-0` on Debian or Ubuntu.
-2. Download the file ending in `linux-x86_64.tar.gz`, unpack it, and run:
+2. Download [domtracker-linux-x86_64.tar.gz](https://github.com/domgalati/domtracker/releases/latest/download/domtracker-linux-x86_64.tar.gz), unpack it, and run:
 
 ```bash
 cd domtracker
