@@ -88,7 +88,7 @@ jobs:
         run: |
           mkdir smoke && 7z x -y -osmoke dist/release/*.zip > /dev/null
           cd smoke/domtracker
-          export PATH="/c/Windows/System32:/c/Windows:/usr/bin"
+          export PATH="/usr/bin:/c/Windows/System32:/c/Windows"
           SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy timeout 60 ./domtracker.exe --smoke-frames 60
           ./domtracker.exe --render out.wav 2
           test -s out.wav
