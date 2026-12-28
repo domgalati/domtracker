@@ -1,0 +1,41 @@
+name: Release
+
+# Push a tag like v0.9.0-beta.1 to publish it. Tags with a "-" are marked as pre-releases.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the tag matches the version
+        run: grep -qxF "version = \"${TAG#v}\"" Cargo.toml
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+
+      - name: Publish
+        run: |
+          awk -v v="## ${TAG#v}" 'index($0, v) == 1 {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md
+          (cd files && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          case "$TAG" in *-*) pre=--prerelease ;; *) pre= ;; esac
+          gh release create "$TAG" files/* --verify-tag --title "DomTracker ${TAG#v}" --notes-file notes.md $pre

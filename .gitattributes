@@ -1,0 +1,3 @@
+# Scripts and sources stay LF, so they work when checked out on Windows and copied to Linux
+* text=auto eol=lf
+*.png binary

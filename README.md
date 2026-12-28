@@ -1,106 +1,122 @@
-# DomTracker *(working title)*
+# DomTracker
 
-An open-source, DRM-free, Dirtywave M8 / LSDJ / Renoise-inspired music tracker built in Rust for Linux desktop and Linux ARM handhelds (TrimUI Brick, Anbernic XX/353/40XX, PortMaster).
+[![CI](https://github.com/domgalati/domtracker/actions/workflows/ci.yml/badge.svg)](https://github.com/domgalati/domtracker/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/domgalati/domtracker?include_prereleases)](https://github.com/domgalati/domtracker/releases)
+[![Licence: GPL v3](https://img.shields.io/badge/licence-GPLv3-blue)](LICENSE)
 
-## Phase 1 Highlights
-* **Mutable Instruments Braids (48 models):** Wraps the audited, rate-rescaled C++ Braids engine (`crates/braids-sys`, compiled with `-fwrapv`) with a 15 Hz DC blocker, click-free AHD envelope, ZDF state-variable filter, and 2 per-instrument modulators.
-* **Pure-Rust Wavsynth:** 8 band-limited / digital synth shapes (`PULSE`, `SAW`, `TRI`, `SINE`, `NOISE`, `SUPRSAW`, `RING`, `FOLD`).
-* **Chiptune:** the Game Boy and NES sound channels: `GBPULSE`, `GBWAVE`, `GBNOISE`, `NESPULSE`, `NESTRI`, `NESNOISE`, `NESDPCM` (built-in 1-bit drums) and `NESSAW` (the VRC6 cartridge chip; a stock NES has no saw). The two parameter rows are named for the channel (`DUTY`, `SWEEP`, `MODE`...) and respond to `TMB` / `CLR`; `SHP` switches channel.
-* **Renoise-Style Beat Sync Sampler:** Load any PCM/Float `.wav` (or play the built-in breakbeat), set `BEATSYNC = REPITCH` and `SYNCLINE` (e.g. `16` lines = 1 bar), and the sample stays mathematically locked to your song BPM & groove—plus equal beat slicing (`SLICES`) for `OFS` breakbeat chopping and `REV` direction flips.
-* **LSDJ / M8 Sequencer + Renoise & Roller Glitch FX Commands:** 8 tracks, 256 song rows, 255 chains, 255 phrases (note, velocity, instrument, **3 FX columns**), 255 tables (transpose, velocity, **3 FX columns**), 32 grooves, classic Renoise/M8 FX (`ARP`, `DEL`, `KIL`, `RET`, `PRB`, `SLU`/`SLD`/`PRT`/`VIB`, `OFS`/`REV`/`BSY`, `TMB`/`CLR`/`TRG`), plus **per-track Roller live glitch FX** (`STU`, `RPD`/`RPU`, `RLS`, `FRZ`, `RND`, `TPS`/`TPU`/`SPN`, `HLF`/`DBL`, `AKA` Akai stretch, `SLK` Silk stretch+jet, `PRE` Decimort-modeled preamp, `CRU`, `DRV`, `JET`, `CMB`, `RNG`, `DET`, `SHF`, `WOB`, `GAT`, `PCH`, `SKP`, `LPS`/`HPS`, `EHT`/`RVT` throws, `FXO` clear — all latched, ~9 MB total RAM across all 8 tracks for 512 MB handhelds).
-* **D-Pad First UI & Zero-Sysroot SDL2 Runtime:** Crisp 320×240 pixel framebuffer with live oscilloscope and a hold-Select screen map, dynamically loading system `libSDL2-2.0.so.0` (compatible with Knulli's custom `mali` SDL2 driver on the TrimUI Brick, and never disabled by handheld power/volume input devices).
+**A free, open-source music studio that fits in a Game Boy-sized handheld.** Write whole songs with a D-pad and a few buttons, on a TrimUI Brick or on your PC. It has synths, a sampler, effects and live performance tools built in, with no account, no paywall and no plugins to install.
 
-## Build & Run (Linux Desktop)
-Requires `cargo` and `g++` (and system runtime `libSDL2-2.0.so.0`; no `libsdl2-dev` needed):
+<p align="center">
+  <img src="docs/images/phrase.png" width="48%" alt="The phrase screen: 16 steps of notes and effects beside a sliced drum break">
+  <img src="docs/images/live.png" width="48%" alt="LIVE mode: a grid of chains, with playing cells marked and the next ones outlined">
+</p>
+
+> **This is a beta, and DomTracker is a working title.** It's ready to make music with, but save often and keep copies of songs you care about.
+
+## What's a tracker?
+A tracker is a way of writing music as a list. Instead of drawing notes on a piano roll, you type them into steps that play from top to bottom, with effects such as slides, stutters and echoes written next to the notes. It's quick, precise, and works very well without a mouse.
+
+If you've used a Dirtywave M8, LSDJ or Renoise, you'll feel at home. If you haven't, the [first five minutes](#your-first-five-minutes) below will get you going.
+
+## What it can do
+- **8 tracks, each with its own instruments and effects.** Any track can play any sound.
+- **Four kinds of instrument:**
+  - 48 synth models from Mutable Instruments Braids, the well-known Eurorack module
+  - a wave synth for basses, leads and pads
+  - the sound channels of the NES and Game Boy
+  - a sampler that keeps drum loops in time with your song and slices them up
+- **65 effect commands**, from vibrato and arpeggios to tape stops, stutters, time-stretching and bitcrushing.
+- **LIVE mode.** Launch parts of your song like clips, always in time with the bar.
+- **PERFORM.** Loop or reverse any track on the fly. The song keeps its place underneath, so letting go always lands in time.
+- **WAV export**, as one stereo mix or a file per track, to finish in other software.
+- **Hard to lose work in.** There's undo, autosave and recovery after a crash.
+
+<p align="center">
+  <img src="docs/images/instrument.png" width="48%" alt="The instrument screen, set to an NES pulse channel">
+  <img src="docs/images/perform.png" width="48%" alt="The PERFORM screen, with three tracks looped or reversed">
+</p>
+
+## Download
+Get the latest version from the **[releases page](https://github.com/domgalati/domtracker/releases)**.
+
+### TrimUI Brick (Knulli)
+1. Download the file ending in `trimui-brick.zip` and unzip it.
+2. Copy `DomTracker.sh` and the `domtracker` folder into `roms/ports` on your SD card or over the network.
+3. Update the games list, then open **DomTracker** from Ports.
+
+Your songs are saved in the `domtracker` folder. To update, copy the new files over the old ones; your songs stay put.
+
+Other 64-bit ARM Linux handhelds may work too, but haven't been tested. If the picture is the wrong size, change `DOMTRACKER_WIDTH` and `DOMTRACKER_HEIGHT` in `DomTracker.sh`.
+
+### Windows
+1. Download the file ending in `windows-x86_64.zip` and unzip it.
+2. Open `domtracker.exe`.
+
+Windows may warn that it doesn't recognise the app, because the program isn't signed. Choose **More info**, then **Run anyway**. Keep `SDL2.dll` in the same folder.
+
+### Linux
+1. Install SDL2 if you don't have it: `sudo apt install libsdl2-2.0-0` on Debian or Ubuntu.
+2. Download the file ending in `linux-x86_64.tar.gz`, unpack it, and run:
 
 ```bash
+cd domtracker
+./domtracker
+```
+
+### macOS
+There's no macOS version yet.
+
+## Your first five minutes
+DomTracker opens with a short demo song. Gamepads work on a PC too, and the hints at the bottom of the screen follow whichever you're using.
+
+| | Handheld | Keyboard |
+| --- | --- | --- |
+| Move | D-pad | Arrow keys |
+| Edit | A | `Z` |
+| Option | B | `X` |
+| Shift | L1 | `Shift` |
+| Play / stop | Start | `Space` |
+| Audition | R1 | `Ctrl` |
+
+1. **Listen.** Press **Play**. You're on the SONG screen, where each column is a track and each number is a *chain*. Press it again to stop.
+2. **Add a chain.** Move to the empty column 5 in the top row and press **Edit**.
+3. **Go inside it.** Hold **Shift** and press **right** to open the chain, then press **Edit** to add a *phrase*. Hold **Shift** and press **right** again to open that.
+4. **Write some notes.** Press **Edit** on a step to add a note. Hold **Edit** and use the D-pad or arrows to change it: left and right for semitones, up and down for octaves.
+5. **Hear it.** Press **Play** to loop your phrase. To hear it with everything else, stop, then hold **Shift** and press **Play**.
+6. **Change the sound.** Move to the `IN` column and hold **Edit** with left or right to pick another instrument. Hold **Shift** and press **right** to open it and change its settings.
+
+Three things worth knowing early:
+- **Lost?** Hold **Select** on a handheld, or **Shift** on a keyboard, to see a map of every screen.
+- **Made a mistake?** Hold **Audition** and press **Edit** to undo.
+- **Saving** is on the PROJECT screen, above SONG.
+
+The **[manual](docs/MANUAL.md)** covers everything else, including all the effect commands.
+
+## Build it yourself
+You need [Rust](https://rustup.rs) and `g++`. There are no other Rust packages to download, and SDL2 is only needed to run it.
+
+```bash
+git clone https://github.com/domgalati/domtracker.git
+cd domtracker
 cargo run --release
 ```
 
-Offline render test (exports 6 seconds of the built-in Braids + Beat-Sync breakbeat demo to WAV):
-```bash
-cargo run --release -- --render demo.wav 6
-```
+- **Tests:** `cargo test`
+- **Windows:** install MinGW-w64 and build with `--target x86_64-pc-windows-gnu`. Put [`SDL2.dll`](https://github.com/libsdl-org/SDL/releases) next to the program.
+- **TrimUI Brick:** `./tools/brick/deploy.sh` builds it with Docker. Add `BRICK_HOST=<ip>` in front to copy it to your Brick as well.
 
-Load your own breakbeat `.wav` into the Beat-Synced Sampler (Instrument `03`):
-```bash
-cargo run --release -- --sample /path/to/amen.wav
-```
+| Folder | What's in it |
+| --- | --- |
+| `crates/domtracker-core` | songs, files, the sequencer and effect commands |
+| `crates/domtracker-dsp` | synths, sampler, effects and mixing |
+| `crates/domtracker-ui` | screens and controls, drawn at 320×240 |
+| `crates/domtracker-app` | the window, audio and gamepads, through SDL2 |
+| `crates/braids-sys` | the Braids synth code and its Rust wrapper |
 
-Run the full unit & DSP test suite:
-```bash
-cargo test
-```
+## Help out
+Bug reports and ideas are welcome in [issues](https://github.com/domgalati/domtracker/issues). For a bug, say what you're running it on and what you pressed, and attach the `.dtr` song file if you can. It helps a lot to hear how it runs on different handhelds.
 
-## Controls (D-Pad & Keyboard)
+## Licence and thanks
+DomTracker is free software under the [GNU GPL, version 3 or later](LICENSE). You can use, study, share and change it, and anyone who passes on a version has to share its source too. Music you make with it is yours.
 
-| Action | Handheld / Gamepad | Desktop Keyboard |
-| --- | --- | --- |
-| Move cursor | D-Pad / Hat 0 | Arrow keys |
-| **Edit (A)** | A | `Z` or `S` |
-| **Opt (B)** | B | `X` or `A` |
-| **Shift (L1)** | L1 / X | `Shift` or `Q` |
-| **Play (Start)** | Start | `Space` or `Enter` |
-| **Audition (R1)** | R1 / Y | `Ctrl` or `W` |
-| **Map (Select)** | Select | Hold `Shift`, or `Tab` |
-| Quit | L1 + R1 + Start | `Esc` |
-
-### Screen Map
-```text
-  PROJECT    |      GROOVE
-SONG   CHAIN | PHRASE  INST  TABLE
-   MIXER     |      PERFORM
-```
-Going up or down and back returns you to the screen you came from. Moving right from `SONG` to `TABLE` opens whatever is under the cursor.
-
-### M8 / LSDJ Chords
-* **Hold `Select`** (keyboard: hold `Shift`, or `Tab`): Show the screen map; the D-Pad moves around it. On a gamepad, `L1 + D-Pad` makes the same moves without the map.
-* **Tap `Edit`**: Insert value / audition note
-* **`Edit + Left/Right`**: Fine adjust (`±1` / semitone)
-* **`Edit + Up/Down`**: Coarse adjust (`±16` / octave)
-* **`Opt + Edit`**: Clear/cut cell (on an already empty note: enter a note-off)
-* **`Opt + D-Pad`**: Move without leaving the screen: previous/next track and phrase (`PHRASE`), track and song row (`CHAIN`), page (`SONG`), table (`TABLE`), ±16 (`INST`)
-* **`Shift + Opt`**: Start a block selection; again for the whole screen, again to cancel. Then D-Pad resizes, `Opt` copies, `Edit` cuts (on `MIXER`: solo)
-* **`Audition + Opt`**: Paste
-* **`Audition + Edit`** (`Ctrl+Z`): Undo; add `Shift` to redo
-* **`Shift + Edit`**: Clone Chain or Phrase into next unused slot
-* **`Play`**: Play the song, or loop the current phrase on the `PHRASE` screen. `Shift + Play` does the other one
-
-On-screen hints show gamepad or keyboard names, following whichever you used last.
-
-### LIVE mode: launch chains like clips
-On the `SONG` screen, `Shift + Left` switches between SONG and LIVE. In LIVE mode every cell is a clip and every row is a scene. Editing works as usual, and only what `Play` does here changes:
-
-* **`Play`**: Launch the chain under the cursor. It takes over its track on the next bar and loops until you launch something else there. On an empty cell, stop the track.
-* **`Shift + Play`**: Launch the whole row. Empty cells stop their tracks.
-* **`Audition + Play`**: Stop everything.
-
-Queued cells blink until the bar. If nothing is playing, a launch starts straight away. Launching ends any PERFORM move on that track, and moves made afterwards bend the clip and drop back into it.
-
-Switching back to SONG interrupts nothing: each track finishes its chain, then plays on down the song from that row. Tracks may be on different rows by then; launch a row first to line them up.
-
-### PERFORM: independent playheads
-Every track has its own playhead that you can bend while the song plays. The song keeps running silently underneath, so a track always comes home exactly on time, and nothing you do here edits the song.
-
-* **`Left/Right`**: Choose a track. **`Up/Down`**: Choose a move: `LOOP` the last 1, 2, 3, 4, 6 or 8 steps, or `REVERSE` through the pattern.
-* **Hold `Edit`**: Play the move from the next step; let go to send the track home. `Up/Down` while holding changes the move live, so 8 → 4 → 2 → 1 is a roll.
-* **`Opt`**: Latch the move so it keeps going hands-free, or release it. Pressing `Opt` while holding `Edit` latches what you're playing.
-* **`Audition`**: Add the track to a group, or remove it. Moves are then played on the whole group.
-* **`Shift + Edit`**: Regroup. Every bent track comes home together on the next bar.
-
-The solid block is what you hear; the outline is where the track will come home to. The header says `BENT` on every screen while any track is bent. Loops of odd lengths (`LOOP 3`) drift against the other tracks. Long samples are cut and looped too, even if they were only triggered once.
-
-### Saving
-* A `*` after the song name means unsaved changes. `NEW SONG`, `LOAD` and `QUIT` then ask you to hold `Edit` to discard, or save first.
-* `SAVE` asks before replacing a file that belongs to a different song. Re-saving the open song never asks.
-* Unsaved work is autosaved every 20 seconds to `.domtracker-autosave.dtr` in the working directory and offered at the next launch.
-* The theme is stored in `~/.config/domtracker/settings.txt` (or under `$XDG_CONFIG_HOME`).
-
-## TrimUI Brick (Knulli) Cross-Compile & Deploy
-```bash
-BRICK_HOST=<brick-ip> ./tools/brick/deploy.sh
-```
-Or build the ARM64 binary locally without deploying:
-```bash
-./tools/brick/deploy.sh
-```
+The Braids synth models are by Émilie Gillet of Mutable Instruments, used under the [MIT licence](licenses/BRAIDS.txt). DomTracker isn't affiliated with Mutable Instruments, Dirtywave, Nintendo or anyone else named here.

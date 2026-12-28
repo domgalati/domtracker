@@ -1,0 +1,100 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  linux:
+    name: Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v7
+
+      # Built on Debian 11 so the program runs on older systems and handheld firmware (glibc 2.31)
+      - name: Test and build
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src -e CARGO_TERM_COLOR=always rust:1-bullseye \
+            sh -c "cargo test --workspace --locked && cargo build --release --locked"
+          sudo chown -R "$(id -u):$(id -g)" target
+
+      - name: Check the glibc it needs
+        run: |
+          need=$(objdump -T target/release/domtracker | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -Vu | tail -1)
+          echo "Needs glibc $need"
+          test "$(printf '%s\n2.31\n' "$need" | sort -V | tail -1)" = 2.31
+
+      - name: Start it without a screen
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy libsdl2-2.0-0
+          mkdir -p smoke && cd smoke
+          SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy timeout 60 ../target/release/domtracker --smoke-frames 60
+          ../target/release/domtracker --render out.wav 2
+          test -s out.wav
+
+      - name: Package
+        run: tools/package.sh ${{ matrix.arch == 'aarch64' && 'brick' || 'linux' }} target/release/domtracker
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: domtracker-linux-${{ matrix.arch }}
+          path: dist/release/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows x86_64
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_BUILD_TARGET: x86_64-pc-windows-gnu
+      SDL2_VERSION: 2.32.10
+      SDL2_SHA256: 6cf9706eefd0a4a06dc764007934d428afaf029fabdd408a9e646048c91e18fb
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup target add x86_64-pc-windows-gnu
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked
+
+      - name: Get SDL2
+        run: |
+          curl -fsSL --retry 3 -o sdl2.zip "https://github.com/libsdl-org/SDL/releases/download/release-$SDL2_VERSION/SDL2-$SDL2_VERSION-win32-x64.zip"
+          echo "$SDL2_SHA256  sdl2.zip" | sha256sum -c
+          mkdir -p sdl2 && 7z e -y -osdl2 sdl2.zip SDL2.dll > /dev/null
+
+      - name: Package
+        run: tools/package.sh windows target/x86_64-pc-windows-gnu/release/domtracker.exe sdl2/SDL2.dll
+
+      # From the unpacked download, with only Windows itself on the PATH, as a user would run it
+      - name: Start it without a screen
+        run: |
+          mkdir smoke && 7z x -y -osmoke dist/release/*.zip > /dev/null
+          cd smoke/domtracker
+          export PATH="/c/Windows/System32:/c/Windows:/usr/bin"
+          SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy timeout 60 ./domtracker.exe --smoke-frames 60
+          ./domtracker.exe --render out.wav 2
+          test -s out.wav
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: domtracker-windows-x86_64
+          path: dist/release/*
+          if-no-files-found: error
