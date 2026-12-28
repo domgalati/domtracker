@@ -179,4 +179,42 @@ mod tests {
             "sparse pattern rendered too slowly ({elapsed_ms} ms for 4s audio — denormal spike?)"
         );
     }
+
+    /// Mute and solo must also silence audio the Roller has already captured and is replaying.
+    #[test]
+    fn mute_and_solo_silence_latched_roller_fx_and_unmute_brings_them_back() {
+        use domtracker_core::fx::FxSlot;
+        let peak = |buf: &[f32]| buf.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+
+        for cmd in [FxCmd::Stu, FxCmd::Frz, FxCmd::Rpd, FxCmd::Hlf, FxCmd::Dbl, FxCmd::Aka] {
+            for use_solo in [false, true] {
+                let mut p = create_demo_project(44100);
+                p.instruments[3].reverb_send = 0; // a reverb tail may ring on; the track may not
+                p.phrases[4].rows[0].fx = [FxSlot::EMPTY; 3];
+                p.phrases[4].rows[1].fx[0] = FxSlot::new(cmd, cmd.default_val()); // on the kick
+
+                let mut engine = AudioEngine::new(44100);
+                engine.start_phrase(&p, 3, 4);
+                let mut buf = vec![0.0f32; 44100];
+                engine.render(&p, &mut buf);
+                assert!(peak(&buf[22050..]) > 0.01, "{} inaudible before mute", cmd.code());
+
+                let toggle = |p: &mut domtracker_core::model::Project, on: bool| {
+                    if use_solo {
+                        p.mixer.track_solo[0] = on;
+                    } else {
+                        p.mixer.track_muted[3] = on;
+                    }
+                };
+                toggle(&mut p, true);
+                engine.render(&p, &mut buf);
+                let leak = peak(&buf[8820..]); // skip 100 ms: fade plus master settling
+                assert!(leak < 1e-3, "{} leaks while muted (solo={use_solo}): {leak}", cmd.code());
+
+                toggle(&mut p, false);
+                engine.render(&p, &mut buf);
+                assert!(peak(&buf) > 0.01, "{} did not return after unmute", cmd.code());
+            }
+        }
+    }
 }

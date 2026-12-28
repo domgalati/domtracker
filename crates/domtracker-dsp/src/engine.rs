@@ -23,9 +23,21 @@ pub struct AudioEngine {
     beat_pos: f64,
     preview_buf: Option<SampleBuffer>,
     preview_pos: f64,
+    /// Smoothed 0..1 mute/solo gain per track, applied after the Roller racks.
+    mute_gain: [f32; TRACK_COUNT],
     pub track_peaks: [f32; TRACK_COUNT],
     pub scope: [f32; SCOPE_LEN],
     scope_pos: usize,
+}
+
+/// Long enough to avoid a click, short enough to feel instant.
+const MUTE_FADE_SECS: f32 = 0.003;
+
+/// 1.0 if the track should be heard given every mute and solo, otherwise 0.0.
+fn mute_target(project: &Project, track: usize) -> f32 {
+    let mx = &project.mixer;
+    let soloed_out = mx.track_solo.contains(&true) && !mx.track_solo[track];
+    if mx.track_muted[track] || soloed_out { 0.0 } else { 1.0 }
 }
 
 impl AudioEngine {
@@ -41,6 +53,7 @@ impl AudioEngine {
             beat_pos: 0.0,
             preview_buf: None,
             preview_pos: 0.0,
+            mute_gain: [1.0; TRACK_COUNT],
             track_peaks: [0.0; TRACK_COUNT],
             scope: [0.0; SCOPE_LEN],
             scope_pos: 0,
@@ -58,6 +71,8 @@ impl AudioEngine {
 
     pub fn start_song(&mut self, project: &Project, start_row: usize) {
         self.beat_pos = 0.0;
+        // Start already muted rather than fading out, so soloed stems have no bleed at the top.
+        self.mute_gain = std::array::from_fn(|t| mute_target(project, t));
         for r in &mut self.roller {
             r.clear_all();
         }
@@ -68,6 +83,8 @@ impl AudioEngine {
 
     pub fn start_phrase(&mut self, project: &Project, track: usize, phrase: u8) {
         self.beat_pos = 0.0;
+        // Start already muted rather than fading out, so soloed stems have no bleed at the top.
+        self.mute_gain = std::array::from_fn(|t| mute_target(project, t));
         for r in &mut self.roller {
             r.clear_all();
         }
@@ -156,7 +173,8 @@ impl AudioEngine {
     /// Steps in 64-frame sub-blocks for tight tick accuracy and low overhead.
     pub fn render(&mut self, project: &Project, out: &mut [f32]) {
         let total_frames = out.len() / 2;
-        let any_solo = project.mixer.track_solo.iter().any(|&s| s);
+        let mute_targets: [f32; TRACK_COUNT] = std::array::from_fn(|t| mute_target(project, t));
+        let mute_step = 1.0 / (MUTE_FADE_SECS * self.sample_rate as f32);
         let avg_ticks = project.grooves[0].avg_ticks_per_line();
         let bpm = self.sequencer.bpm.max(40.0);
         let beats_per_sample = (bpm as f64) / (self.sample_rate as f64 * 60.0);
@@ -183,15 +201,18 @@ impl AudioEngine {
                 let mut rvb_r = 0.0f32;
 
                 for t in 0..TRACK_COUNT {
-                    let muted = project.mixer.track_muted[t]
-                        || (any_solo && !project.mixer.track_solo[t]);
-                    let gain = if muted {
-                        0.0
-                    } else {
-                        project.mixer.track_volume[t] as f32 / 255.0
-                    };
-                    let v = self.voices[t].next_frame(project, bpm, avg_ticks, gain);
-                    let rfx = self.roller[t].process_sample(v[0], v[1], bpm, self.beat_pos);
+                    let gain = project.mixer.track_volume[t] as f32 / 255.0;
+                    let mut v = self.voices[t].next_frame(project, bpm, avg_ticks, gain);
+                    let mut rfx = self.roller[t].process_sample(v[0], v[1], bpm, self.beat_pos);
+
+                    // Mute after the Roller: Stutter, Freeze and friends replay captured audio,
+                    // so silencing only their input would leave them sounding.
+                    let delta = mute_targets[t] - self.mute_gain[t];
+                    self.mute_gain[t] += delta.clamp(-mute_step, mute_step);
+                    let mute = self.mute_gain[t];
+                    for s in v[2..].iter_mut().chain(rfx.iter_mut()) {
+                        *s *= mute;
+                    }
 
                     let pk = rfx[0].abs().max(rfx[1].abs());
                     if pk > self.track_peaks[t] {
