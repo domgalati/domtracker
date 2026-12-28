@@ -141,6 +141,25 @@ impl AudioEngine {
                         beat_sync_lines,
                     );
                 }
+                SeqEvent::SampleResume {
+                    track,
+                    instrument,
+                    note,
+                    velocity,
+                    sample_offset,
+                    reverse,
+                    beat_sync_lines,
+                    ticks_in,
+                } => {
+                    self.voices[track].resume_sample(
+                        project,
+                        instrument,
+                        note,
+                        velocity,
+                        (sample_offset, reverse, beat_sync_lines),
+                        (ticks_in, bpm),
+                    );
+                }
                 SeqEvent::NoteOff { track } => self.voices[track].note_off(),
                 SeqEvent::SetPitch { track, note } => self.voices[track].set_pitch(note),
                 SeqEvent::SetVolume { track, volume } => self.voices[track].set_volume(volume),

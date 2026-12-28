@@ -2,9 +2,10 @@
 
 use crate::fx::{FxCmd, FxSlot};
 use crate::model::{
-    Project, CHAIN_STEPS, EMPTY_U8, FX_COLS, NOTE_OFF, PHRASE_STEPS, SONG_ROWS, TABLE_STEPS,
+    InstrumentKind, Project, CHAIN_STEPS, EMPTY_U8, FX_COLS, NOTE_OFF, PHRASE_STEPS, SONG_ROWS, TABLE_STEPS,
     TRACK_COUNT,
 };
+use crate::perform::{Bend, Sounding, StepPos, TICKS_PER_BAR, TRAIL_LEN};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlayMode {
@@ -24,6 +25,17 @@ pub enum SeqEvent {
         sample_offset: Option<u8>,
         reverse: Option<bool>,
         beat_sync_lines: Option<u16>,
+    },
+    /// Picks up a sample part-way through, `ticks_in` ticks after it was triggered.
+    SampleResume {
+        track: usize,
+        instrument: u8,
+        note: f32,
+        velocity: f32,
+        sample_offset: Option<u8>,
+        reverse: Option<bool>,
+        beat_sync_lines: Option<u16>,
+        ticks_in: u32,
     },
     NoteOff {
         track: usize,
@@ -102,6 +114,10 @@ pub struct TrackPlayhead {
     pub groove_step: usize,
     pub tick_in_step: u8,
     pub ticks_for_step: u8,
+    /// How PERFORM is bending this track right now, if it is.
+    pub bend: Option<Bend>,
+    /// Where the track would be without the bend. Same as the playhead when it isn't bent.
+    pub ghost: StepPos,
 }
 
 #[derive(Debug, Clone)]
@@ -138,6 +154,8 @@ struct TrackRuntime {
     table_divider: u8,
     table_tick_accum: u8,
     table_transpose: i8,
+    /// Row to play next instead of the following one. Past the last row means the next phrase.
+    hop_to: Option<u8>,
 }
 
 impl Default for TrackRuntime {
@@ -180,8 +198,36 @@ impl Default for TrackRuntime {
             table_divider: 1,
             table_tick_accum: 0,
             table_transpose: 0,
+            hop_to: None,
         }
     }
+}
+
+/// The bent copy of a track that is heard while the real one runs on silently.
+#[derive(Debug, Clone)]
+struct BentTrack {
+    bend: Bend,
+    step: usize,
+    pos: StepPos,
+    /// This step doesn't follow on from the last one, so a ringing sample has to jump too.
+    jumped: bool,
+    /// The steps leading up to the bend, newest first. Loops repeat a window of these.
+    trail: [StepPos; TRAIL_LEN],
+    runtime: TrackRuntime,
+    sounding: Sounding,
+}
+
+#[derive(Debug, Clone, Default)]
+struct PerformTrack {
+    wanted: Option<Bend>,
+    /// Set on every press so that even a tap shorter than one step is heard.
+    tapped: Option<Bend>,
+    regroup_at: Option<u64>,
+    trail: [StepPos; TRAIL_LEN],
+    sounding: Sounding,
+    bent: Option<BentTrack>,
+    /// The bend has just ended, so a ringing sample has to jump back to where it would be.
+    rejoining: bool,
 }
 
 pub struct Sequencer {
@@ -190,7 +236,11 @@ pub struct Sequencer {
     pub bpm: f32,
     sample_accum: f64,
     tracks: [TrackRuntime; TRACK_COUNT],
+    perform: [PerformTrack; TRACK_COUNT],
+    ghost_events: Vec<SeqEvent>, // reused so ghosts never allocate on the audio thread
     rng_state: u64,
+    /// Bent tracks roll their own dice, so performing never changes the song's own PRB results.
+    bend_rng_state: u64,
     pub global_tick: u64,
 }
 
@@ -202,7 +252,10 @@ impl Sequencer {
             bpm: 128.0,
             sample_accum: 0.0,
             tracks: std::array::from_fn(|_| TrackRuntime::default()),
+            perform: std::array::from_fn(|_| PerformTrack::default()),
+            ghost_events: Vec::with_capacity(64),
             rng_state: 0xD0A7_CAFE_1337_5EED,
+            bend_rng_state: 0x5EED_1337_CAFE_D0A7,
             global_tick: 0,
         }
     }
@@ -222,17 +275,60 @@ impl Sequencer {
     }
 
     pub fn playhead(&self, track: usize) -> TrackPlayhead {
-        self.tracks[track].head
+        let mut head = self.tracks[track].head;
+        let perf = &self.perform[track];
+        head.ghost = if head.active { perf.trail[0] } else { StepPos::of(&head) };
+        if let Some(b) = &perf.bent {
+            b.pos.put(&mut head);
+            head.bend = Some(b.bend);
+        }
+        head
     }
 
     pub fn playheads(&self) -> [TrackPlayhead; TRACK_COUNT] {
-        std::array::from_fn(|t| self.tracks[t].head)
+        std::array::from_fn(|t| self.playhead(t))
+    }
+
+    /// Bends a track from the next step, or with `None` sends it home. Ignored if it isn't playing.
+    pub fn set_bend(&mut self, track: usize, bend: Option<Bend>) {
+        if !self.tracks[track].head.active {
+            return;
+        }
+        let perf = &mut self.perform[track];
+        perf.wanted = bend;
+        if bend.is_some() {
+            perf.tapped = bend;
+            perf.regroup_at = None;
+        }
+    }
+
+    /// Leaves the tracks in `mask` bent, or sends them home if they all are already.
+    /// Returns whether they are now bent.
+    pub fn toggle_bend(&mut self, mask: u8, bend: Bend) -> bool {
+        let playing = |s: &Self, t: usize| mask & (1 << t) != 0 && s.tracks[t].head.active;
+        let engage =
+            (0..TRACK_COUNT).any(|t| playing(self, t) && self.perform[t].wanted != Some(bend));
+        for t in (0..TRACK_COUNT).filter(|t| mask & (1 << t) != 0) {
+            self.set_bend(t, engage.then_some(bend));
+        }
+        engage
+    }
+
+    /// Sends every bent track home together on the next bar.
+    pub fn regroup(&mut self) {
+        let bar = (self.global_tick / TICKS_PER_BAR + 1) * TICKS_PER_BAR;
+        for perf in &mut self.perform {
+            if perf.bent.is_some() || perf.wanted.is_some() || perf.tapped.is_some() {
+                perf.regroup_at = Some(bar);
+            }
+        }
     }
 
     pub fn stop(&mut self, out: &mut Vec<SeqEvent>) {
         self.mode = PlayMode::Stopped;
         for (t, tr) in self.tracks.iter_mut().enumerate() {
             tr.head.active = false;
+            self.perform[t] = PerformTrack::default();
             out.push(SeqEvent::NoteOff { track: t });
         }
     }
@@ -261,6 +357,7 @@ impl Sequencer {
                 }
             }
         }
+        self.reset_perform(project);
         self.process_tick(project, out);
     }
 
@@ -284,7 +381,17 @@ impl Sequencer {
         tr.head.phrase_row = 0;
         tr.head.tick_in_step = 0;
         tr.head.ticks_for_step = project.grooves[0].ticks_at(0);
+        self.reset_perform(project);
         self.process_tick(project, out);
+    }
+
+    fn reset_perform(&mut self, project: &Project) {
+        for (perf, tr) in self.perform.iter_mut().zip(&self.tracks) {
+            *perf = PerformTrack::default();
+            if tr.head.active {
+                perf.trail = StepPos::of(&tr.head).initial_trail(project);
+            }
+        }
     }
 
     /// Advances the sequencer by `frames` audio samples, emitting exact tick events.
@@ -322,9 +429,54 @@ impl Sequencer {
             if self.tracks[t].head.tick_in_step >= self.tracks[t].head.ticks_for_step {
                 self.tracks[t].head.tick_in_step = 0;
                 self.advance_step(project, t);
+                self.advance_bend(project, t, out);
             }
         }
         self.process_tick(project, out);
+    }
+
+    /// Starts, moves or ends a track's bend. Runs as the real track reaches a new step, which keeps
+    /// both on one clock.
+    fn advance_bend(&mut self, project: &Project, t: usize, out: &mut Vec<SeqEvent>) {
+        let tr = &self.tracks[t];
+        let perf = &mut self.perform[t];
+        if !tr.head.active || perf.regroup_at.is_some_and(|at| self.global_tick >= at) {
+            perf.wanted = None;
+            perf.tapped = None;
+            perf.regroup_at = None;
+        }
+        let Some(bend) = perf.tapped.take().or(perf.wanted) else {
+            if let Some(b) = perf.bent.take() {
+                b.sounding.morph_into(&perf.sounding, t, out);
+                perf.rejoining = true;
+            }
+            return;
+        };
+        let b = perf.bent.get_or_insert_with(|| BentTrack {
+            bend,
+            step: 0,
+            pos: perf.trail[0],
+            jumped: true,
+            trail: perf.trail,
+            runtime: tr.clone(),
+            sounding: perf.sounding,
+        });
+        if b.bend != bend {
+            b.bend = bend;
+            b.step = 0;
+        }
+        match bend {
+            Bend::Loop(len) => {
+                let len = (len as usize).clamp(1, TRAIL_LEN);
+                b.pos = b.trail[len - 1 - b.step % len];
+                b.jumped = b.step % len == 0;
+            }
+            Bend::Reverse => {
+                b.pos.step_back(self.mode, project, t);
+                b.jumped = true;
+            }
+        }
+        b.step += 1;
     }
 
     fn advance_step(&mut self, project: &Project, t: usize) {
@@ -333,7 +485,7 @@ impl Sequencer {
         let g = (tr.head.groove as usize).min(project.grooves.len() - 1);
         tr.head.ticks_for_step = project.grooves[g].ticks_at(tr.head.groove_step);
 
-        tr.head.phrase_row += 1;
+        tr.head.phrase_row = tr.hop_to.take().map_or(tr.head.phrase_row + 1, usize::from);
         if tr.head.phrase_row < PHRASE_STEPS {
             return;
         }
@@ -390,12 +542,129 @@ impl Sequencer {
             if !self.tracks[t].head.active {
                 continue;
             }
-            let tick = self.tracks[t].head.tick_in_step;
-            if tick == 0 {
-                self.process_step_start(project, t, out);
+            if self.tracks[t].head.tick_in_step == 0 {
+                let perf = &mut self.perform[t];
+                perf.trail.copy_within(0..TRAIL_LEN - 1, 1);
+                perf.trail[0] = StepPos::of(&self.tracks[t].head);
             }
-            self.process_continuous_tick(project, t, tick, out);
+            let Some(mut bent) = self.perform[t].bent.take() else {
+                let from = out.len();
+                self.process_track_tick(project, t, out);
+                let perf = &mut self.perform[t];
+                if std::mem::take(&mut perf.rejoining) && perf.sounding.note_on {
+                    let pos = perf.trail[0];
+                    self.resume_sample(project, t, pos, from, out);
+                }
+                self.perform[t].sounding.absorb(&out[from..]);
+                continue;
+            };
+
+            // The real track runs on as the ghost. Its tempo changes still count; its sound doesn't.
+            let mut ghost_events = std::mem::take(&mut self.ghost_events);
+            ghost_events.clear();
+            self.process_track_tick(project, t, &mut ghost_events);
+            self.perform[t].sounding.absorb(&ghost_events);
+            self.ghost_events = ghost_events;
+
+            let clock = self.tracks[t].head;
+            let bpm = self.bpm;
+            std::mem::swap(&mut self.tracks[t], &mut bent.runtime);
+            std::mem::swap(&mut self.rng_state, &mut self.bend_rng_state);
+            let head = &mut self.tracks[t].head;
+            bent.pos.put(head);
+            head.tick_in_step = clock.tick_in_step;
+            head.ticks_for_step = clock.ticks_for_step;
+            let from = out.len();
+            self.process_track_tick(project, t, out);
+            if clock.tick_in_step == 0 && bent.jumped {
+                self.resume_sample(project, t, bent.pos, from, out);
+            }
+            bent.sounding.absorb(&out[from..]);
+            std::mem::swap(&mut self.rng_state, &mut self.bend_rng_state);
+            std::mem::swap(&mut self.tracks[t], &mut bent.runtime);
+            self.bpm = bpm;
+            self.perform[t].bent = Some(bent);
         }
+    }
+
+    /// After a jump to `pos`, restarts the sample that would still be ringing there from an earlier
+    /// row. Without this, looping the middle of a long break would just let it play on.
+    /// Does nothing if the events since `from` already started or stopped a note.
+    fn resume_sample(
+        &self,
+        project: &Project,
+        t: usize,
+        mut pos: StepPos,
+        from: usize,
+        out: &mut Vec<SeqEvent>,
+    ) {
+        const MAX_STEPS_BACK: usize = 64;
+        let triggers = |e: &SeqEvent| matches!(e, SeqEvent::NoteOn { .. } | SeqEvent::NoteOff { .. });
+        if out[from..].iter().any(triggers) {
+            return;
+        }
+        let groove = &project.grooves[self.tracks[t].head.groove as usize];
+        let mut ticks_in = 0u32;
+        let mut found = None;
+        let (mut instrument, mut velocity) = (EMPTY_U8, EMPTY_U8);
+        for _ in 0..MAX_STEPS_BACK {
+            pos.step_back(self.mode, project, t);
+            let Some(phrase) = project.phrases.get(pos.phrase as usize) else { return };
+            let row = phrase.rows[pos.phrase_row];
+            let fx = |cmd: FxCmd| row.fx.iter().find(|f| f.cmd == cmd).map(|f| f.val);
+            if found.is_none() {
+                ticks_in += groove.ticks_at(pos.phrase_row) as u32;
+                if row.note == NOTE_OFF || fx(FxCmd::Kil).is_some() {
+                    return;
+                }
+                // Glides don't retrigger, and a note left to chance may not have played
+                let certain = fx(FxCmd::Prb).is_none_or(|p| p == 0xFF);
+                if row.note != EMPTY_U8 && certain && fx(FxCmd::Prt).is_none() {
+                    ticks_in = ticks_in.saturating_sub(fx(FxCmd::Del).unwrap_or(0) as u32);
+                    found = Some((row, pos));
+                }
+            }
+            if found.is_some() {
+                if instrument == EMPTY_U8 {
+                    instrument = row.instrument;
+                }
+                if velocity == EMPTY_U8 {
+                    velocity = row.velocity;
+                }
+                if instrument != EMPTY_U8 && velocity != EMPTY_U8 {
+                    break;
+                }
+            }
+        }
+        let Some((row, at)) = found else { return };
+        let is_sampler = project
+            .instruments
+            .get(instrument as usize)
+            .is_some_and(|i| i.kind == InstrumentKind::Sampler);
+        if !is_sampler {
+            return;
+        }
+        let transpose = project.chains.get(at.chain as usize).map_or(0, |c| c.rows[at.chain_row].transpose);
+        let fx = |cmd: FxCmd| row.fx.iter().find(|f| f.cmd == cmd).map(|f| f.val);
+        let resume = SeqEvent::SampleResume {
+            track: t,
+            instrument,
+            note: (row.note as i16 + transpose as i16).clamp(0, 127) as f32,
+            velocity: velocity.min(0x7F) as f32 / 127.0,
+            sample_offset: fx(FxCmd::Ofs),
+            reverse: fx(FxCmd::Rev).filter(|&v| v < 2).map(|v| v == 0),
+            beat_sync_lines: fx(FxCmd::Bsy).map(u16::from),
+            ticks_in,
+        };
+        out.insert(from, resume); // before this row's own FX
+    }
+
+    fn process_track_tick(&mut self, project: &Project, t: usize, out: &mut Vec<SeqEvent>) {
+        let tick = self.tracks[t].head.tick_in_step;
+        if tick == 0 {
+            self.process_step_start(project, t, out);
+        }
+        self.process_continuous_tick(project, t, tick, out);
     }
 
     fn process_step_start(&mut self, project: &Project, t: usize, out: &mut Vec<SeqEvent>) {
@@ -527,14 +796,7 @@ impl Sequencer {
             self.apply_fx_slot(project, t, fx, out);
         }
 
-        // Apply HOP at end of step setup (jumps phrase row for next step)
-        if let Some(target) = hop_target {
-            if (target as usize) < PHRASE_STEPS {
-                self.tracks[t].head.phrase_row = (target as usize).saturating_sub(1);
-            } else {
-                self.tracks[t].head.phrase_row = PHRASE_STEPS - 1;
-            }
-        }
+        self.tracks[t].hop_to = hop_target;
     }
 
     fn apply_fx_slot(

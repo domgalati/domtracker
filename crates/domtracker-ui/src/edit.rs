@@ -267,7 +267,7 @@ impl UiState {
             Button::Opt if self.held.shift => self.cycle_selection(),
             Button::Opt => self.copy_selection(project, false),
             Button::Edit => self.copy_selection(project, true),
-            Button::Alt | Button::Shift => {}
+            Button::Alt | Button::Shift | Button::Select => {}
         }
         true
     }
@@ -557,9 +557,10 @@ impl UiState {
         accepted
     }
 
-    /// Holding Shift+D-pad would fly through every screen, so only browser paging repeats there.
+    /// Holding Shift+D-pad or Select+D-pad would fly through every screen, so only browser paging repeats there.
     pub fn allows_repeat(&self) -> bool {
-        self.confirm.is_none() && (!self.held.shift || self.sample_browser.open)
+        self.confirm.is_none()
+            && (!(self.held.shift || self.held.select) || self.sample_browser.open)
     }
 }
 

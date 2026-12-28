@@ -1,4 +1,4 @@
-//! Direction B Renderer — Horizontal Tab Deck + Split Lookahead + Switchable Hardware Themes.
+//! Direction B Renderer — Split Lookahead + Switchable Hardware Themes.
 
 use braids_sys::SHAPE_NAMES;
 use domtracker_core::fx::{FxCategory, FxCmd, FxSlot};
@@ -13,6 +13,12 @@ use domtracker_dsp::wavsynth::WAVSYNTH_SHAPES;
 use crate::edit::{ConfirmKind, CONFIRM_HOLD_MS};
 use crate::framebuffer::{Color, Framebuffer, Theme, FB_H, FB_W};
 use crate::state::{BrowserMode, ProjectSubView, RenderMode, Screen, UiState};
+
+/// Height of the side panes, which start at y = 25 and end just above the hint line.
+pub(crate) const PANE_H: usize = 199;
+
+/// Spacing of the 16 rows on the grid screens.
+const ROW_H: usize = 11;
 
 fn format_hms(secs: u64) -> String {
     let h = secs / 3600;
@@ -47,13 +53,13 @@ fn draw_row_bg(
 ) {
     let y = y.saturating_sub(1);
     if row % 4 == 0 {
-        fb.blend_rect(x, y, w, 9, t.border, 95);
+        fb.blend_rect(x, y, w, 10, t.border, 95);
     }
     if is_playing {
-        fb.blend_rect(x, y, w, 9, t.green, 60);
+        fb.blend_rect(x, y, w, 10, t.green, 60);
     }
     if is_cursor {
-        fb.blend_rect(x, y, w, 9, t.accent, 38);
+        fb.blend_rect(x, y, w, 10, t.accent, 38);
     }
 }
 
@@ -147,9 +153,10 @@ impl UiState {
         fb.clear(t.bg);
 
         // 1. Full-width Header Bar (y = 0..20) with Background Waveform
-        self.render_header(fb, project, play_mode, scope, &t);
+        let any_bent = playheads.iter().any(|h| h.bend.is_some());
+        self.render_header(fb, project, play_mode, any_bent, scope, &t);
 
-        // 2. Main Split Workspace (y = 21..207)
+        // 2. Main Split Workspace (y = 21..224)
         match self.screen {
             Screen::Song => self.render_song(fb, project, playheads, peaks, &t),
             Screen::Chain => self.render_chain(fb, project, playheads, &t),
@@ -159,23 +166,26 @@ impl UiState {
             Screen::Groove => self.render_groove(fb, project, &t),
             Screen::Mixer => self.render_mixer(fb, project, peaks, &t),
             Screen::Project => self.render_project(fb, project, &t),
+            Screen::Perform => self.render_perform(fb, project, playheads, &t),
         }
 
-        // 3. Crisp Single-Line Context / Status Strip (y = 208..219)
-        fb.fill_rect(0, 208, FB_W, 1, t.border);
-        fb.fill_rect(0, 209, FB_W, 11, t.bg);
+        // 3. Crisp Single-Line Context / Status Strip (y = 227..239)
+        fb.fill_rect(0, 227, FB_W, 1, t.border);
+        fb.fill_rect(0, 228, FB_W, 12, t.bg);
         if self.status_ttl > 0 {
-            fb.draw_str_px(7, 211, &self.hint(&self.status_msg), t.accent, None);
+            fb.draw_str_px(7, 230, &self.hint(&self.status_msg), t.accent, None);
         } else if let Some(p) = self.render_cfg.progress {
-            fb.draw_str_px(7, 211, &format!("RENDERING {:3.0}%", p * 100.0), t.green, None);
-            fb.draw_blocks(100, 212, 35, p, 5, 5, t.green, t.border);
+            fb.draw_str_px(7, 230, &format!("RENDERING {:3.0}%", p * 100.0), t.green, None);
+            fb.draw_blocks(100, 231, 35, p, 5, 5, t.green, t.border);
         } else {
             let help = self.hint(&self.context_help(project));
-            fb.draw_str_px(7, 211, &help, t.dim, None);
+            fb.draw_str_px(7, 230, &help, t.dim, None);
         }
 
-        // 4. Direction B Horizontal Tab Deck (y = 220..240)
-        self.render_tab_bar(fb, &t);
+        // 4. Screen map while Select (or Shift on a keyboard) is held
+        if self.map_visible() {
+            self.render_map(fb, any_bent, &t);
+        }
     }
 
     fn render_header(
@@ -183,6 +193,7 @@ impl UiState {
         fb: &mut Framebuffer,
         project: &Project,
         play_mode: PlayMode,
+        any_bent: bool,
         scope: &[f32; SCOPE_LEN],
         t: &Theme,
     ) {
@@ -199,6 +210,7 @@ impl UiState {
             Screen::Groove => "GRV",
             Screen::Mixer => "MIX",
             Screen::Project => "PROJ",
+            Screen::Perform => "PERFORM",
         };
         let mut x_cur = 7usize;
         fb.draw_str_px(x_cur, 6, badge, t.on_accent, Some(t.accent));
@@ -253,6 +265,8 @@ impl UiState {
         // Right: symmetric 7px margin transport + BPM cluster
         let (play_tag, play_col, is_playing) = match play_mode {
             PlayMode::Stopped => ("STOP", t.dim, false),
+            // Latched tracks stay bent on other screens, so keep a reminder in view
+            _ if any_bent => ("BENT", t.accent, true),
             PlayMode::Song => ("PLAY", t.green, true),
             PlayMode::Chain { .. } => ("CHN", t.green, true),
             PlayMode::Phrase { .. } => ("PHR", t.green, true),
@@ -273,32 +287,6 @@ impl UiState {
         fb.draw_str_px(295, 6, "BPM", t.dim, None);
     }
 
-    fn render_tab_bar(&self, fb: &mut Framebuffer, t: &Theme) {
-        fb.fill_rect(0, 219, FB_W, 1, t.border);
-        fb.fill_rect(0, 220, FB_W, 20, t.panel);
-
-        const TABS: [(&str, Screen); 8] = [
-            ("PRJ", Screen::Project),
-            ("SNG", Screen::Song),
-            ("CHN", Screen::Chain),
-            ("PHR", Screen::Phrase),
-            ("INS", Screen::Instrument),
-            ("TBL", Screen::Table),
-            ("GRV", Screen::Groove),
-            ("MIX", Screen::Mixer),
-        ];
-
-        for (i, &(label, scr)) in TABS.iter().enumerate() {
-            let tx = 8 + i * 39;
-            if self.screen == scr {
-                fb.fill_rect(tx - 3, 223, 24, 13, t.accent);
-                fb.draw_str_px(tx, 226, label, t.on_accent, None);
-            } else {
-                fb.draw_str_px(tx, 226, label, t.dim, None);
-            }
-        }
-    }
-
     /// One-line help for the cursor position. At most 52 characters fit.
     fn context_help(&self, project: &Project) -> String {
         if self.selection.is_some() {
@@ -315,9 +303,9 @@ impl UiState {
                     return row.fx[fi].cmd.help().to_string();
                 }
                 if self.phrase_col == 0 {
-                    return "{E}+DPAD:NOTE  {O}+{E}:CLEAR/OFF  {S}+{O}:SELECT".to_string();
+                    return "{E}+DPAD:NOTE  {O}+{E}:CLEAR/OFF  {S}+{O}:BLOCK".to_string();
                 }
-                "{E}+DPAD:EDIT  {O}+{E}:CLEAR  {S}+{O}:SELECT".to_string()
+                "{E}+DPAD:EDIT  {O}+{E}:CLEAR  {S}+{O}:BLOCK".to_string()
             }
             Screen::Instrument => {
                 let inst = &project.instruments[self.inst_id as usize];
@@ -329,13 +317,14 @@ impl UiState {
                 }
                 "LT/RT:INST  {O}+LT/RT:+-16  {E}+DPAD:EDIT".to_string()
             }
+            Screen::Perform => "LT/RT:TRACK  UP/DN:MOVE  HOLD {E}:PLAY IT".to_string(),
             Screen::Mixer => "{E}+DPAD:LEVEL  {O}:MUTE  {S}+{O}:SOLO".to_string(),
-            Screen::Table => "{O}+DPAD:TABLE  {E}+DPAD:EDIT  {S}+{O}:SELECT".to_string(),
+            Screen::Table => "{O}+DPAD:TABLE  {E}+DPAD:EDIT  {S}+{O}:BLOCK".to_string(),
             Screen::Groove => "LT/RT:GROOVE  {E}+DPAD:TICKS".to_string(),
-            Screen::Chain => "{O}+DPAD:TRACK/ROW  {E}+DPAD:EDIT  {S}+{O}:SELECT".to_string(),
-            Screen::Song => "{E}+DPAD:EDIT  {O}+UP/DN:PAGE  {S}+{O}:SELECT".to_string(),
+            Screen::Chain => "{O}+DPAD:TRACK/ROW  {E}+DPAD:EDIT  {S}+{O}:BLOCK".to_string(),
+            Screen::Song => "{E}+DPAD:EDIT  {O}+UP/DN:PAGE  {S}+{O}:BLOCK".to_string(),
             Screen::Project => match self.project_sub {
-                ProjectSubView::Main => "{E}+DPAD:EDIT  {E}:OPEN/RUN  {S}+DPAD:SCREENS",
+                ProjectSubView::Main => "{E}+DPAD:EDIT  {E}:OPEN/RUN  HOLD {M}:MAP",
                 ProjectSubView::NameEdit => "UP/DN:CHAR  LT/RT:POS  {A}:DEL  {E}:OK  {O}:BACK",
                 ProjectSubView::ThemeView => "UP/DN:COLOR  LT/RT:R/G/B  {E}+DPAD:TUNE  {O}:BACK",
                 ProjectSubView::RenderView => "{E}+LT/RT:CHANGE  {E} ON START:EXPORT  {O}:BACK",
@@ -347,7 +336,7 @@ impl UiState {
 
     // --- Shared Lookahead Helpers ---
 
-    fn draw_split_pane(&self, fb: &mut Framebuffer, x: usize, y: usize, w: usize, h: usize, t: &Theme) {
+    pub(crate) fn draw_split_pane(&self, fb: &mut Framebuffer, x: usize, y: usize, w: usize, h: usize, t: &Theme) {
         fb.fill_rect(x, y, w, h, t.panel);
         fb.draw_rect_outline(x, y, w, h, t.border);
     }
@@ -479,7 +468,7 @@ impl UiState {
             if r >= SONG_ROWS {
                 break;
             }
-            let py = 40 + i * 10;
+            let py = 40 + i * ROW_H;
             draw_row_bg(fb, (6, py, 212), r, r == self.song_row, false, t);
             fb.draw_str_px(8, py, &format!("{:02X}", r), t.dim, None);
             for tr in 0..TRACK_COUNT {
@@ -502,8 +491,8 @@ impl UiState {
             }
         }
 
-        // Right Split Lookahead Pane (x=224..314, y=25..204): previews highlighted Chain!
-        self.draw_split_pane(fb, 224, 25, 90, 179, t);
+        // Right Split Lookahead Pane (x=224..314, y=25..224): previews highlighted Chain!
+        self.draw_split_pane(fb, 224, 25, 90, PANE_H, t);
         let cur_chain = project.song[self.song_row][self.song_track];
         if cur_chain == EMPTY_U8 {
             fb.draw_str_px(230, 31, "EMPTY CELL", t.dim, None);
@@ -582,7 +571,7 @@ impl UiState {
         fb.fill_rect(6, 36, 120, 1, t.border);
         let chain = &project.chains[self.chain_id as usize];
         for r in 0..CHAIN_STEPS {
-            let py = 40 + r * 10;
+            let py = 40 + r * ROW_H;
             let row = chain.rows[r];
             let playing = playheads
                 .iter()
@@ -609,7 +598,7 @@ impl UiState {
         }
 
         // Right Split Lookahead: live Phrase preview for highlighted chain row!
-        self.draw_split_pane(fb, 140, 25, 174, 179, t);
+        self.draw_split_pane(fb, 140, 25, 174, PANE_H, t);
         let ph_id = chain.rows[self.chain_row].phrase;
         if ph_id == EMPTY_U8 {
             fb.draw_str_px(148, 31, "NO PHRASE", t.dim, None);
@@ -620,8 +609,8 @@ impl UiState {
             fb.fill_rect(148, 41, 158, 1, t.border);
             let ph = &project.phrases[ph_id as usize];
             for r in 0..16 {
-                let py = 45 + r * 9;
-                if py + 8 > 200 {
+                let py = 45 + r * 11;
+                if py + 8 > 222 {
                     break;
                 }
                 let row = ph.rows[r];
@@ -669,7 +658,7 @@ impl UiState {
         let ph = &project.phrases[self.phrase_id as usize];
 
         for r in 0..PHRASE_STEPS {
-            let py = 40 + r * 10;
+            let py = 40 + r * ROW_H;
             let row = ph.rows[r];
             let playing = playheads
                 .iter()
@@ -731,8 +720,8 @@ impl UiState {
             }
         }
 
-        // Right Split Lookahead Pane (x=224..314, y=25..204): Instrument + Waveform/Env + FX card
-        self.draw_split_pane(fb, 224, 25, 90, 179, t);
+        // Right Split Lookahead Pane (x=224..314, y=25..224): Instrument + Waveform/Env + FX card
+        self.draw_split_pane(fb, 224, 25, 90, PANE_H, t);
         if let Some(inst_id) = self.resolve_phrase_instrument(project, self.phrase_id, self.phrase_row) {
             let inst = &project.instruments[inst_id as usize];
             fb.draw_str_px(230, 31, &format!("I{:02X} {}", inst_id, inst.name), t.cyan, None);
@@ -879,7 +868,7 @@ impl UiState {
         );
         fb.fill_rect(6, 35, 184, 1, t.border);
 
-        // Rows 9px apart, with a ruled gap and heading at the start of each group
+        // Rows 10px apart, with a ruled gap and heading at the start of each group
         let mut py = 38usize;
         for (i, (label, val)) in rows.iter().enumerate() {
             let group = match *label {
@@ -934,11 +923,11 @@ impl UiState {
                 fb.fill_rect(mid.min(pos), py + 2, mid.abs_diff(pos) + 1, 3, t.cyan);
                 fb.fill_rect(mid, py + 1, 1, 5, t.border_hi);
             }
-            py += 9;
+            py += 10;
         }
 
-        // Wider Right Split Lookahead Pane (x=198..314, y=25..204): Waveform / Synth Visualizer!
-        self.draw_split_pane(fb, 198, 25, 116, 179, t);
+        // Wider Right Split Lookahead Pane (x=198..314, y=25..224): Waveform / Synth Visualizer!
+        self.draw_split_pane(fb, 198, 25, 116, PANE_H, t);
         match inst.kind {
             InstrumentKind::Sampler => {
                 fb.draw_str_px(205, 31, "SAMPLE WAVE", t.green, None);
@@ -1011,7 +1000,7 @@ impl UiState {
         fb.fill_rect(6, 36, 212, 1, t.border);
         let tbl = &project.tables[self.table_id as usize];
         for r in 0..TABLE_STEPS {
-            let py = 40 + r * 10;
+            let py = 40 + r * ROW_H;
             let playing = playheads.iter().any(|p| p.active && p.table == self.table_id && p.table_row == r);
             draw_row_bg(fb, (6, py, 212), r, r == self.table_row, playing, t);
             let row = tbl.rows[r];
@@ -1037,7 +1026,7 @@ impl UiState {
             }
         }
 
-        self.draw_split_pane(fb, 224, 25, 90, 179, t);
+        self.draw_split_pane(fb, 224, 25, 90, PANE_H, t);
         fb.draw_str_px(230, 31, &format!("TABLE {:02X}", self.table_id), t.accent, None);
         fb.fill_rect(230, 41, 78, 1, t.border);
         fb.draw_str_px(230, 48, "USED BY", t.dim, None);
@@ -1071,7 +1060,7 @@ impl UiState {
         fb.fill_rect(6, 36, 180, 1, t.border);
         let g = &project.grooves[self.groove_id as usize];
         for r in 0..16 {
-            let py = 40 + r * 10;
+            let py = 40 + r * ROW_H;
             let is_cur = r == self.groove_row;
             draw_row_bg(fb, (6, py, 180), r, is_cur, false, t);
             fb.draw_str_px(8, py, &format!("{:X}", r), t.dim, None);
@@ -1091,7 +1080,7 @@ impl UiState {
                 fb.draw_blocks(64, py + 1, 16, g.steps[r] as f32 / 16.0, 5, 5, t.cyan, t.border);
             }
         }
-        self.draw_split_pane(fb, 198, 25, 116, 179, t);
+        self.draw_split_pane(fb, 198, 25, 116, PANE_H, t);
         fb.draw_str_px(205, 31, &format!("GROOVE {:02X}", self.groove_id), t.accent, None);
         fb.fill_rect(205, 41, 102, 1, t.border);
         fb.draw_str_px(205, 48, &format!("AVG {:.1} TK/L", g.avg_ticks_per_line()), t.fg, None);
@@ -1118,7 +1107,7 @@ impl UiState {
             let vol_blocks = ((project.mixer.track_volume[tr] as usize) * 16) / 255;
             let pk_blocks = ((peaks[tr].clamp(0.0, 1.0) * 16.0).round() as usize).min(16);
             for b in 0..16 {
-                let by = 160 - b * 7;
+                let by = 176 - b * 8;
                 let col = if b < pk_blocks {
                     if b >= 13 { t.red } else { t.green }
                 } else if b < vol_blocks {
@@ -1126,12 +1115,12 @@ impl UiState {
                 } else {
                     t.panel
                 };
-                fb.fill_rect(bx, by, 14, 5, col);
+                fb.fill_rect(bx, by, 14, 6, col);
             }
 
             fb.draw_str_px(
                 bx + 1,
-                174,
+                190,
                 &format!("{:02X}", project.mixer.track_volume[tr]),
                 if is_cur { t.on_accent } else { t.fg },
                 if is_cur { Some(t.accent) } else { None },
@@ -1150,11 +1139,11 @@ impl UiState {
             } else {
                 t.dim
             };
-            fb.draw_str_px(bx + 1, 186, &format!("{}{}", tr + 1, flag), fcol, None);
+            fb.draw_str_px(bx + 1, 203, &format!("{}{}", tr + 1, flag), fcol, None);
         }
 
         // Right Split Pane: Master + Send FX Controls
-        self.draw_split_pane(fb, 208, 25, 106, 179, t);
+        self.draw_split_pane(fb, 208, 25, 106, PANE_H, t);
         fb.draw_str_px(214, 31, "MASTER & FX", t.accent, None);
         fb.fill_rect(214, 41, 94, 1, t.border);
 
@@ -1167,7 +1156,7 @@ impl UiState {
             (13, "RVB DM", format!("{:02X}", project.mixer.reverb_damp), project.mixer.reverb_damp as f32 / 255.0),
         ];
         for (i, (idx, name, val, frac)) in fx_items.iter().enumerate() {
-            let py = 48 + i * 24;
+            let py = 50 + i * 28;
             let is_cur = self.mixer_col == *idx;
             fb.draw_str_px(214, py, name, t.dim, None);
             fb.draw_str_px(
@@ -1227,8 +1216,8 @@ impl UiState {
         }
 
         // Section 2: File Management
-        fb.draw_str_px(8, 74, "FILE MANAGEMENT", t.cyan, None);
-        fb.fill_rect(6, 83, 190, 1, t.border);
+        fb.draw_str_px(8, 81, "FILE MANAGEMENT", t.cyan, None);
+        fb.fill_rect(6, 90, 190, 1, t.border);
 
         let file_rows: [(usize, &str, String); 5] = [
             (3, "NAME", self.hint(&format!("{} [{{E}}]", project.name))),
@@ -1238,7 +1227,7 @@ impl UiState {
             (7, "NEW SONG", "BLANK PROJECT".to_string()),
         ];
         for (i, (idx, lbl, val)) in file_rows.iter().enumerate() {
-            let py = 87 + i * 11;
+            let py = 94 + i * 11;
             let is_cur = self.project_row == *idx;
             fb.draw_str_px(10, py, lbl, t.dim, None);
             fb.draw_str_px(
@@ -1251,8 +1240,8 @@ impl UiState {
         }
 
         // Section 3: Sub-Views & Utilities
-        fb.draw_str_px(8, 146, "UTILITIES", t.cyan, None);
-        fb.fill_rect(6, 155, 190, 1, t.border);
+        fb.draw_str_px(8, 160, "UTILITIES", t.cyan, None);
+        fb.fill_rect(6, 169, 190, 1, t.border);
 
         let util_rows: [(usize, &str, String); 4] = [
             (8, "THEME VIEW", format!("{} >", self.theme_id.name())),
@@ -1261,7 +1250,7 @@ impl UiState {
             (11, "QUIT", "EXIT TRACKER".to_string()),
         ];
         for (i, (idx, lbl, val)) in util_rows.iter().enumerate() {
-            let py = 158 + i * 11;
+            let py = 173 + i * 11;
             let is_cur = self.project_row == *idx;
             fb.draw_str_px(10, py, lbl, t.dim, None);
             fb.draw_str_px(
@@ -1279,8 +1268,8 @@ impl UiState {
             );
         }
 
-        // Right Split Lookahead Pane (x=202..314, y=25..204): Context-aware preview!
-        self.draw_split_pane(fb, 202, 25, 112, 179, t);
+        // Right Split Lookahead Pane (x=202..314, y=25..224): Context-aware preview!
+        self.draw_split_pane(fb, 202, 25, 112, PANE_H, t);
         match self.project_row {
             0..=2 => {
                 fb.draw_str_px(208, 31, "SONG GLOBALS", t.accent, None);
@@ -1452,7 +1441,7 @@ impl UiState {
         );
 
         // Right Split Pane: Live RGB bars & palette swatches
-        self.draw_split_pane(fb, 206, 25, 108, 179, t);
+        self.draw_split_pane(fb, 206, 25, 108, PANE_H, t);
         fb.draw_str_px(212, 31, "LIVE PREVIEW", t.accent, None);
         fb.fill_rect(212, 41, 96, 1, t.border);
 
@@ -1529,7 +1518,7 @@ impl UiState {
         }
 
         // Right Split Pane: Output & Active Stems summary
-        self.draw_split_pane(fb, 202, 25, 112, 179, t);
+        self.draw_split_pane(fb, 202, 25, 112, PANE_H, t);
         fb.draw_str_px(208, 31, "EXPORT TARGET", t.accent, None);
         fb.fill_rect(208, 41, 100, 1, t.border);
 
@@ -1591,7 +1580,7 @@ impl UiState {
         fb.draw_str_px(10, 156, "ON EVERY SAVE/BUNDLE", t.dim, None);
 
         // Right Split Pane: Song Footprint
-        self.draw_split_pane(fb, 202, 25, 112, 179, t);
+        self.draw_split_pane(fb, 202, 25, 112, PANE_H, t);
         fb.draw_str_px(208, 31, "SONG METRICS", t.accent, None);
         fb.fill_rect(208, 41, 100, 1, t.border);
 

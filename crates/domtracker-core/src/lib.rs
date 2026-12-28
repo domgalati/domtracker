@@ -1,6 +1,7 @@
 pub mod fx;
 pub mod io;
 pub mod model;
+pub mod perform;
 pub mod sequencer;
 
 #[cfg(test)]
@@ -122,5 +123,183 @@ mod tests {
         }
         assert_eq!(FxCmd::Aka.summary(), "AKAI STRETCH");
         assert_eq!(FxCmd::Aka.xy_labels(), Some(("CYC", "SPD")));
+    }
+
+    use super::model::TRACK_COUNT;
+    use super::perform::{Bend, StepPos};
+
+    const FRAMES_PER_TICK: usize = 1000;
+
+    /// The demo song plus the FX most likely to leak out of a bend, at exactly 1000 frames a tick.
+    fn perform_song() -> (Project, Sequencer) {
+        let mut p = create_demo_project(48000);
+        p.bpm = 120.0;
+        p.phrases[0].rows[4].fx[2] = FxSlot::new(FxCmd::Prb, 0x80);
+        p.phrases[0].rows[5].fx[1] = FxSlot::new(FxCmd::Stu, 0x30);
+        p.phrases[0].rows[5].fx[2] = FxSlot::new(FxCmd::Cru, 0x66);
+        p.phrases[0].rows[7].fx[1] = FxSlot::new(FxCmd::Fxo, 0x00);
+        (p, Sequencer::new(48000))
+    }
+
+    fn run_steps(seq: &mut Sequencer, p: &Project, steps: usize) -> Vec<SeqEvent> {
+        let mut ev = Vec::new();
+        seq.advance_frames(p, steps * 6 * FRAMES_PER_TICK, &mut ev);
+        ev
+    }
+
+    fn rows(seq: &mut Sequencer, p: &Project, track: usize, steps: usize) -> Vec<usize> {
+        (0..steps)
+            .map(|_| {
+                run_steps(seq, p, 1);
+                seq.playhead(track).phrase_row
+            })
+            .collect()
+    }
+
+    #[test]
+    fn released_bends_rejoin_the_song_as_if_nothing_happened() {
+        for bend in Bend::ALL {
+            let (p, mut plain) = perform_song();
+            let (_, mut played) = perform_song();
+            for seq in [&mut plain, &mut played] {
+                seq.start_song(&p, 0, &mut Vec::new());
+                run_steps(seq, &p, 6);
+            }
+            for t in 0..TRACK_COUNT {
+                played.set_bend(t, Some(bend));
+            }
+            run_steps(&mut plain, &p, 13);
+            run_steps(&mut played, &p, 13);
+            for t in 0..TRACK_COUNT {
+                played.set_bend(t, None);
+            }
+            run_steps(&mut plain, &p, 1);
+            run_steps(&mut played, &p, 1);
+            // Two full passes, including PRB rolls and latched FX
+            assert_eq!(run_steps(&mut plain, &p, 64), run_steps(&mut played, &p, 64), "{bend:?}");
+        }
+    }
+
+    #[test]
+    fn loops_repeat_the_last_steps_while_other_tracks_and_the_ghost_move_on() {
+        let (p, mut seq) = perform_song();
+        seq.start_song(&p, 0, &mut Vec::new());
+        run_steps(&mut seq, &p, 6); // now on row 6
+        seq.set_bend(0, Some(Bend::Loop(3)));
+        assert_eq!(rows(&mut seq, &p, 0, 7), [4, 5, 6, 4, 5, 6, 4]);
+        assert_eq!(seq.playhead(0).bend, Some(Bend::Loop(3)));
+        assert_eq!(seq.playhead(0).ghost.phrase_row, 13);
+        assert_eq!(seq.playhead(1).phrase_row, 13);
+        // Shortening the loop keeps the same material
+        seq.set_bend(0, Some(Bend::Loop(1)));
+        assert_eq!(rows(&mut seq, &p, 0, 2), [6, 6]);
+        seq.set_bend(0, None);
+        assert_eq!(rows(&mut seq, &p, 0, 2), [0, 1]);
+        assert_eq!(seq.playhead(0).bend, None);
+    }
+
+    #[test]
+    fn reverse_walks_back_through_phrases_and_wraps_the_song_block() {
+        let (p, mut seq) = perform_song();
+        seq.start_song(&p, 0, &mut Vec::new());
+        run_steps(&mut seq, &p, 17); // chain 0 is phrases 0 and 1: now phrase 1, row 1
+        assert_eq!((seq.playhead(0).phrase, seq.playhead(0).phrase_row), (1, 1));
+        seq.set_bend(0, Some(Bend::Reverse));
+        assert_eq!(rows(&mut seq, &p, 0, 3), [0, 15, 14]);
+        assert_eq!(seq.playhead(0).phrase, 0);
+        run_steps(&mut seq, &p, 15); // past the top of the song
+        assert_eq!((seq.playhead(0).phrase, seq.playhead(0).phrase_row), (1, 15));
+    }
+
+    #[test]
+    fn effects_latched_inside_a_loop_do_not_outlive_it() {
+        let (p, mut seq) = perform_song();
+        seq.start_song(&p, 0, &mut Vec::new());
+        run_steps(&mut seq, &p, 6); // STU and CRU went on at row 5; FXO is waiting at row 7
+        seq.set_bend(0, Some(Bend::Loop(2)));
+        run_steps(&mut seq, &p, 6);
+        seq.set_bend(0, None);
+        let ev = run_steps(&mut seq, &p, 1);
+        for cmd in [FxCmd::Stu, FxCmd::Cru] {
+            assert!(ev.contains(&SeqEvent::RollerFx { track: 0, cmd, val: 0 }), "{cmd:?} stuck on");
+        }
+    }
+
+    #[test]
+    fn regroup_brings_every_track_home_on_the_bar() {
+        let (p, mut seq) = perform_song();
+        seq.start_song(&p, 0, &mut Vec::new());
+        run_steps(&mut seq, &p, 5);
+        assert!(seq.toggle_bend(0b11, Bend::Loop(3)));
+        run_steps(&mut seq, &p, 4);
+        seq.regroup();
+        run_steps(&mut seq, &p, 6); // row 15, the last step of the bar
+        assert!(seq.playhead(0).bend.is_some() && seq.playhead(1).bend.is_some());
+        run_steps(&mut seq, &p, 1);
+        for t in 0..2 {
+            let h = seq.playhead(t);
+            assert_eq!((h.bend, h.phrase_row, StepPos::of(&h)), (None, 0, h.ghost));
+        }
+    }
+
+    #[test]
+    fn a_tap_shorter_than_a_step_still_plays_one() {
+        let (p, mut seq) = perform_song();
+        seq.start_song(&p, 0, &mut Vec::new());
+        run_steps(&mut seq, &p, 6);
+        seq.set_bend(0, Some(Bend::Loop(1)));
+        seq.set_bend(0, None);
+        assert_eq!(rows(&mut seq, &p, 0, 2), [6, 8]);
+        // Latching twice returns home, and stopping forgets every bend
+        assert!(seq.toggle_bend(1, Bend::Reverse));
+        assert!(!seq.toggle_bend(1, Bend::Reverse));
+        seq.toggle_bend(1, Bend::Reverse);
+        seq.stop(&mut Vec::new());
+        assert_eq!(seq.playhead(0).bend, None);
+        assert!(!seq.toggle_bend(1, Bend::Reverse), "nothing is playing");
+    }
+
+    #[test]
+    fn bends_jump_inside_a_ringing_break() {
+        // Track 4 is one long break, triggered only on row 0
+        let (p, mut seq) = perform_song();
+        let resumes = |seq: &mut Sequencer, steps: usize| -> Vec<Option<u32>> {
+            (0..steps)
+                .map(|_| {
+                    run_steps(seq, &p, 1).iter().find_map(|e| match e {
+                        SeqEvent::SampleResume { track: 3, instrument: 3, ticks_in, .. } => {
+                            Some(*ticks_in)
+                        }
+                        _ => None,
+                    })
+                })
+                .collect()
+        };
+        seq.start_song(&p, 0, &mut Vec::new());
+        assert_eq!(resumes(&mut seq, 6), [None; 6]); // untouched playback never jumps
+        seq.set_bend(3, Some(Bend::Loop(2)));
+        assert_eq!(resumes(&mut seq, 4), [Some(30), None, Some(30), None]); // rows 5, 6, 5, 6
+        seq.set_bend(3, None);
+        assert_eq!(resumes(&mut seq, 2), [Some(66), None]); // home on row 11
+        seq.set_bend(3, Some(Bend::Reverse));
+        assert_eq!(resumes(&mut seq, 3), [Some(66), Some(60), Some(54)]);
+    }
+
+    #[test]
+    fn hop_lands_on_its_target_row() {
+        for (target, after) in [(0x00, [3, 0, 1]), (0x01, [3, 1, 2]), (0x04, [3, 4, 5])] {
+            let (mut p, mut seq) = perform_song();
+            p.phrases[0].rows[3].fx[2] = FxSlot::new(FxCmd::Hop, target);
+            seq.start_song(&p, 0, &mut Vec::new());
+            run_steps(&mut seq, &p, 2);
+            assert_eq!(rows(&mut seq, &p, 0, 3), after, "HOP {target:02X}");
+            assert_eq!(seq.playhead(0).phrase, 0);
+        }
+        // Past the last row means the next phrase in the chain
+        let (mut p, mut seq) = perform_song();
+        p.phrases[0].rows[3].fx[2] = FxSlot::new(FxCmd::Hop, 0xFF);
+        seq.start_song(&p, 0, &mut Vec::new());
+        run_steps(&mut seq, &p, 4);
+        assert_eq!((seq.playhead(0).phrase, seq.playhead(0).phrase_row), (1, 0));
     }
 }

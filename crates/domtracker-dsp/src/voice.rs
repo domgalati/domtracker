@@ -2,7 +2,7 @@
 
 use braids_sys::{MacroOscillator, BLOCK_SIZE};
 use domtracker_core::model::{
-    BeatSyncMode, Instrument, InstrumentKind, ModDest, Project, SamplePlayMode,
+    BeatSyncMode, Instrument, InstrumentKind, ModDest, Project, SampleBuffer, SamplePlayMode,
 };
 
 use crate::components::{AhdEnv, DcBlocker, ModRuntime, StereoSvf};
@@ -352,6 +352,94 @@ impl Voice {
         ]
     }
 
+    /// How far playback moves through the sample per output frame. Negative in reverse.
+    #[inline]
+    fn sample_step(
+        &self,
+        inst: &Instrument,
+        buf: &SampleBuffer,
+        midi: f32,
+        bpm: f32,
+        avg_ticks_per_line: f32,
+    ) -> f64 {
+        let pitch_ratio = 2.0f64.powf(((midi - inst.base_note as f32) / 12.0) as f64);
+        let sync_lines = match self.beat_sync_override {
+            Some(0) => None,
+            Some(n) => Some(n),
+            None => {
+                if inst.beat_sync == BeatSyncMode::Repitch && inst.sync_lines > 0 {
+                    Some(inst.sync_lines)
+                } else {
+                    None
+                }
+            }
+        };
+
+        let base_step = if let Some(lines) = sync_lines {
+            Project::beat_sync_rate(buf.frames(), lines, bpm, avg_ticks_per_line, self.sample_rate)
+                as f64
+        } else {
+            (buf.sample_rate as f64) / (self.sample_rate as f64)
+        };
+        base_step * pitch_ratio * self.sample_dir
+    }
+
+    /// Plays a sample from where it would be `ticks_in` ticks after `note_on`. Keeps the FX
+    /// overrides of a voice already playing the same instrument.
+    pub fn resume_sample(
+        &mut self,
+        project: &Project,
+        instrument_id: u8,
+        note: f32,
+        velocity: f32,
+        (offset, reverse, beat_sync): (Option<u8>, Option<bool>, Option<u16>),
+        (ticks_in, bpm): (u32, f32),
+    ) {
+        let kept = (self.active && self.instrument_id == instrument_id as usize).then_some((
+            self.volume_override,
+            self.pan_override,
+            self.cutoff_override,
+            self.res_override,
+            self.chorus_override,
+            self.delay_override,
+            self.reverb_override,
+        ));
+        self.note_on(project, instrument_id, note, velocity, offset, reverse, beat_sync);
+        if let Some(k) = kept {
+            (
+                self.volume_override,
+                self.pan_override,
+                self.cutoff_override,
+                self.res_override,
+                self.chorus_override,
+                self.delay_override,
+                self.reverb_override,
+            ) = k;
+        }
+
+        let inst = &project.instruments[self.instrument_id];
+        let Some(buf) = inst.sample_slot.and_then(|s| project.samples.get(s as usize)) else {
+            return;
+        };
+        let elapsed = ticks_in as f64 * self.sample_rate as f64 * 60.0 / (bpm as f64 * 24.0);
+        let midi = self.effective_midi(inst, project.transpose);
+        let avg_ticks = project.grooves[0].avg_ticks_per_line();
+        let step = self.sample_step(inst, buf, midi, bpm, avg_ticks);
+        self.sample_pos += step * elapsed;
+        self.env.skip(elapsed);
+
+        // A ping-pong sample may have turned round several times by now
+        let last = (buf.frames().max(2) - 1) as f64;
+        if inst.play_mode == SamplePlayMode::PingPong && !(0.0..last).contains(&self.sample_pos) {
+            let folded = self.sample_pos.rem_euclid(2.0 * last);
+            let returning = folded >= last;
+            self.sample_pos = if returning { 2.0 * last - folded } else { folded };
+            if returning {
+                self.sample_dir = -self.sample_dir;
+            }
+        }
+    }
+
     #[inline]
     fn render_sampler_frame(
         &mut self,
@@ -375,37 +463,22 @@ impl Voice {
             return (0.0, 0.0);
         }
 
-        // Compute playback step per output sample
-        let pitch_ratio = 2.0f64.powf(((midi - inst.base_note as f32) / 12.0) as f64);
-        let sync_lines = match self.beat_sync_override {
-            Some(0) => None,
-            Some(n) => Some(n),
-            None => {
-                if inst.beat_sync == BeatSyncMode::Repitch && inst.sync_lines > 0 {
-                    Some(inst.sync_lines)
-                } else {
-                    None
-                }
-            }
-        };
+        let mut step = self.sample_step(inst, buf, midi, bpm, avg_ticks_per_line);
 
-        let base_step = if let Some(lines) = sync_lines {
-            Project::beat_sync_rate(frames, lines, bpm, avg_ticks_per_line, self.sample_rate) as f64
-        } else {
-            (buf.sample_rate as f64) / (self.sample_rate as f64)
-        };
-        let step = base_step * pitch_ratio * self.sample_dir;
-
-        // Bounds check
+        // Only the end being played towards counts: reversed samples start on the last frame
         let pos = self.sample_pos;
-        if pos < 0.0 || pos >= (frames - 1) as f64 {
+        let last = (frames - 1) as f64;
+        let ended = if self.sample_dir < 0.0 { pos < 0.0 } else { pos >= last };
+        if ended {
             match inst.play_mode {
                 SamplePlayMode::FwdLoop => {
                     self.sample_pos = pos.rem_euclid(frames as f64);
                 }
                 SamplePlayMode::PingPong => {
+                    let end = if self.sample_dir < 0.0 { 0.0 } else { last };
+                    self.sample_pos = (2.0 * end - pos).clamp(0.0, last);
                     self.sample_dir = -self.sample_dir;
-                    self.sample_pos = pos.clamp(0.0, (frames - 1) as f64);
+                    step = -step;
                 }
                 SamplePlayMode::Forward | SamplePlayMode::Reverse => {
                     self.active = false;
@@ -423,5 +496,85 @@ impl Voice {
 
         self.sample_pos += step;
         (l, r)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use domtracker_core::io::create_demo_project;
+
+    #[test]
+    fn a_resumed_sample_matches_one_that_really_played() {
+        const SR: u32 = 48000;
+        const BPM: f32 = 125.0; // exactly 960 frames per tick
+        let mut p = create_demo_project(SR);
+        for mode in [
+            SamplePlayMode::Forward,
+            SamplePlayMode::Reverse,
+            SamplePlayMode::FwdLoop,
+            SamplePlayMode::PingPong,
+        ] {
+            for decay in [0xFF, 0x80] {
+                for ticks in [2u32, 30, 130, 250] {
+                    p.instruments[3].play_mode = mode;
+                    p.instruments[3].env_decay = decay;
+                    let mut played = Voice::new(SR);
+                    played.note_on(&p, 3, 60.0, 1.0, None, None, None);
+                    for _ in 0..ticks * 960 {
+                        played.next_frame(&p, BPM, 6.0, 1.0);
+                    }
+                    let mut resumed = Voice::new(SR);
+                    resumed.resume_sample(&p, 3, 60.0, 1.0, (None, None, None), (ticks, BPM));
+                    let what = format!("{mode:?} decay {decay:X} after {ticks} ticks");
+                    // One more frame lets a finished one-shot notice that it has ended
+                    played.next_frame(&p, BPM, 6.0, 1.0);
+                    resumed.next_frame(&p, BPM, 6.0, 1.0);
+                    assert_eq!(played.active, resumed.active, "{what}");
+                    if played.active {
+                        let off = (played.sample_pos - resumed.sample_pos).abs();
+                        assert!(off < 8.0, "{what}: {off} frames out");
+                        assert_eq!(played.sample_dir, resumed.sample_dir, "{what}");
+                        let (a, b) = (played.env.next(), resumed.env.next());
+                        assert!((a - b).abs() < 0.01, "{what}: envelope {a} vs {b}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reversed_samples_are_heard() {
+        let mut p = create_demo_project(48000);
+        for (mode, rev_fx) in [
+            (SamplePlayMode::Reverse, None),
+            (SamplePlayMode::Forward, Some(true)),
+            (SamplePlayMode::FwdLoop, Some(true)),
+            (SamplePlayMode::PingPong, Some(true)),
+        ] {
+            p.instruments[3].play_mode = mode;
+            let mut v = Voice::new(48000);
+            v.note_on(&p, 3, 60.0, 1.0, None, rev_fx, None);
+            let start = v.sample_pos;
+            let peak = (0..48000)
+                .map(|_| v.next_frame(&p, 125.0, 6.0, 1.0)[0].abs())
+                .fold(0.0f32, f32::max);
+            assert!(peak > 0.05, "{mode:?}: peak {peak}");
+            assert!(v.sample_pos < start - 40000.0, "{mode:?} did not run backwards");
+        }
+    }
+
+    #[test]
+    fn a_resumed_ping_pong_sample_has_turned_round_at_each_end() {
+        let mut p = create_demo_project(48000);
+        p.instruments[3].play_mode = SamplePlayMode::PingPong;
+        let last = (p.samples[0].frames() - 1) as f64;
+        // The break is synced to 96 ticks, so it turns round at 96 and again at 192
+        for (ticks, at, dir) in [(24, 0.25, 1.0), (120, 0.75, -1.0), (216, 0.25, 1.0)] {
+            let mut v = Voice::new(48000);
+            v.resume_sample(&p, 3, 60.0, 1.0, (None, None, None), (ticks, 125.0));
+            assert!((v.sample_pos / last - at).abs() < 0.001, "{ticks}: {}", v.sample_pos / last);
+            assert_eq!(v.sample_dir, dir, "{ticks}");
+        }
     }
 }

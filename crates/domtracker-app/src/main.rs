@@ -13,7 +13,8 @@ use std::time::Instant;
 use domtracker_core::io::{
     bundle_project, create_demo_project, load_project, load_wav, save_project, write_wav_stereo_i16,
 };
-use domtracker_core::model::{BeatSyncMode, InstrumentKind, Project};
+use domtracker_core::model::{BeatSyncMode, InstrumentKind, Project, TRACK_COUNT};
+use domtracker_core::perform::Bend;
 use domtracker_core::sequencer::PlayMode;
 use domtracker_dsp::engine::AudioEngine;
 use domtracker_ui::edit::DpadRepeat;
@@ -69,6 +70,7 @@ fn map_scancode(sc: i32) -> Option<Button> {
         SCANCODE_LSHIFT | SCANCODE_RSHIFT | SCANCODE_Q => Some(Button::Shift),
         SCANCODE_SPACE | SCANCODE_RETURN => Some(Button::Play),
         SCANCODE_LCTRL | SCANCODE_RCTRL | SCANCODE_W => Some(Button::Alt),
+        SCANCODE_TAB => Some(Button::Select),
         _ => None,
     }
 }
@@ -84,6 +86,7 @@ fn map_controller_button(btn: u8) -> Option<Button> {
         CTRL_LEFTSHOULDER | CTRL_X => Some(Button::Shift),
         CTRL_START => Some(Button::Play),
         CTRL_RIGHTSHOULDER | CTRL_Y => Some(Button::Alt),
+        CTRL_BACK => Some(Button::Select),
         _ => None,
     }
 }
@@ -92,13 +95,14 @@ fn map_controller_button(btn: u8) -> Option<Button> {
 /// when SDL's built-in GameControllerDB doesn't recognize the controller name.
 fn map_raw_joy_button(btn: u8) -> Option<Button> {
     match btn {
-        // TrimUI Brick (Knulli es_input.cfg): B=4, A=5, L1=8, R1=9, START=13
+        // TrimUI Brick (Knulli es_input.cfg): B=4, A=5, L1=8, R1=9, SELECT=12, START=13
         // Also support standard 0=A, 1=B, 4=L1, 5=R1, 7=START on generic USB pads via SDL_GameController
         5 => Some(Button::Edit),
         4 => Some(Button::Opt),
         8 | 6 => Some(Button::Shift),
         9 | 7 => Some(Button::Alt),
-        13 | 12 => Some(Button::Play),
+        12 => Some(Button::Select),
+        13 => Some(Button::Play),
         _ => None,
     }
 }
@@ -200,6 +204,32 @@ fn apply_ui_action(
         UiAction::StopPreview => {
             let mut g = shared.lock().unwrap();
             g.engine.stop_preview();
+        }
+        UiAction::Bend { mask, bend } => {
+            let mut g = shared.lock().unwrap();
+            let seq = &mut g.engine.sequencer;
+            if seq.mode == PlayMode::Stopped {
+                if bend.is_some() {
+                    ui.set_status("PRESS {P} FIRST, THEN BEND THE TRACKS");
+                }
+                return;
+            }
+            for t in (0..TRACK_COUNT).filter(|t| mask & (1 << t) != 0) {
+                seq.set_bend(t, bend);
+            }
+        }
+        UiAction::ToggleBend { mask, bend } => {
+            let mut g = shared.lock().unwrap();
+            let seq = &mut g.engine.sequencer;
+            if seq.mode == PlayMode::Stopped {
+                ui.set_status("PRESS {P} FIRST, THEN BEND THE TRACKS");
+            } else {
+                seq.toggle_bend(mask, bend);
+            }
+        }
+        UiAction::Regroup => {
+            shared.lock().unwrap().engine.sequencer.regroup();
+            ui.set_status("REGROUP ON THE NEXT BAR");
         }
         UiAction::LoadWav { instrument, path } => match load_wav(&path) {
             Ok(sample) => {
@@ -397,8 +427,11 @@ fn dispatch_button(
     {
         let snap = ui_project.clone();
         let mut g = shared.lock().unwrap();
+        // Only when the song's tempo was edited, or every button press would undo TMP commands
+        if snap.bpm != g.project.bpm {
+            g.engine.sequencer.bpm = snap.bpm;
+        }
         g.project = snap;
-        g.engine.sequencer.bpm = g.project.bpm;
     }
     apply_ui_action(action, ui_project, shared, project_path, ui, export, running);
 }
@@ -511,6 +544,16 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
     shot("chain", &|u, _| u.screen = Screen::Chain)?;
     shot("mixer", &|u, _| u.screen = Screen::Mixer)?;
     shot("groove", &|u, _| u.screen = Screen::Groove)?;
+    shot("map_phrase", &|u, p| {
+        u.screen = Screen::Phrase;
+        u.set_button(Button::Select, true, p);
+    })?;
+    shot("map_mixer", &|u, p| {
+        u.screen = Screen::Chain;
+        u.set_button(Button::Select, true, p);
+        u.set_button(Button::Down, true, p);
+    })?;
+    shot("perform_idle", &|u, _| u.screen = Screen::Perform)?;
     shot("confirm", &|u, p| {
         (u.screen, u.project_row, u.dirty) = (Screen::Project, 7, true);
         tap(u, p, &[Button::Edit]);
@@ -522,6 +565,26 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
         u.project_sub = ProjectSubView::RenderView;
         u.render_cfg.progress = Some(0.43);
     })?;
+
+    // PERFORM with tracks bent away from their ghosts
+    let mut live = AudioEngine::new(SAMPLE_RATE);
+    live.start_song(project, 0);
+    let step = (SAMPLE_RATE as f32 * 15.0 / project.bpm) as usize;
+    live.render(project, &mut vec![0.0; step * 6 * 2]);
+    live.sequencer.set_bend(0, Some(Bend::Loop(3)));
+    live.sequencer.set_bend(2, Some(Bend::Loop(1)));
+    live.sequencer.set_bend(3, Some(Bend::Reverse));
+    live.render(project, &mut vec![0.0; step * 5 * 2]);
+    let mut ui_prf = UiState { screen: Screen::Perform, status_ttl: 0, ..Default::default() };
+    ui_prf.song_track = 3;
+    ui_prf.perform.group = 0b1101;
+    ui_prf.perform.move_idx = 2;
+    ui_prf.pad_hints = true;
+    ui_prf.render(&mut fb, project, live.sequencer.mode, &live.playheads(), &live.track_peaks, &live.scope);
+    write_ppm(&dir.join("perform.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
+    ui_prf.pad_hints = false;
+    ui_prf.render(&mut fb, project, live.sequencer.mode, &live.playheads(), &live.track_peaks, &live.scope);
+    write_ppm(&dir.join("perform_keys.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
 
     // 5. Revamped Project Hub + Sub-Views (Theme, Render, Time Stats)
     let mut ui_prj = UiState::default();

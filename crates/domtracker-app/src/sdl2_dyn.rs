@@ -49,6 +49,7 @@ pub const SCANCODE_X: i32 = 27;
 pub const SCANCODE_Z: i32 = 29;
 pub const SCANCODE_RETURN: i32 = 40;
 pub const SCANCODE_ESCAPE: i32 = 41;
+pub const SCANCODE_TAB: i32 = 43;
 pub const SCANCODE_SPACE: i32 = 44;
 pub const SCANCODE_RIGHT: i32 = 79;
 pub const SCANCODE_LEFT: i32 = 80;

@@ -7,9 +7,11 @@ use domtracker_core::model::{
     InstrumentKind, Project, CHAIN_STEPS, EMPTY_U8, INSTRUMENT_COUNT, NOTE_OFF, PHRASE_STEPS,
     TABLE_STEPS, TRACK_COUNT,
 };
+use domtracker_core::perform::Bend;
 
 use crate::edit::{Clipboard, Confirm, History, Selection};
 use crate::framebuffer::{Color, Theme, ThemeId};
+use crate::perform::PerformState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
@@ -22,6 +24,7 @@ pub enum Button {
     Shift, // M8 SHIFT / L1
     Play,  // M8 PLAY  / Start
     Alt,   // R1 (Clone / Audition / Quick action)
+    Select, // Hold for the screen map
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -35,6 +38,7 @@ pub struct ButtonState {
     pub shift: bool,
     pub play: bool,
     pub alt: bool,
+    pub select: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +51,7 @@ pub enum Screen {
     Table,
     Groove,
     Mixer,
+    Perform,
 }
 
 impl Screen {
@@ -60,6 +65,7 @@ impl Screen {
             Screen::Table => "TABLE",
             Screen::Groove => "GROOVE",
             Screen::Mixer => "MIXER",
+            Screen::Perform => "PERFORM",
         }
     }
 }
@@ -217,6 +223,12 @@ pub enum UiAction {
     PreviewWav { path: PathBuf },
     LoadWav { instrument: u8, path: PathBuf },
     StopPreview,
+    /// Bend the tracks in `mask`, or with no `bend` send them home.
+    Bend { mask: u8, bend: Option<Bend> },
+    /// Leave tracks bent hands-free, or send them home if they already are.
+    ToggleBend { mask: u8, bend: Bend },
+    /// Send every bent track home on the next bar.
+    Regroup,
     SaveProject,
     LoadProject,
     LoadProjectFile { path: PathBuf },
@@ -237,6 +249,10 @@ pub enum UiAction {
 
 pub struct UiState {
     pub screen: Screen,
+    /// Column of the screen map we are in, for screens wider than one (see map.rs)
+    pub map_col: usize,
+    /// How long Shift has been held on a keyboard, while that may show the map
+    pub map_peek: Option<u32>,
     pub theme_id: ThemeId,
     pub custom_theme: Theme,
     pub held: ButtonState,
@@ -264,6 +280,8 @@ pub struct UiState {
     pub groove_row: usize,
     // Mixer view
     pub mixer_col: usize, // 0..7 = tracks, 8..13 = master/fx
+    // Perform view (see perform.rs); its track cursor is `song_track`
+    pub perform: PerformState,
     // Project view & sub-views
     pub project_row: usize,
     pub project_sub: ProjectSubView,
@@ -431,6 +449,8 @@ impl Default for UiState {
     fn default() -> Self {
         Self {
             screen: Screen::Song,
+            map_col: 0,
+            map_peek: None,
             theme_id: ThemeId::Wave,
             custom_theme: ThemeId::Wave.palette(),
             held: ButtonState::default(),
@@ -451,6 +471,7 @@ impl Default for UiState {
             groove_id: 0,
             groove_row: 0,
             mixer_col: 0,
+            perform: PerformState::default(),
             project_row: 0,
             project_sub: ProjectSubView::Main,
             name_editor: NameEditorState::default(),
@@ -471,7 +492,7 @@ impl Default for UiState {
             dirty: false,
             edit_rev: 0,
             pad_hints: false,
-            status_msg: "{P}:PLAY  {S}+DPAD:SCREENS  {E}:EDIT".to_string(),
+            status_msg: "{P}:PLAY  HOLD {M}:MAP  {E}:EDIT".to_string(),
             status_ttl: 300,
             fx_picker: FxPickerState::default(),
             sample_browser: SampleBrowserState::default(),
@@ -486,14 +507,14 @@ impl UiState {
     }
 
     /// Fills in the button names of the current input device. Hints name buttons by role:
-    /// {E}dit, {O}pt, {S}hift, {P}lay and {A}lt.
+    /// {E}dit, {O}pt, {S}hift, {P}lay, {A}lt and {M}ap.
     pub fn hint(&self, s: &str) -> String {
         let names = if self.pad_hints {
-            ["A", "B", "L1", "START", "R1"]
+            ["A", "B", "L1", "START", "R1", "SELECT"]
         } else {
-            ["Z", "X", "SHIFT", "SPACE", "CTRL"]
+            ["Z", "X", "SHIFT", "SPACE", "CTRL", "SHIFT"]
         };
-        ["{E}", "{O}", "{S}", "{P}", "{A}"]
+        ["{E}", "{O}", "{S}", "{P}", "{A}", "{M}"]
             .iter()
             .zip(names)
             .fold(s.to_string(), |acc, (token, name)| acc.replace(token, name))
@@ -502,6 +523,7 @@ impl UiState {
     /// Advances timers. Returns the action of a dialog whose hold just completed.
     pub fn tick_frame(&mut self, dt_ms: u32) -> UiAction {
         self.status_ttl = self.status_ttl.saturating_sub(1);
+        self.map_peek = self.map_peek.map(|ms| ms.saturating_add(dt_ms));
         self.tick_confirm(dt_ms)
     }
 
@@ -516,11 +538,24 @@ impl UiState {
             Button::Shift => self.held.shift = down,
             Button::Play => self.held.play = down,
             Button::Alt => self.held.alt = down,
+            Button::Select => self.held.select = down,
+        }
+        self.track_map_peek(btn, down);
+        if btn == Button::Edit && !down && self.perform.held != 0 {
+            return self.perform_release();
         }
         if self.confirm.is_some() {
             return self.confirm_button(btn, down);
         }
         // Undo / redo swap whole snapshots, so they must not be recorded as edits themselves.
+        if down && self.map_press(btn, project) {
+            return UiAction::None;
+        }
+        if down && self.screen == Screen::Perform {
+            if let Some(action) = self.perform_press(btn) {
+                return action;
+            }
+        }
         let modal = self.sample_browser.open
             || self.fx_picker.open
             || (self.screen == Screen::Project && self.project_sub != ProjectSubView::Main);
@@ -939,7 +974,6 @@ impl UiState {
             }
             if self.held.shift && matches!(btn, Button::Left | Button::Right | Button::Up | Button::Down)
             {
-                self.project_sub = ProjectSubView::Main;
                 self.navigate_screen(btn, project);
                 return UiAction::None;
             }
@@ -1133,70 +1167,6 @@ impl UiState {
         if kind == InstrumentKind::Sampler { 17 } else { 16 }
     }
 
-    fn navigate_screen(&mut self, dir: Button, project: &Project) {
-        // Horizontal tab deck order: PRJ <-> SNG <-> CHN <-> PHR <-> INS <-> TBL <-> GRV <-> MIX
-        self.screen = match (self.screen, dir) {
-            (Screen::Project, Button::Right) => Screen::Song,
-            (Screen::Project, Button::Down) => Screen::Song,
-
-            (Screen::Song, Button::Left) => Screen::Project,
-            (Screen::Song, Button::Right) => {
-                let c = project.song[self.song_row][self.song_track];
-                if c != EMPTY_U8 {
-                    self.chain_id = c;
-                }
-                Screen::Chain
-            }
-            (Screen::Song, Button::Up) => Screen::Project,
-            (Screen::Song, Button::Down) => Screen::Mixer,
-
-            (Screen::Chain, Button::Left) => Screen::Song,
-            (Screen::Chain, Button::Right) => {
-                let ph = project.chains[self.chain_id as usize].rows[self.chain_row].phrase;
-                if ph != EMPTY_U8 {
-                    self.phrase_id = ph;
-                }
-                Screen::Phrase
-            }
-            (Screen::Chain, Button::Up) => Screen::Project,
-            (Screen::Chain, Button::Down) => Screen::Mixer,
-
-            (Screen::Phrase, Button::Left) => Screen::Chain,
-            (Screen::Phrase, Button::Right) => {
-                let row = project.phrases[self.phrase_id as usize].rows[self.phrase_row];
-                if row.instrument != EMPTY_U8 && (row.instrument as usize) < INSTRUMENT_COUNT {
-                    self.inst_id = row.instrument;
-                }
-                Screen::Instrument
-            }
-            (Screen::Phrase, Button::Up) => Screen::Groove,
-            (Screen::Phrase, Button::Down) => Screen::Mixer,
-
-            (Screen::Instrument, Button::Left) => Screen::Phrase,
-            (Screen::Instrument, Button::Right) => {
-                let tbl = project.instruments[self.inst_id as usize].default_table;
-                if tbl != EMPTY_U8 {
-                    self.table_id = tbl;
-                }
-                Screen::Table
-            }
-            (Screen::Instrument, Button::Up) => Screen::Groove,
-            (Screen::Instrument, Button::Down) => Screen::Mixer,
-
-            (Screen::Table, Button::Left) => Screen::Instrument,
-            (Screen::Table, Button::Right) => Screen::Groove,
-            (Screen::Table, Button::Down) => Screen::Mixer,
-
-            (Screen::Groove, Button::Left) => Screen::Table,
-            (Screen::Groove, Button::Right) => Screen::Mixer,
-            (Screen::Groove, Button::Down) => Screen::Phrase,
-
-            (Screen::Mixer, Button::Left) => Screen::Groove,
-            (Screen::Mixer, Button::Up) => Screen::Song,
-            (s, _) => s,
-        };
-    }
-
     fn move_cursor(&mut self, dx: i32, dy: i32, project: &Project) {
         match self.screen {
             Screen::Song => {
@@ -1234,6 +1204,7 @@ impl UiState {
             Screen::Project => {
                 self.project_row = (self.project_row as i32 + dy).clamp(0, 11) as usize;
             }
+            Screen::Perform => {} // see perform_press
         }
     }
 
@@ -1343,6 +1314,7 @@ impl UiState {
                     note: self.last_note,
                 };
             }
+            Screen::Perform => {} // see perform_press
             Screen::Project => match self.project_row {
                 3 => {
                     self.name_editor.start(&project.name);
@@ -1605,6 +1577,7 @@ impl UiState {
                 }
                 _ => {}
             },
+            Screen::Perform => {} // see perform_press
             Screen::Project => match self.project_row {
                 0 => {
                     let delta = if coarse { sign as f32 * 10.0 } else { sign as f32 };

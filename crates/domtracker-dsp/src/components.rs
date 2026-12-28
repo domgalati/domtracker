@@ -118,6 +118,9 @@ pub struct AhdEnv {
 }
 
 impl AhdEnv {
+    /// A decay this quiet counts as finished.
+    const SILENT: f32 = 0.0005;
+
     pub fn new(sample_rate: u32) -> Self {
         Self {
             stage: EnvStage::Idle,
@@ -144,6 +147,31 @@ impl AhdEnv {
         let decay_secs = 0.015 + ((decay as f32) / 255.0).powi(2) * 3.5;
         self.decay_mul = (-6.9 / (decay_secs * sr).max(1.0)).exp();
         self.stage = EnvStage::Attack;
+    }
+
+    /// Jumps ahead as if `frames` had passed since the trigger.
+    pub fn skip(&mut self, frames: f64) {
+        let after_attack = frames - (1.0 / self.attack_inc) as f64;
+        if after_attack < 0.0 {
+            self.level = frames as f32 * self.attack_inc;
+            return;
+        }
+        let into_decay = after_attack - self.hold_remaining as f64;
+        self.level = 1.0;
+        if into_decay < 0.0 {
+            self.stage = EnvStage::Hold;
+            self.hold_remaining = -into_decay as u32;
+        } else {
+            self.stage = EnvStage::Decay;
+            self.hold_remaining = 0;
+            if !self.sustain {
+                self.level = (self.decay_mul as f64).powf(into_decay) as f32;
+                if self.level < Self::SILENT {
+                    self.level = 0.0;
+                    self.stage = EnvStage::Idle;
+                }
+            }
+        }
     }
 
     pub fn release(&mut self) {
@@ -183,7 +211,7 @@ impl AhdEnv {
             EnvStage::Decay => {
                 if !self.sustain {
                     self.level *= self.decay_mul;
-                    if self.level < 0.0005 {
+                    if self.level < Self::SILENT {
                         self.level = 0.0;
                         self.stage = EnvStage::Idle;
                     }

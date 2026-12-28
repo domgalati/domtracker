@@ -7,7 +7,7 @@ An open-source, DRM-free, Dirtywave M8 / LSDJ / Renoise-inspired music tracker b
 * **Pure-Rust Wavsynth:** 8 band-limited / digital synth shapes (`PULSE`, `SAW`, `TRI`, `SINE`, `NOISE`, `SUPRSAW`, `RING`, `FOLD`).
 * **Renoise-Style Beat Sync Sampler:** Load any PCM/Float `.wav` (or play the built-in breakbeat), set `BEATSYNC = REPITCH` and `SYNCLINE` (e.g. `16` lines = 1 bar), and the sample stays mathematically locked to your song BPM & groove—plus equal beat slicing (`SLICES`) for `OFS` breakbeat chopping and `REV` direction flips.
 * **LSDJ / M8 Sequencer + Renoise & Roller Glitch FX Commands:** 8 tracks, 256 song rows, 255 chains, 255 phrases (note, velocity, instrument, **3 FX columns**), 255 tables (transpose, velocity, **3 FX columns**), 32 grooves, classic Renoise/M8 FX (`ARP`, `DEL`, `KIL`, `RET`, `PRB`, `SLU`/`SLD`/`PRT`/`VIB`, `OFS`/`REV`/`BSY`, `TMB`/`CLR`/`TRG`), plus **per-track Roller live glitch FX** (`STU`, `RPD`/`RPU`, `RLS`, `FRZ`, `RND`, `TPS`/`TPU`/`SPN`, `HLF`/`DBL`, `AKA` Akai stretch, `SLK` Silk stretch+jet, `PRE` Decimort-modeled preamp, `CRU`, `DRV`, `JET`, `CMB`, `RNG`, `DET`, `SHF`, `WOB`, `GAT`, `PCH`, `SKP`, `LPS`/`HPS`, `EHT`/`RVT` throws, `FXO` clear — all latched, ~9 MB total RAM across all 8 tracks for 512 MB handhelds).
-* **D-Pad First UI & Zero-Sysroot SDL2 Runtime:** Crisp 320×240 pixel framebuffer with live oscilloscope and M8 screen map, dynamically loading system `libSDL2-2.0.so.0` (compatible with Knulli's custom `mali` SDL2 driver on the TrimUI Brick, and never disabled by handheld power/volume input devices).
+* **D-Pad First UI & Zero-Sysroot SDL2 Runtime:** Crisp 320×240 pixel framebuffer with live oscilloscope and a hold-Select screen map, dynamically loading system `libSDL2-2.0.so.0` (compatible with Knulli's custom `mali` SDL2 driver on the TrimUI Brick, and never disabled by handheld power/volume input devices).
 
 ## Build & Run (Linux Desktop)
 Requires `cargo` and `g++` (and system runtime `libSDL2-2.0.so.0`; no `libsdl2-dev` needed):
@@ -41,10 +41,19 @@ cargo test
 | **Shift (L1)** | L1 / X | `Shift` or `Q` |
 | **Play (Start)** | Start | `Space` or `Enter` |
 | **Audition (R1)** | R1 / Y | `Ctrl` or `W` |
+| **Map (Select)** | Select | Hold `Shift`, or `Tab` |
 | Quit | L1 + R1 + Start | `Esc` |
 
+### Screen Map
+```text
+  PROJECT    |      GROOVE
+SONG   CHAIN | PHRASE  INST  TABLE
+   MIXER     |      PERFORM
+```
+Going up or down and back returns you to the screen you came from. Moving right from `SONG` to `TABLE` opens whatever is under the cursor.
+
 ### M8 / LSDJ Chords
-* **`Shift + D-Pad`**: Navigate screens (`SONG` ↔ `CHAIN` ↔ `PHRASE` ↔ `INST` ↔ `TABLE`, `Up` for `PROJECT`/`GROOVE`, `Down` for `MIXER`)
+* **Hold `Select`** (keyboard: hold `Shift`, or `Tab`): Show the screen map; the D-Pad moves around it. On a gamepad, `L1 + D-Pad` makes the same moves without the map.
 * **Tap `Edit`**: Insert value / audition note
 * **`Edit + Left/Right`**: Fine adjust (`±1` / semitone)
 * **`Edit + Up/Down`**: Coarse adjust (`±16` / octave)
@@ -57,6 +66,17 @@ cargo test
 * **`Play`**: Play the song, or loop the current phrase on the `PHRASE` screen. `Shift + Play` does the other one
 
 On-screen hints show gamepad or keyboard names, following whichever you used last.
+
+### PERFORM: independent playheads
+Every track has its own playhead that you can bend while the song plays. The song keeps running silently underneath, so a track always comes home exactly on time, and nothing you do here edits the song.
+
+* **`Left/Right`**: Choose a track. **`Up/Down`**: Choose a move: `LOOP` the last 1, 2, 3, 4, 6 or 8 steps, or `REVERSE` through the pattern.
+* **Hold `Edit`**: Play the move from the next step; let go to send the track home. `Up/Down` while holding changes the move live, so 8 → 4 → 2 → 1 is a roll.
+* **`Opt`**: Latch the move so it keeps going hands-free, or release it. Pressing `Opt` while holding `Edit` latches what you're playing.
+* **`Audition`**: Add the track to a group, or remove it. Moves are then played on the whole group.
+* **`Shift + Edit`**: Regroup. Every bent track comes home together on the next bar.
+
+The solid block is what you hear; the outline is where the track will come home to. The header says `BENT` on every screen while any track is bent. Loops of odd lengths (`LOOP 3`) drift against the other tracks. Long samples are cut and looped too, even if they were only triggered once.
 
 ### Saving
 * A `*` after the song name means unsaved changes. `NEW SONG`, `LOAD` and `QUIT` then ask you to hold `Edit` to discard, or save first.

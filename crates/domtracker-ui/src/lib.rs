@@ -1,5 +1,7 @@
 pub mod edit;
 pub mod framebuffer;
+pub mod map;
+pub mod perform;
 pub mod render;
 pub mod settings;
 pub mod state;
@@ -45,6 +47,8 @@ mod tests {
         ui.render(&mut fb, &proj, PlayMode::Stopped, &heads, &peaks, &scope);
 
         ui.set_button(Button::Down, true, &mut proj);
+        assert_eq!(ui.screen, Screen::Perform);
+        ui.set_button(Button::Left, true, &mut proj);
         assert_eq!(ui.screen, Screen::Mixer);
         ui.render(&mut fb, &proj, PlayMode::Stopped, &heads, &peaks, &scope);
         ui.set_button(Button::Shift, false, &mut proj);
@@ -346,5 +350,128 @@ mod tests {
         ui.ask_overwrite("A.dtr".into(), Box::new(UiAction::Quit));
         tap(&mut ui, &mut p, &[Button::Opt]);
         assert!(ui.confirm.is_none());
+    }
+
+    #[test]
+    fn perform_screen_holds_latches_groups_and_regroups() {
+        use crate::state::UiAction;
+        use domtracker_core::perform::Bend;
+
+        let mut p = create_demo_project(44100);
+        let mut ui = UiState { screen: Screen::Mixer, ..Default::default() };
+        let before = p.phrases.clone();
+        ui.set_button(Button::Shift, true, &mut p);
+        ui.set_button(Button::Right, true, &mut p);
+        ui.set_button(Button::Shift, false, &mut p);
+        assert_eq!(ui.screen, Screen::Perform);
+
+        // Hold plays the move, the D-pad changes it live, release sends the track home
+        let a = ui.set_button(Button::Edit, true, &mut p);
+        assert!(matches!(a, UiAction::Bend { mask: 1, bend: Some(Bend::Loop(1)) }));
+        let a = ui.set_button(Button::Down, true, &mut p);
+        assert!(matches!(a, UiAction::Bend { mask: 1, bend: Some(Bend::Loop(2)) }));
+        // ...even after leaving the screen
+        ui.set_button(Button::Shift, true, &mut p);
+        ui.set_button(Button::Left, true, &mut p);
+        assert_eq!(ui.screen, Screen::Mixer);
+        let a = ui.set_button(Button::Edit, false, &mut p);
+        assert!(matches!(a, UiAction::Bend { mask: 1, bend: None }));
+        ui.set_button(Button::Right, true, &mut p);
+        ui.set_button(Button::Shift, false, &mut p);
+
+        // Group tracks 1 and 3, then latch by pressing Opt during a hold
+        ui.set_button(Button::Alt, true, &mut p);
+        ui.set_button(Button::Alt, false, &mut p);
+        ui.set_button(Button::Right, true, &mut p);
+        ui.set_button(Button::Right, true, &mut p);
+        ui.set_button(Button::Alt, true, &mut p);
+        ui.set_button(Button::Alt, false, &mut p);
+        let a = ui.set_button(Button::Edit, true, &mut p);
+        assert!(matches!(a, UiAction::Bend { mask: 0b101, bend: Some(_) }));
+        ui.set_button(Button::Opt, true, &mut p);
+        ui.set_button(Button::Opt, false, &mut p);
+        assert!(matches!(ui.set_button(Button::Edit, false, &mut p), UiAction::None));
+        let a = ui.set_button(Button::Opt, true, &mut p);
+        assert!(matches!(a, UiAction::ToggleBend { mask: 0b101, .. }));
+        ui.set_button(Button::Opt, false, &mut p);
+
+        ui.set_button(Button::Shift, true, &mut p);
+        assert!(matches!(ui.set_button(Button::Edit, true, &mut p), UiAction::Regroup));
+
+        // Performing never edits the song
+        assert_eq!(p.phrases, before);
+        assert!(!ui.dirty);
+    }
+
+    #[test]
+    fn select_opens_a_map_that_the_dpad_follows() {
+        let mut p = create_demo_project(44100);
+        let mut ui = UiState { screen: Screen::Phrase, phrase_row: 3, ..Default::default() };
+        let before = p.phrases.clone();
+        ui.set_button(Button::Select, true, &mut p);
+        assert!(ui.map_open() && !ui.allows_repeat());
+
+        let mut go = |ui: &mut UiState, btn: Button| {
+            ui.set_button(btn, true, &mut p);
+            ui.set_button(btn, false, &mut p);
+            ui.screen
+        };
+        // Up or down and back returns to the same screen, from every column
+        for (screen, up, down) in [
+            (Screen::Song, Screen::Project, Screen::Mixer),
+            (Screen::Chain, Screen::Project, Screen::Mixer),
+            (Screen::Phrase, Screen::Groove, Screen::Perform),
+            (Screen::Instrument, Screen::Groove, Screen::Perform),
+            (Screen::Table, Screen::Groove, Screen::Perform),
+        ] {
+            ui.screen = screen;
+            assert_eq!([go(&mut ui, Button::Up), go(&mut ui, Button::Down)], [up, screen]);
+            assert_eq!([go(&mut ui, Button::Down), go(&mut ui, Button::Up)], [down, screen]);
+        }
+        // Wide screens sit side by side, and the edges stop
+        assert_eq!(go(&mut ui, Button::Down), Screen::Perform);
+        assert_eq!(go(&mut ui, Button::Left), Screen::Mixer);
+        assert_eq!(go(&mut ui, Button::Left), Screen::Mixer);
+        assert_eq!(go(&mut ui, Button::Down), Screen::Mixer);
+        assert_eq!(go(&mut ui, Button::Right), Screen::Perform);
+
+        // Nothing is edited while looking at the map
+        for btn in [Button::Edit, Button::Opt, Button::Alt] {
+            go(&mut ui, btn);
+        }
+        assert_eq!((p.phrases, ui.dirty, ui.perform.group), (before, false, 0));
+    }
+
+    #[test]
+    fn holding_shift_on_a_keyboard_shows_the_map_but_chords_still_work() {
+        let mut p = create_demo_project(44100);
+        let mut ui = UiState::default();
+        ui.set_button(Button::Shift, true, &mut p);
+        ui.tick_frame(100);
+        assert!(!ui.map_visible(), "a quick chord must not flash the map");
+        ui.tick_frame(200);
+        assert!(ui.map_visible());
+        // Shift+Opt still starts a block selection, and puts the map away
+        ui.set_button(Button::Opt, true, &mut p);
+        ui.set_button(Button::Opt, false, &mut p);
+        ui.tick_frame(1000);
+        assert!(ui.selection.is_some() && !ui.map_visible());
+        ui.set_button(Button::Shift, false, &mut p);
+
+        // Shift+arrow moves and shows the map straight away, until Shift is let go
+        ui.set_button(Button::Shift, true, &mut p);
+        ui.set_button(Button::Right, true, &mut p);
+        assert!(ui.screen == Screen::Chain && ui.map_visible());
+        ui.set_button(Button::Shift, false, &mut p);
+        assert!(!ui.map_visible());
+
+        // L1 on a gamepad stays out of the way: Select is the map button there
+        ui.pad_hints = true;
+        ui.set_button(Button::Shift, true, &mut p);
+        ui.tick_frame(1000);
+        assert!(!ui.map_visible());
+        ui.set_button(Button::Shift, false, &mut p);
+        ui.set_button(Button::Select, true, &mut p);
+        assert!(ui.map_visible());
     }
 }
