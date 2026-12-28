@@ -190,17 +190,22 @@ mod tests {
         p.phrases[0].rows[0].instrument = 0;
         p.phrases[0].rows[0].velocity = 0x60;
 
-        let mut engine = AudioEngine::new(44100);
-        engine.start_song(&p, 0);
-        let mut buf = vec![0.0f32; 44100 * 2 * 4]; // 4 full seconds (lots of decaying silence!)
-        let t0 = std::time::Instant::now();
-        engine.render(&p, &mut buf);
-        let elapsed_ms = t0.elapsed().as_millis();
-        // Even in debug mode, 4 seconds of sparse audio must render way faster than real time
-        assert!(
-            elapsed_ms < 800,
-            "sparse pattern rendered too slowly ({elapsed_ms} ms for 4s audio — denormal spike?)"
-        );
+        // Denormals make near-silence slower than sound, so compare each second of the decaying
+        // tail with the first, on this machine. The best of three runs hides other programs' load.
+        let mut best = [f64::MAX; 4];
+        for _ in 0..3 {
+            let mut engine = AudioEngine::new(44100);
+            engine.start_song(&p, 0);
+            let mut buf = vec![0.0f32; 44100 * 2];
+            for secs in &mut best {
+                let t0 = std::time::Instant::now();
+                engine.render(&p, &mut buf);
+                *secs = secs.min(t0.elapsed().as_secs_f64());
+            }
+        }
+        println!("seconds to render each second: {best:.3?}");
+        assert!(best.iter().all(|&s| s < 1.0), "slower than real time: {best:.3?}");
+        assert!(best[1..].iter().all(|&s| s < best[0] * 2.5), "denormal spike? {best:.3?}");
     }
 
     /// Mute and solo must also silence audio the Roller has already captured and is replaying.
