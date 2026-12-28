@@ -11,6 +11,8 @@ use crate::perform::{Bend, Sounding, StepPos, TICKS_PER_BAR, TRAIL_LEN};
 pub enum PlayMode {
     Stopped,
     Song,
+    /// Clip launching: each track loops its own cell of the song until another is launched.
+    Live,
     Chain { track: usize, chain: u8 },
     Phrase { track: usize, phrase: u8 },
 }
@@ -118,6 +120,8 @@ pub struct TrackPlayhead {
     pub bend: Option<Bend>,
     /// Where the track would be without the bend. Same as the playhead when it isn't bent.
     pub ghost: StepPos,
+    /// Song row whose cell takes over this track on the next bar. An empty cell stops it.
+    pub queued: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -230,6 +234,13 @@ struct PerformTrack {
     rejoining: bool,
 }
 
+/// A cell of the song waiting to take over its track.
+#[derive(Debug, Clone, Copy)]
+struct Launch {
+    at: u64,
+    song_row: usize,
+}
+
 pub struct Sequencer {
     pub mode: PlayMode,
     pub sample_rate: u32,
@@ -237,6 +248,7 @@ pub struct Sequencer {
     sample_accum: f64,
     tracks: [TrackRuntime; TRACK_COUNT],
     perform: [PerformTrack; TRACK_COUNT],
+    launches: [Option<Launch>; TRACK_COUNT],
     ghost_events: Vec<SeqEvent>, // reused so ghosts never allocate on the audio thread
     rng_state: u64,
     /// Bent tracks roll their own dice, so performing never changes the song's own PRB results.
@@ -253,6 +265,7 @@ impl Sequencer {
             sample_accum: 0.0,
             tracks: std::array::from_fn(|_| TrackRuntime::default()),
             perform: std::array::from_fn(|_| PerformTrack::default()),
+            launches: [None; TRACK_COUNT],
             ghost_events: Vec::with_capacity(64),
             rng_state: 0xD0A7_CAFE_1337_5EED,
             bend_rng_state: 0x5EED_1337_CAFE_D0A7,
@@ -282,6 +295,7 @@ impl Sequencer {
             b.pos.put(&mut head);
             head.bend = Some(b.bend);
         }
+        head.queued = self.launches[track].map(|l| l.song_row);
         head
     }
 
@@ -326,6 +340,7 @@ impl Sequencer {
 
     pub fn stop(&mut self, out: &mut Vec<SeqEvent>) {
         self.mode = PlayMode::Stopped;
+        self.launches = [None; TRACK_COUNT];
         for (t, tr) in self.tracks.iter_mut().enumerate() {
             tr.head.active = false;
             self.perform[t] = PerformTrack::default();
@@ -334,31 +349,88 @@ impl Sequencer {
     }
 
     pub fn start_song(&mut self, project: &Project, start_row: usize, out: &mut Vec<SeqEvent>) {
+        self.start_cells(project, PlayMode::Song, start_row, 0xFF, out);
+    }
+
+    /// Starts playing from nothing in LIVE mode, with one song row's cells on the tracks in `mask`.
+    pub fn start_live(&mut self, project: &Project, row: usize, mask: u8, out: &mut Vec<SeqEvent>) {
+        self.start_cells(project, PlayMode::Live, row, mask, out);
+    }
+
+    fn start_cells(
+        &mut self,
+        project: &Project,
+        mode: PlayMode,
+        row: usize,
+        mask: u8,
+        out: &mut Vec<SeqEvent>,
+    ) {
         self.bpm = project.bpm.clamp(40.0, 300.0);
-        self.mode = PlayMode::Song;
+        self.mode = mode;
         self.sample_accum = 0.0;
         self.global_tick = 0;
-
+        self.launches = [None; TRACK_COUNT];
         for t in 0..TRACK_COUNT {
             self.tracks[t] = TrackRuntime::default();
-            let chain_id = project.song[start_row.min(SONG_ROWS - 1)][t];
-            if chain_id != EMPTY_U8 && (chain_id as usize) < project.chains.len() {
-                let phrase_id = project.chains[chain_id as usize].rows[0].phrase;
-                if phrase_id != EMPTY_U8 {
-                    let tr = &mut self.tracks[t];
-                    tr.head.active = true;
-                    tr.head.song_row = start_row.min(SONG_ROWS - 1);
-                    tr.head.chain = chain_id;
-                    tr.head.chain_row = 0;
-                    tr.head.phrase = phrase_id;
-                    tr.head.phrase_row = 0;
-                    tr.head.tick_in_step = 0;
-                    tr.head.ticks_for_step = project.grooves[0].ticks_at(0);
-                }
+            if mask & (1 << t) != 0 {
+                self.load_cell(project, t, row);
             }
         }
         self.reset_perform(project);
         self.process_tick(project, out);
+    }
+
+    /// Puts a track at the start of a song cell, or leaves it stopped if there is nothing to play.
+    fn load_cell(&mut self, project: &Project, t: usize, row: usize) {
+        self.tracks[t] = TrackRuntime::default();
+        let row = row.min(SONG_ROWS - 1);
+        let chain = project.song[row][t];
+        let phrase = project.chains.get(chain as usize).map_or(EMPTY_U8, |c| c.rows[0].phrase);
+        if phrase == EMPTY_U8 {
+            return;
+        }
+        let head = &mut self.tracks[t].head;
+        head.active = true;
+        head.song_row = row;
+        head.chain = chain;
+        head.phrase = phrase;
+        head.ticks_for_step = project.grooves[0].ticks_at(0);
+    }
+
+    /// Queues one song row's cells on the tracks in `mask` for the next bar. Empty cells stop
+    /// their track, or just cancel what was queued if it isn't playing.
+    pub fn launch(&mut self, project: &Project, row: usize, mask: u8) {
+        let song_row = row.min(SONG_ROWS - 1);
+        let at = (self.global_tick / TICKS_PER_BAR + 1) * TICKS_PER_BAR;
+        for t in (0..TRACK_COUNT).filter(|t| mask & (1 << t) != 0) {
+            let wanted = self.tracks[t].head.active || project.song[song_row][t] != EMPTY_U8;
+            self.launches[t] = wanted.then_some(Launch { at, song_row });
+        }
+    }
+
+    /// Switches between looping cells and playing down the song, without interrupting anything.
+    pub fn set_live(&mut self, live: bool) {
+        if matches!(self.mode, PlayMode::Song | PlayMode::Live) {
+            self.mode = if live { PlayMode::Live } else { PlayMode::Song };
+        }
+    }
+
+    /// Swaps a track over to its queued cell if the bar has come round. Held notes, latched Roller
+    /// FX and any bend end with the old cell. Returns whether it did.
+    fn take_launch(&mut self, project: &Project, t: usize, out: &mut Vec<SeqEvent>) -> bool {
+        let Some(launch) = self.launches[t].filter(|l| self.global_tick >= l.at) else {
+            return false;
+        };
+        self.launches[t] = None;
+        let old = std::mem::take(&mut self.perform[t]);
+        let heard = old.bent.map_or(old.sounding, |b| b.sounding);
+        heard.morph_into(&Sounding::default(), t, out);
+        self.load_cell(project, t, launch.song_row);
+        let head = &self.tracks[t].head;
+        if head.active {
+            self.perform[t].trail = StepPos::of(head).initial_trail(project);
+        }
+        true
     }
 
     pub fn start_phrase(
@@ -370,6 +442,7 @@ impl Sequencer {
     ) {
         self.bpm = project.bpm.clamp(40.0, 300.0);
         self.mode = PlayMode::Phrase { track, phrase };
+        self.launches = [None; TRACK_COUNT];
         self.sample_accum = 0.0;
         self.global_tick = 0;
         for t in 0..TRACK_COUNT {
@@ -422,7 +495,7 @@ impl Sequencer {
     fn advance_one_tick(&mut self, project: &Project, out: &mut Vec<SeqEvent>) {
         self.global_tick += 1;
         for t in 0..TRACK_COUNT {
-            if !self.tracks[t].head.active {
+            if self.take_launch(project, t, out) || !self.tracks[t].head.active {
                 continue;
             }
             self.tracks[t].head.tick_in_step += 1;
@@ -500,6 +573,23 @@ impl Sequencer {
                 let len = c.active_len().max(1);
                 tr.head.chain_row = (tr.head.chain_row + 1) % len;
                 tr.head.phrase = c.rows[tr.head.chain_row].phrase;
+            }
+            PlayMode::Live => {
+                // Loop this cell, picking up any edits made to it since
+                let phrase_at = |chain: u8, row: usize| {
+                    project.chains.get(chain as usize).map_or(EMPTY_U8, |c| c.rows[row].phrase)
+                };
+                let next = tr.head.chain_row + 1;
+                if next < CHAIN_STEPS && phrase_at(tr.head.chain, next) != EMPTY_U8 {
+                    tr.head.chain_row = next;
+                } else {
+                    let cell = project.song[tr.head.song_row][t];
+                    if phrase_at(cell, 0) != EMPTY_U8 {
+                        tr.head.chain = cell;
+                    }
+                    tr.head.chain_row = 0;
+                }
+                tr.head.phrase = phrase_at(tr.head.chain, tr.head.chain_row);
             }
             PlayMode::Song => {
                 let c_idx = tr.head.chain as usize;

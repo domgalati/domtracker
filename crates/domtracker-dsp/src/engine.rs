@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use domtracker_core::io::write_wav_stereo_i16;
 use domtracker_core::model::{Project, SampleBuffer, EMPTY_U8, TRACK_COUNT};
-use domtracker_core::sequencer::{SeqEvent, Sequencer, TrackPlayhead};
+use domtracker_core::sequencer::{PlayMode, SeqEvent, Sequencer, TrackPlayhead};
 
 use crate::fx_bus::FxBus;
 use crate::roller_fx::RollerRack;
@@ -69,7 +69,7 @@ impl AudioEngine {
         self.sequencer.playheads()
     }
 
-    pub fn start_song(&mut self, project: &Project, start_row: usize) {
+    fn prepare_start(&mut self, project: &Project) {
         self.beat_pos = 0.0;
         // Start already muted rather than fading out, so soloed stems have no bleed at the top.
         self.mute_gain = std::array::from_fn(|t| mute_target(project, t));
@@ -77,18 +77,30 @@ impl AudioEngine {
             r.clear_all();
         }
         self.events.clear();
+    }
+
+    pub fn start_song(&mut self, project: &Project, start_row: usize) {
+        self.prepare_start(project);
         self.sequencer.start_song(project, start_row, &mut self.events);
         self.dispatch_events(project);
     }
 
-    pub fn start_phrase(&mut self, project: &Project, track: usize, phrase: u8) {
-        self.beat_pos = 0.0;
-        // Start already muted rather than fading out, so soloed stems have no bleed at the top.
-        self.mute_gain = std::array::from_fn(|t| mute_target(project, t));
-        for r in &mut self.roller {
-            r.clear_all();
+    /// Launches one song row's cells on the tracks in `mask`: on the next bar if the song is
+    /// playing, otherwise straight away.
+    pub fn launch(&mut self, project: &Project, row: usize, mask: u8) {
+        if matches!(self.sequencer.mode, PlayMode::Song | PlayMode::Live) {
+            self.sequencer.set_live(true);
+            self.sequencer.launch(project, row, mask);
+            return;
         }
-        self.events.clear();
+        self.stop(project);
+        self.prepare_start(project);
+        self.sequencer.start_live(project, row, mask, &mut self.events);
+        self.dispatch_events(project);
+    }
+
+    pub fn start_phrase(&mut self, project: &Project, track: usize, phrase: u8) {
+        self.prepare_start(project);
         self.sequencer
             .start_phrase(project, track, phrase, &mut self.events);
         self.dispatch_events(project);

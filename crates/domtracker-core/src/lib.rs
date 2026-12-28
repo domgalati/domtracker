@@ -306,6 +306,112 @@ mod tests {
         assert_eq!(resumes(&mut seq, 3), [Some(66), Some(60), Some(54)]);
     }
 
+    /// Tracks 1 and 2 with one-phrase chains: rows 0 to 2 of track 1 play phrases A0, A1 and A2.
+    fn clip_song() -> (Project, Sequencer) {
+        let mut p = Project { bpm: 120.0, ..Default::default() };
+        for i in 0..3 {
+            p.chains[i].rows[0].phrase = 0xA0 + i as u8;
+            p.phrases[0xA0 + i].rows[0] =
+                super::model::PhraseRow { note: 60, velocity: 0x70, instrument: 0, ..Default::default() };
+            p.song[i][0] = i as u8;
+        }
+        p.song[0][1] = 0;
+        p.instruments[0].kind = super::model::InstrumentKind::Wavsynth;
+        (p, Sequencer::new(48000))
+    }
+
+    #[test]
+    fn launched_clips_wait_for_the_bar_then_loop() {
+        let (p, mut seq) = clip_song();
+        seq.start_live(&p, 0, 1, &mut Vec::new());
+        assert!(seq.playhead(0).active && !seq.playhead(1).active);
+        run_steps(&mut seq, &p, 32);
+        assert_eq!(seq.playhead(0).phrase, 0xA0, "a clip repeats instead of moving down the song");
+
+        run_steps(&mut seq, &p, 5);
+        seq.launch(&p, 2, 1);
+        seq.launch(&p, 0, 0b10);
+        assert_eq!((seq.playhead(0).queued, seq.playhead(1).queued), (Some(2), Some(0)));
+        run_steps(&mut seq, &p, 10); // the bar's last step
+        assert_eq!((seq.playhead(0).phrase, seq.playhead(0).phrase_row), (0xA0, 15));
+        let ev = run_steps(&mut seq, &p, 1);
+        for t in 0..2 {
+            assert!(ev.iter().any(|e| matches!(e, SeqEvent::NoteOn { track, .. } if *track == t)));
+            assert_eq!((seq.playhead(t).phrase_row, seq.playhead(t).queued), (0, None));
+        }
+        assert_eq!((seq.playhead(0).phrase, seq.playhead(0).song_row), (0xA2, 2));
+        run_steps(&mut seq, &p, 32);
+        assert_eq!((seq.playhead(0).phrase, seq.playhead(0).phrase_row), (0xA2, 0));
+    }
+
+    #[test]
+    fn empty_cells_stop_their_track_and_the_clock_runs_on() {
+        let (p, mut seq) = clip_song();
+        seq.start_live(&p, 0, 0xFF, &mut Vec::new());
+        seq.launch(&p, 9, 0xFF);
+        assert_eq!(seq.playhead(5).queued, None, "nothing to stop there");
+        let ev = run_steps(&mut seq, &p, 16);
+        assert!(ev.contains(&SeqEvent::NoteOff { track: 0 }));
+        assert!((0..TRACK_COUNT).all(|t| !seq.playhead(t).active));
+        run_steps(&mut seq, &p, 3);
+        seq.launch(&p, 1, 1);
+        run_steps(&mut seq, &p, 12);
+        assert!(!seq.playhead(0).active);
+        run_steps(&mut seq, &p, 1);
+        assert_eq!((seq.playhead(0).active, seq.playhead(0).phrase), (true, 0xA1));
+        // An empty cell also takes back a launch that hasn't happened yet
+        seq.launch(&p, 0, 0b10);
+        seq.launch(&p, 9, 0b10);
+        assert_eq!(seq.playhead(1).queued, None);
+    }
+
+    #[test]
+    fn leaving_live_mode_plays_on_down_the_song() {
+        let (p, mut seq) = clip_song();
+        seq.start_live(&p, 1, 1, &mut Vec::new());
+        run_steps(&mut seq, &p, 20);
+        seq.set_live(false);
+        assert_eq!((seq.playhead(0).phrase, seq.playhead(0).phrase_row), (0xA1, 4));
+        run_steps(&mut seq, &p, 12);
+        assert_eq!((seq.playhead(0).phrase, seq.playhead(0).phrase_row), (0xA2, 0));
+        seq.set_live(true);
+        run_steps(&mut seq, &p, 16);
+        assert_eq!(seq.playhead(0).phrase, 0xA2);
+    }
+
+    #[test]
+    fn bends_come_home_to_the_clip_and_end_when_another_is_launched() {
+        let (mut p, mut seq) = clip_song();
+        p.phrases[0xA1].rows[2].fx[0] = FxSlot::new(FxCmd::Cru, 0x66);
+        seq.start_live(&p, 1, 1, &mut Vec::new());
+        run_steps(&mut seq, &p, 1);
+        seq.set_bend(0, Some(Bend::Reverse));
+        run_steps(&mut seq, &p, 3); // back past the start of the clip
+        assert_eq!((seq.playhead(0).phrase, seq.playhead(0).phrase_row), (0xA1, 14));
+        seq.set_bend(0, None);
+        run_steps(&mut seq, &p, 1);
+        assert_eq!((seq.playhead(0).phrase, seq.playhead(0).phrase_row), (0xA1, 5));
+
+        seq.set_bend(0, Some(Bend::Loop(4)));
+        seq.launch(&p, 0, 1);
+        let ev = run_steps(&mut seq, &p, 11);
+        let h = seq.playhead(0);
+        assert_eq!((h.bend, h.phrase, h.phrase_row), (None, 0xA0, 0));
+        assert!(ev.contains(&SeqEvent::RollerFx { track: 0, cmd: FxCmd::Cru, val: 0 }), "CRU stuck on");
+    }
+
+    #[test]
+    fn a_playing_clip_picks_up_edits_to_its_cell() {
+        let (mut p, mut seq) = clip_song();
+        seq.start_live(&p, 0, 1, &mut Vec::new());
+        p.song[0][0] = 2;
+        run_steps(&mut seq, &p, 16);
+        assert_eq!(seq.playhead(0).phrase, 0xA2);
+        p.song[0][0] = EMPTY_U8; // clearing it doesn't cut the music
+        run_steps(&mut seq, &p, 16);
+        assert_eq!((seq.playhead(0).active, seq.playhead(0).phrase), (true, 0xA2));
+    }
+
     #[test]
     fn hop_lands_on_its_target_row() {
         for (target, after) in [(0x00, [3, 0, 1]), (0x01, [3, 1, 2]), (0x04, [3, 4, 5])] {

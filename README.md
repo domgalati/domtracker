@@ -68,6 +68,17 @@ Going up or down and back returns you to the screen you came from. Moving right 
 
 On-screen hints show gamepad or keyboard names, following whichever you used last.
 
+### LIVE mode: launch chains like clips
+On the `SONG` screen, `Shift + Left` switches between SONG and LIVE. In LIVE mode every cell is a clip and every row is a scene. Editing works as usual, and only what `Play` does here changes:
+
+* **`Play`**: Launch the chain under the cursor. It takes over its track on the next bar and loops until you launch something else there. On an empty cell, stop the track.
+* **`Shift + Play`**: Launch the whole row. Empty cells stop their tracks.
+* **`Audition + Play`**: Stop everything.
+
+Queued cells blink until the bar. If nothing is playing, a launch starts straight away. Launching ends any PERFORM move on that track, and moves made afterwards bend the clip and drop back into it.
+
+Switching back to SONG interrupts nothing: each track finishes its chain, then plays on down the song from that row. Tracks may be on different rows by then; launch a row first to line them up.
+
 ### PERFORM: independent playheads
 Every track has its own playhead that you can bend while the song plays. The song keeps running silently underneath, so a track always comes home exactly on time, and nothing you do here edits the song.
 

@@ -99,6 +99,11 @@ impl StepPos {
                 self.chain_row = (self.chain_row + len - 1) % len;
                 self.phrase = phrase_at(chain, self.chain_row);
             }
+            PlayMode::Live => {
+                let len = project.chains.get(self.chain as usize).map_or(1, |c| c.active_len().max(1));
+                self.chain_row = (self.chain_row + len - 1) % len;
+                self.phrase = phrase_at(self.chain, self.chain_row);
+            }
             PlayMode::Song => {
                 if self.chain_row > 0 {
                     self.chain_row -= 1;

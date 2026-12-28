@@ -203,6 +203,7 @@ impl UiState {
 
         // Left: Solid accent screen badge + optional hex ID + project filename
         let badge = match self.screen {
+            Screen::Song if self.live => "LIVE",
             Screen::Song => "SONG",
             Screen::Chain => "CHN",
             Screen::Phrase => "PHR",
@@ -269,6 +270,7 @@ impl UiState {
             // Latched tracks stay bent on other screens, so keep a reminder in view
             _ if any_bent => ("BENT", t.accent, true),
             PlayMode::Song => ("PLAY", t.green, true),
+            PlayMode::Live => ("LIVE", t.pink, true),
             PlayMode::Chain { .. } => ("CHN", t.green, true),
             PlayMode::Phrase { .. } => ("PHR", t.green, true),
         };
@@ -323,7 +325,8 @@ impl UiState {
             Screen::Table => "{O}+DPAD:TABLE  {E}+DPAD:EDIT  {S}+{O}:BLOCK".to_string(),
             Screen::Groove => "LT/RT:GROOVE  {E}+DPAD:TICKS".to_string(),
             Screen::Chain => "{O}+DPAD:TRACK/ROW  {E}+DPAD:EDIT  {S}+{O}:BLOCK".to_string(),
-            Screen::Song => "{E}+DPAD:EDIT  {O}+UP/DN:PAGE  {S}+{O}:BLOCK".to_string(),
+            Screen::Song if self.live => "{P}:LAUNCH  {S}+{P}:ROW  {A}+{P}:STOP ALL".to_string(),
+            Screen::Song => "{E}+DPAD:EDIT  {S}+{O}:BLOCK  {S}+LT:LIVE MODE".to_string(),
             Screen::Project => match self.project_sub {
                 ProjectSubView::Main => "{E}+DPAD:EDIT  {E}:OPEN/RUN  HOLD {M}:MAP",
                 ProjectSubView::NameEdit => "UP/DN:CHAR  LT/RT:POS  {A}:DEL  {E}:OK  {O}:BACK",
@@ -487,6 +490,10 @@ impl UiState {
                 if is_play {
                     fb.blend_rect(tx - 7, py - 1, 22, 9, t.green, 80);
                     fb.draw_str_px(tx - 6, py, ">", t.green, None);
+                }
+                // Waiting for the bar: blinks until it takes over. An empty cell will stop the track.
+                if playheads[tr].queued == Some(r) && self.blink_ms % 300 < 180 {
+                    fb.draw_rect_outline(tx - 7, py - 2, 22, 11, t.pink);
                 }
                 fb.draw_str_px(tx, py, &txt, fg, bg);
             }

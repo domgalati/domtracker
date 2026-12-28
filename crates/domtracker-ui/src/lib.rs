@@ -404,6 +404,37 @@ mod tests {
     }
 
     #[test]
+    fn live_mode_launches_cells_and_rows_without_editing() {
+        use crate::state::UiAction;
+        let mut p = create_demo_project(44100);
+        let mut ui = UiState { song_row: 2, song_track: 3, ..Default::default() };
+        let before = p.song.clone();
+        let mut press = |ui: &mut UiState, held: &[Button], btn: Button| {
+            for &b in held {
+                assert!(matches!(ui.set_button(b, true, &mut p), UiAction::None | UiAction::Audition { .. }));
+            }
+            let action = ui.set_button(btn, true, &mut p);
+            for &b in held.iter().chain([&btn]) {
+                ui.set_button(b, false, &mut p);
+            }
+            action
+        };
+        assert!(matches!(press(&mut ui, &[], Button::Play), UiAction::TogglePlaySong { start_row: 2 }));
+        assert!(matches!(press(&mut ui, &[Button::Shift], Button::Left), UiAction::SetLive(true)));
+        assert_eq!(ui.screen, Screen::Song);
+        assert!(matches!(press(&mut ui, &[], Button::Play), UiAction::Launch { row: 2, mask: 0b1000 }));
+        assert!(matches!(press(&mut ui, &[Button::Shift], Button::Play), UiAction::Launch { row: 2, mask: 0xFF }));
+        assert!(matches!(press(&mut ui, &[], Button::Alt), UiAction::None), "no stray audition note");
+        assert!(matches!(press(&mut ui, &[Button::Alt], Button::Play), UiAction::StopAll));
+        // The other screens keep their usual Play button
+        ui.screen = Screen::Phrase;
+        assert!(matches!(press(&mut ui, &[], Button::Play), UiAction::TogglePlayPhrase { .. }));
+        ui.screen = Screen::Song;
+        assert!(matches!(press(&mut ui, &[Button::Shift], Button::Left), UiAction::SetLive(false)));
+        assert_eq!((p.song == before, ui.dirty), (true, false));
+    }
+
+    #[test]
     fn select_opens_a_map_that_the_dpad_follows() {
         let mut p = create_demo_project(44100);
         let mut ui = UiState { screen: Screen::Phrase, phrase_row: 3, ..Default::default() };

@@ -13,7 +13,7 @@ use std::time::Instant;
 use domtracker_core::io::{
     bundle_project, create_demo_project, load_project, load_wav, save_project, write_wav_stereo_i16,
 };
-use domtracker_core::model::{BeatSyncMode, InstrumentKind, Project, TRACK_COUNT};
+use domtracker_core::model::{BeatSyncMode, InstrumentKind, Project, EMPTY_U8, TRACK_COUNT};
 use domtracker_core::perform::Bend;
 use domtracker_core::sequencer::PlayMode;
 use domtracker_dsp::engine::AudioEngine;
@@ -170,11 +170,31 @@ fn apply_ui_action(
         UiAction::TogglePlaySong { start_row } => {
             let mut g = shared.lock().unwrap();
             let SharedState { project, engine } = &mut *g;
-            if engine.sequencer.mode == PlayMode::Stopped {
+            if engine.sequencer.mode == PlayMode::Stopped && ui.live {
+                engine.launch(project, start_row, 0xFF);
+            } else if engine.sequencer.mode == PlayMode::Stopped {
                 engine.start_song(project, start_row);
             } else {
                 engine.stop(project);
             }
+        }
+        UiAction::Launch { row, mask } => {
+            let mut g = shared.lock().unwrap();
+            let SharedState { project, engine } = &mut *g;
+            let playing = engine.sequencer.mode != PlayMode::Stopped;
+            let has_clip = (0..TRACK_COUNT)
+                .any(|t| mask & (1 << t) != 0 && project.song[row][t] != EMPTY_U8);
+            if playing || has_clip {
+                engine.launch(project, row, mask);
+            } else {
+                ui.set_status("NOTHING HERE TO LAUNCH");
+            }
+        }
+        UiAction::SetLive(live) => shared.lock().unwrap().engine.sequencer.set_live(live),
+        UiAction::StopAll => {
+            let mut g = shared.lock().unwrap();
+            let SharedState { project, engine } = &mut *g;
+            engine.stop(project);
         }
         UiAction::TogglePlayPhrase { track, phrase } => {
             let mut g = shared.lock().unwrap();
@@ -597,6 +617,22 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
     ui_prf.pad_hints = false;
     ui_prf.render(&mut fb, project, live.sequencer.mode, &live.playheads(), &live.track_peaks, &live.scope);
     write_ppm(&dir.join("perform_keys.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
+
+    // SONG in LIVE mode: tracks on different rows, some about to change
+    let mut jam = project.clone();
+    jam.song[1] = jam.song[0];
+    jam.song[2][0] = jam.song[0][0];
+    let mut clips = AudioEngine::new(SAMPLE_RATE);
+    clips.launch(&jam, 0, 0xFF);
+    clips.launch(&jam, 1, 0b0110);
+    clips.render(&jam, &mut vec![0.0; step * 20 * 2]);
+    clips.launch(&jam, 2, 0b1001);
+    let mut ui_live = UiState { live: true, status_ttl: 0, song_row: 1, ..Default::default() };
+    for (name, pad, peek) in [("song_live", true, None), ("song_live_keys", false, None), ("song_live_map", false, Some(999))] {
+        (ui_live.pad_hints, ui_live.map_peek) = (pad, peek);
+        ui_live.render(&mut fb, &jam, clips.sequencer.mode, &clips.playheads(), &clips.track_peaks, &clips.scope);
+        write_ppm(&dir.join(format!("{name}.ppm")), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
+    }
 
     // 5. Revamped Project Hub + Sub-Views (Theme, Render, Time Stats)
     let mut ui_prj = UiState::default();

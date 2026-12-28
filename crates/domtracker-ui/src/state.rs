@@ -220,6 +220,11 @@ impl Default for SystemStats {
 pub enum UiAction {
     TogglePlaySong { start_row: usize },
     TogglePlayPhrase { track: usize, phrase: u8 },
+    /// LIVE mode: play one song row's cells on the tracks in `mask` from the next bar.
+    Launch { row: usize, mask: u8 },
+    /// Loop song cells until told otherwise, or go back to playing down the song.
+    SetLive(bool),
+    StopAll,
     Audition { track: usize, instrument: u8, note: u8 },
     PreviewWav { path: PathBuf },
     LoadWav { instrument: u8, path: PathBuf },
@@ -261,6 +266,10 @@ pub struct UiState {
     pub song_track: usize,
     pub song_row: usize,
     pub song_scroll: usize,
+    /// LIVE mode: Play on the SONG screen launches cells instead of the whole song
+    pub live: bool,
+    /// Free-running clock for blinking things
+    pub blink_ms: u32,
     // Chain view
     pub chain_id: u8,
     pub chain_row: usize,
@@ -458,6 +467,8 @@ impl Default for UiState {
             song_track: 0,
             song_row: 0,
             song_scroll: 0,
+            live: false,
+            blink_ms: 0,
             chain_id: 0,
             chain_row: 0,
             chain_col: 0,
@@ -524,6 +535,7 @@ impl UiState {
     /// Advances timers. Returns the action of a dialog whose hold just completed.
     pub fn tick_frame(&mut self, dt_ms: u32) -> UiAction {
         self.status_ttl = self.status_ttl.saturating_sub(1);
+        self.blink_ms = self.blink_ms.wrapping_add(dt_ms);
         self.map_peek = self.map_peek.map(|ms| ms.saturating_add(dt_ms));
         self.tick_confirm(dt_ms)
     }
@@ -1058,6 +1070,13 @@ impl UiState {
             if self.held.shift && self.held.alt {
                 return self.guard_unsaved("QUIT", UiAction::Quit);
             }
+            if self.live && self.screen == Screen::Song {
+                if self.held.alt {
+                    return UiAction::StopAll;
+                }
+                let mask = if self.held.shift { 0xFF } else { 1 << self.song_track };
+                return UiAction::Launch { row: self.song_row, mask };
+            }
             if self.held.shift != (self.screen == Screen::Phrase) {
                 return UiAction::TogglePlayPhrase {
                     track: self.song_track,
@@ -1072,6 +1091,17 @@ impl UiState {
         // M8 / LSDJ Screen Navigation Map: SHIFT + D-PAD
         if self.held.shift {
             match btn {
+                // Nothing lies left of SONG on the map, so that move switches LIVE mode
+                Button::Left if self.screen == Screen::Song => {
+                    self.live = !self.live;
+                    self.map_peek = None; // don't cover up what just changed
+                    self.set_status(if self.live {
+                        "LIVE: {P} LAUNCHES THE CELL UNDER THE CURSOR"
+                    } else {
+                        "SONG: TRACKS PLAY ON DOWN THE SONG"
+                    });
+                    return UiAction::SetLive(self.live);
+                }
                 Button::Left | Button::Right | Button::Up | Button::Down => {
                     self.navigate_screen(btn, project);
                     return UiAction::None;
@@ -1111,6 +1141,11 @@ impl UiState {
         // OPT + EDIT = Clear/Cut cell (classic LSDJ/M8 B+A)
         if (btn == Button::Edit && self.held.opt) || (btn == Button::Opt && self.held.edit) {
             self.clear_cell(project);
+            return UiAction::None;
+        }
+
+        // In LIVE mode Alt is only a modifier: a stray note would be heard over the clips
+        if btn == Button::Alt && self.live && self.screen == Screen::Song {
             return UiAction::None;
         }
 
