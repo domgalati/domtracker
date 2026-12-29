@@ -433,9 +433,9 @@ mod tests {
 
         // Hold plays the move, the D-pad changes it live, release sends the track home
         let a = ui.set_button(Button::Edit, true, &mut p);
-        assert!(matches!(a, UiAction::Bend { mask: 1, bend: Some(Bend::Loop(1)) }));
-        let a = ui.set_button(Button::Down, true, &mut p);
-        assert!(matches!(a, UiAction::Bend { mask: 1, bend: Some(Bend::Loop(2)) }));
+        assert!(matches!(a, UiAction::Bend { mask: 1, bend: Some(Bend::Loop(4)) }));
+        let a = ui.set_button(Button::Left, true, &mut p);
+        assert!(matches!(a, UiAction::Bend { mask: 1, bend: Some(Bend::Loop(3)) }));
         // ...even after leaving the screen
         ui.set_button(Button::Shift, true, &mut p);
         ui.set_button(Button::Left, true, &mut p);
@@ -448,8 +448,12 @@ mod tests {
         // Group tracks 1 and 3, then latch by pressing Opt during a hold
         ui.set_button(Button::Alt, true, &mut p);
         ui.set_button(Button::Alt, false, &mut p);
-        ui.set_button(Button::Right, true, &mut p);
-        ui.set_button(Button::Right, true, &mut p);
+        assert_eq!(ui.perform.group, 0b001);
+        ui.set_button(Button::Alt, true, &mut p);
+        ui.set_button(Button::Down, true, &mut p);
+        ui.set_button(Button::Down, true, &mut p);
+        ui.set_button(Button::Alt, false, &mut p);
+        assert_eq!((ui.song_track, ui.perform.group), (2, 0b001), "moving the cursor is not a tap");
         ui.set_button(Button::Alt, true, &mut p);
         ui.set_button(Button::Alt, false, &mut p);
         let a = ui.set_button(Button::Edit, true, &mut p);
@@ -466,6 +470,66 @@ mod tests {
 
         // Performing never edits the song
         assert_eq!(p.phrases, before);
+        assert!(!ui.dirty);
+    }
+
+    #[test]
+    fn perform_amounts_change_while_held_and_are_remembered() {
+        use crate::state::UiAction;
+        use domtracker_core::fx::FxCmd;
+        use domtracker_core::perform::Bend;
+
+        let mut p = create_demo_project(44100);
+        let mut ui = UiState { screen: Screen::Perform, ..Default::default() };
+        // Rolling down the loop lengths carries on below one step, without moving the track cursor
+        ui.set_button(Button::Edit, true, &mut p);
+        let roll: Vec<_> = (0..6).map(|_| ui.set_button(Button::Left, true, &mut p)).collect();
+        assert!(matches!(
+            roll[..],
+            [
+                UiAction::Bend { bend: Some(Bend::Loop(3)), .. },
+                UiAction::Bend { bend: Some(Bend::Loop(2)), .. },
+                UiAction::Bend { bend: Some(Bend::Loop(1)), .. },
+                UiAction::Bend { bend: Some(Bend::Roll(2)), .. },
+                UiAction::Bend { bend: Some(Bend::Roll(4)), .. },
+                UiAction::None
+            ]
+        ));
+        assert_eq!(ui.song_track, 0);
+        // A held bend swaps with REVERSE, never with an effect
+        let a = ui.set_button(Button::Down, true, &mut p);
+        assert!(matches!(a, UiAction::Bend { mask: 1, bend: Some(Bend::Reverse) }));
+        let a = ui.set_button(Button::Down, true, &mut p);
+        assert!(matches!(a, UiAction::Bend { mask: 1, bend: Some(Bend::Roll(4)) }));
+        ui.set_button(Button::Edit, false, &mut p);
+
+        // SHUFFLE is the third move, and works the same way
+        for _ in 0..2 {
+            ui.set_button(Button::Down, true, &mut p);
+        }
+        let a = ui.set_button(Button::Edit, true, &mut p);
+        assert!(matches!(a, UiAction::LiveFx { mask: 1, fx: Some(f) } if (f.cmd, f.amount) == (FxCmd::Rnd, "1/16")));
+        let a = ui.set_button(Button::Right, true, &mut p);
+        assert!(matches!(a, UiAction::LiveFx { mask: 1, fx: Some(f) } if f.amount == "1/32"));
+        let a = ui.set_button(Button::Edit, false, &mut p);
+        assert!(matches!(a, UiAction::LiveFx { mask: 1, fx: None }));
+        let a = ui.set_button(Button::Opt, true, &mut p);
+        assert!(matches!(a, UiAction::ToggleFx { mask: 1, fx } if fx.amount == "1/32"));
+
+        // With nothing held, an amount changes silently and is there when the move is played
+        assert!(matches!(ui.set_button(Button::Left, true, &mut p), UiAction::None));
+        let a = ui.set_button(Button::Opt, true, &mut p);
+        assert!(matches!(a, UiAction::ToggleFx { mask: 1, fx } if fx.amount == "1/16"));
+
+        // Up from LOOP wraps to the last effect, and the track cursor only moves with Alt
+        ui.perform.move_idx = 0;
+        ui.set_button(Button::Up, true, &mut p);
+        let a = ui.set_button(Button::Opt, true, &mut p);
+        assert!(matches!(a, UiAction::ToggleFx { fx, .. } if fx.cmd == FxCmd::Rvt));
+        assert_eq!(ui.song_track, 0);
+        ui.set_button(Button::Alt, true, &mut p);
+        ui.set_button(Button::Up, true, &mut p);
+        assert_eq!(ui.song_track, 7);
         assert!(!ui.dirty);
     }
 

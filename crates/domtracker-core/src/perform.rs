@@ -17,26 +17,131 @@ pub const TICKS_PER_BAR: u64 = 96;
 pub enum Bend {
     /// Repeat the last N steps that were played.
     Loop(u8),
+    /// Repeat only the first 1/N of the last step.
+    Roll(u8),
     /// Walk the pattern backwards. The samples themselves still play forwards.
     Reverse,
 }
 
 impl Bend {
-    pub const ALL: [Bend; 7] = [
+    /// The lengths offered on PERFORM, shortest first.
+    pub const LOOPS: [Bend; 8] = [
+        Bend::Roll(4),
+        Bend::Roll(2),
         Bend::Loop(1),
         Bend::Loop(2),
         Bend::Loop(3),
         Bend::Loop(4),
         Bend::Loop(6),
         Bend::Loop(8),
-        Bend::Reverse,
     ];
+
+    /// The length in steps, for moves that have one.
+    pub fn amount(self) -> String {
+        match self {
+            Bend::Loop(n) => n.to_string(),
+            Bend::Roll(n) => format!("1/{n}"),
+            Bend::Reverse => String::new(),
+        }
+    }
+
+    /// The sequencer can't repeat less than a step, so rolls loop one step and stutter its sound.
+    pub(crate) fn stutter(self) -> Option<(FxCmd, u8)> {
+        match self {
+            Bend::Roll(2) => Some((FxCmd::Stu, 0x40)), // 1/32
+            Bend::Roll(_) => Some((FxCmd::Stu, 0x50)), // 1/64
+            Bend::Loop(_) | Bend::Reverse => None,
+        }
+    }
 
     pub fn name(self) -> String {
         match self {
-            Bend::Loop(n) => format!("LOOP {n}"),
+            Bend::Loop(_) | Bend::Roll(_) => format!("LOOP {}", self.amount()),
             Bend::Reverse => "REVERSE".to_string(),
         }
+    }
+}
+
+/// A Roller effect played live on top of whatever the track is already doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveFx {
+    pub name: &'static str,
+    /// The setting in musical terms, such as "1/16".
+    pub amount: &'static str,
+    pub cmd: FxCmd,
+    pub val: u8,
+}
+
+/// An effect offered on PERFORM: a Roller command and the values worth reaching for live.
+#[derive(Debug)]
+pub struct FxMove {
+    pub name: &'static str,
+    pub cmd: FxCmd,
+    pub amounts: &'static [(&'static str, u8)],
+    pub default: usize,
+}
+
+impl FxMove {
+    #[rustfmt::skip]
+    pub const ALL: [FxMove; 8] = [
+        FxMove { name: "SHUFFLE", cmd: FxCmd::Rnd, default: 2,
+            amounts: &[("1/4", 0xC2), ("1/8", 0x16), ("1/16", 0x46), ("1/32", 0x86)] },
+        FxMove { name: "TAPE STOP", cmd: FxCmd::Tps, default: 1,
+            amounts: &[("1/2BT", 0x02), ("1 BT", 0x04), ("2 BT", 0x08), ("4 BT", 0x10)] },
+        FxMove { name: "FREEZE", cmd: FxCmd::Frz, default: 1,
+            amounts: &[("SMALL", 0x44), ("MID", 0x84), ("LARGE", 0xF4)] },
+        FxMove { name: "GATE", cmd: FxCmd::Gat, default: 1,
+            amounts: &[("1/8", 0x28), ("1/16", 0x48), ("1/32", 0x88), ("1/64", 0xC8)] },
+        FxMove { name: "CRUSH", cmd: FxCmd::Cru, default: 1,
+            amounts: &[("LOW", 0x64), ("MID", 0xA8), ("HIGH", 0xDC)] },
+        FxMove { name: "LP SWEEP", cmd: FxCmd::Lps, default: 2,
+            amounts: &[("1/2BT", 0xC4), ("1 BT", 0xC7), ("2 BT", 0xCB), ("4 BT", 0xCF)] },
+        FxMove { name: "ECHO", cmd: FxCmd::Eht, default: 1,
+            amounts: &[("LOW", 0x60), ("MID", 0xC0), ("HIGH", 0xFF)] },
+        FxMove { name: "REVERB", cmd: FxCmd::Rvt, default: 1,
+            amounts: &[("LOW", 0x60), ("MID", 0xC0), ("HIGH", 0xFF)] },
+    ];
+
+    pub fn at(&self, amount: usize) -> LiveFx {
+        let (label, val) = self.amounts[amount.min(self.amounts.len() - 1)];
+        LiveFx { name: self.name, amount: label, cmd: self.cmd, val }
+    }
+}
+
+/// What the player has asked one track to do. It is picked up on the track's next step.
+#[derive(Debug, Clone)]
+pub(crate) struct Request<T> {
+    pub wanted: Option<T>,
+    /// Set on every press so that even a tap shorter than one step is heard.
+    tapped: Option<T>,
+    regroup_at: Option<u64>,
+}
+
+impl<T> Default for Request<T> {
+    fn default() -> Self {
+        Self { wanted: None, tapped: None, regroup_at: None }
+    }
+}
+
+impl<T: Copy> Request<T> {
+    pub fn set(&mut self, wanted: Option<T>) {
+        self.wanted = wanted;
+        if wanted.is_some() {
+            self.tapped = wanted;
+            self.regroup_at = None;
+        }
+    }
+
+    pub fn regroup(&mut self, at: u64) {
+        self.regroup_at = Some(at);
+    }
+
+    /// What to play for the step starting now.
+    pub fn take(&mut self, track_active: bool, now: u64) -> Option<T> {
+        if !track_active || self.regroup_at.is_some_and(|at| now >= at) {
+            *self = Self::default();
+        }
+        self.tapped.take().or(self.wanted)
     }
 }
 
@@ -133,6 +238,10 @@ impl StepPos {
     }
 }
 
+/// Roller effects PERFORM plays on top of the song's: a roll's stutter, then the live effect.
+/// Later ones win.
+pub(crate) type Overlay = [Option<(FxCmd, u8)>; 2];
+
 /// Sound state that outlives a step: latched Roller FX, and whether a note is held.
 /// Without this, a stutter switched on inside a loop could stay on after the track returns home.
 #[derive(Debug, Clone, Copy)]
@@ -153,6 +262,48 @@ impl Default for Sounding {
 impl Sounding {
     const FIRST: usize = FxCmd::Pre as usize;
     const SLOTS: usize = FxCmd::Fxo as usize - Self::FIRST;
+
+    fn is_time(cmd: FxCmd) -> bool {
+        (FxCmd::Stu as usize..Self::FIRST).contains(&(cmd as usize))
+    }
+
+    /// This state as it is heard with PERFORM's effects on top.
+    pub fn with(mut self, over: Overlay) -> Self {
+        for (cmd, val) in over.into_iter().flatten() {
+            if Self::is_time(cmd) {
+                self.time = Some((cmd, val));
+            } else {
+                self.colour[cmd as usize - Self::FIRST] = val;
+            }
+        }
+        self
+    }
+
+    /// Like `absorb`, but also passes the events on to `out` without letting them disturb `over`.
+    pub fn absorb_under(
+        &mut self,
+        over: Overlay,
+        events: &[SeqEvent],
+        track: usize,
+        out: &mut Vec<SeqEvent>,
+    ) {
+        // Only one time effect is heard at once, so any on top hides all of the song's
+        let hidden = |cmd| {
+            over.iter().flatten().any(|&(c, _)| c == cmd || (Self::is_time(c) && Self::is_time(cmd)))
+        };
+        for ev in events {
+            let before = *self;
+            self.absorb(std::slice::from_ref(ev));
+            match *ev {
+                // FXO would clear the effects on top too, so switch the others off one by one
+                SeqEvent::RollerFx { cmd: FxCmd::Fxo, .. } => {
+                    before.with(over).morph_fx(&self.with(over), track, out);
+                }
+                SeqEvent::RollerFx { cmd, .. } if hidden(cmd) => {}
+                _ => out.push(*ev),
+            }
+        }
+    }
 
     pub fn absorb(&mut self, events: &[SeqEvent]) {
         for ev in events {
@@ -183,6 +334,11 @@ impl Sounding {
         if self.note_on && !target.note_on {
             out.push(SeqEvent::NoteOff { track });
         }
+        self.morph_fx(target, track, out);
+    }
+
+    /// The Roller half of `morph_into`.
+    pub fn morph_fx(&self, target: &Sounding, track: usize, out: &mut Vec<SeqEvent>) {
         if self.time != target.time {
             if let Some((cmd, val)) = target.time.or(self.time.map(|(c, _)| (c, 0))) {
                 out.push(SeqEvent::RollerFx { track, cmd, val });

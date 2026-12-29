@@ -55,20 +55,38 @@ On the `SONG` screen, `Shift + Left` switches between SONG and LIVE. In LIVE mod
 * **`Shift + Play`**: Launch the whole row. Empty cells stop their tracks.
 * **`Audition + Play`**: Stop everything.
 
-Queued cells blink until the bar. If nothing is playing, a launch starts straight away. Launching ends any PERFORM move on that track, and moves made afterwards bend the clip and drop back into it.
+Queued cells blink until the bar. If nothing is playing, a launch starts straight away. Launching ends any PERFORM move on that track, and moves made afterwards play on the clip and drop back into it.
 
 Switching back to SONG interrupts nothing: each track finishes its chain, then plays on down the song from that row. Tracks may be on different rows by then; launch a row first to line them up.
 
-### PERFORM: independent playheads
-Every track has its own playhead that you can bend while the song plays. The song keeps running silently underneath, so a track always comes home exactly on time, and nothing you do here edits the song.
+### PERFORM: independent playheads and live effects
+Every track has its own playhead that you can bend while the song plays, and effects you can play over it. The song keeps running silently underneath, so a track always comes home exactly on time, and nothing you do here edits the song.
 
-* **`Left/Right`**: Choose a track. **`Up/Down`**: Choose a move: `LOOP` the last 1, 2, 3, 4, 6 or 8 steps, or `REVERSE` through the pattern.
-* **Hold `Edit`**: Play the move from the next step; let go to send the track home. `Up/Down` while holding changes the move live, so 8 → 4 → 2 → 1 is a roll.
-* **`Opt`**: Latch the move so it keeps going hands-free, or release it. Pressing `Opt` while holding `Edit` latches what you're playing.
-* **`Audition`**: Add the track to a group, or remove it. Moves are then played on the whole group.
-* **`Shift + Edit`**: Regroup. Every bent track comes home together on the next bar.
+* **`Up/Down`**: Choose a move: `LOOP` the last few steps, `REVERSE` through the pattern, or an effect.
+* **`Left/Right`**: Change its amount. Nothing plays unless you're holding `Edit`, so you can set a move up first. `LOOP` goes from 8 steps down to 1, then to `1/2` and `1/4` of a step. Each move remembers its amount.
+* **`Audition + Up/Down`**: Choose a track.
+* **Hold `Edit`**: Play the move from the next step; let go to send the track home.
+* **While holding `Edit`**: `Left/Right` changes the amount live, so turning `LOOP` down is a roll. `Up/Down` swaps `LOOP` with `REVERSE`, or one effect with another.
+* **`Opt`**: Latch the move so it keeps going hands-free, or release it. After changing the amount of a latched move, press `Opt` to switch to the new one. Pressing `Opt` while holding `Edit` latches what you're playing.
+* **Tap `Audition`**: Add the track to a group, or remove it. Moves are then played on the whole group.
+* **`Shift + Edit`**: Regroup. Every bend and effect ends together on the next bar.
 
-The solid block is what you hear; the outline is where the track will come home to. The header says `BENT` on every screen while any track is bent. Loops of odd lengths (`LOOP 3`) drift against the other tracks. Long samples are cut and looped too, even if they were only triggered once.
+The effects are ordinary Roller commands, so you can write the same sound into a phrase:
+
+| Effect | What it does | Amounts and their commands |
+| --- | --- | --- |
+| `SHUFFLE` | Play recent slices in a random order | `1/4` `RND C2`, `1/8` `RND 16`, `1/16` `RND 46`, `1/32` `RND 86` |
+| `TAPE STOP` | Slow to a stop over some beats | `1/2BT` `TPS 02`, `1 BT` `TPS 04`, `2 BT` `TPS 08`, `4 BT` `TPS 10` |
+| `FREEZE` | Hold the sound as a cloud of grains | `SMALL` `FRZ 44`, `MID` `FRZ 84`, `LARGE` `FRZ F4` |
+| `GATE` | Chop into pulses | `1/8` `GAT 28`, `1/16` `GAT 48`, `1/32` `GAT 88`, `1/64` `GAT C8` |
+| `CRUSH` | Bitcrush | `LOW` `CRU 64`, `MID` `CRU A8`, `HIGH` `CRU DC` |
+| `LP SWEEP` | Close a lowpass filter over about this many beats | `1/2BT` `LPS C4`, `1 BT` `LPS C7`, `2 BT` `LPS CB`, `4 BT` `LPS CF` |
+| `ECHO` | Throw the track into the echo; the tail rings on | `LOW` `EHT 60`, `MID` `EHT C0`, `HIGH` `EHT FF` |
+| `REVERB` | Throw the track into the reverb; the tail rings on | `LOW` `RVT 60`, `MID` `RVT C0`, `HIGH` `RVT FF` |
+
+A track can have one bend and one effect at a time: latch `LOOP 4`, then hold `LP SWEEP` over it. Letting go of an effect brings back whatever the phrase had set, and nothing in the phrase, not even `FXO`, can cut a live effect short.
+
+The solid block is what you hear; the outline is where the track will come home to. The effect's name and amount appear above the track. The header says `BENT` on every screen while any track has a bend or effect. Loops of odd lengths (`LOOP 3`) drift against the other tracks. Long samples are cut and looped too, even if they were only triggered once.
 
 ### Saving
 * A `*` after the song name means unsaved changes. `NEW SONG`, `LOAD` and `QUIT` then ask you to hold `Edit` to discard, or save first.

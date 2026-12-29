@@ -245,4 +245,54 @@ mod tests {
             }
         }
     }
+
+    /// A PERFORM effect is heard through the whole engine, and letting go brings the track back.
+    #[test]
+    fn a_live_tape_stop_silences_its_track_until_released() {
+        use domtracker_core::perform::FxMove;
+        let peak = |buf: &[f32]| buf.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+
+        let mut p = create_demo_project(44100);
+        p.instruments[3].reverb_send = 0;
+        let mut engine = AudioEngine::new(44100);
+        engine.start_phrase(&p, 3, 4);
+        let mut buf = vec![0.0f32; 44100 * 2];
+        engine.render(&p, &mut buf);
+        assert!(peak(&buf) > 0.01);
+
+        let stop = FxMove::ALL.iter().find(|f| f.cmd == FxCmd::Tps).unwrap().at(1);
+        engine.sequencer.set_fx(3, Some(stop));
+        engine.render(&p, &mut buf); // it takes a beat to stop
+        engine.render(&p, &mut buf);
+        assert!(peak(&buf) < 1e-3, "still sounding: {}", peak(&buf));
+
+        engine.sequencer.set_fx(3, None);
+        engine.render(&p, &mut buf);
+        assert!(peak(&buf) > 0.01, "did not come back");
+    }
+
+    /// A half-step roll repeats the same slice of audio every 1/32 note.
+    #[test]
+    fn a_roll_repeats_faster_than_a_step() {
+        use domtracker_core::perform::Bend;
+        // How much the sound differs from itself one slice later: 0 is identical
+        let difference = |bend: Bend| {
+            let mut p = create_demo_project(48000);
+            p.bpm = 120.0; // a step is 6000 frames
+            p.instruments[3].reverb_send = 0;
+            let mut engine = AudioEngine::new(48000);
+            engine.start_phrase(&p, 3, 4);
+            engine.render(&p, &mut vec![0.0; 6000 * 2 * 2]);
+            engine.sequencer.set_bend(3, Some(bend));
+            engine.render(&p, &mut vec![0.0; 6000 * 2 * 4]);
+            let mut buf = vec![0.0f32; 6000 * 2 * 4];
+            engine.render(&p, &mut buf);
+            let slice = 3000 * 2;
+            let sum: f32 = buf[slice..].iter().map(|s| s * s).sum();
+            assert!(sum > 1.0, "{bend:?} is silent: {sum}");
+            buf.iter().zip(&buf[slice..]).map(|(a, b)| (a - b) * (a - b)).sum::<f32>() / sum
+        };
+        let (roll, step) = (difference(Bend::Roll(2)), difference(Bend::Loop(1)));
+        assert!(roll < 0.05 && step > 0.5, "roll {roll}, one-step loop {step}");
+    }
 }

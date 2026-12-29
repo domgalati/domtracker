@@ -7,7 +7,7 @@ use domtracker_core::model::{
     InstrumentKind, Project, CHAIN_STEPS, EMPTY_U8, INSTRUMENT_COUNT, NOTE_OFF, PHRASE_STEPS,
     TABLE_STEPS, TRACK_COUNT,
 };
-use domtracker_core::perform::Bend;
+use domtracker_core::perform::{Bend, LiveFx};
 use domtracker_dsp::chip::chip_params;
 
 use crate::edit::{Clipboard, Confirm, History, Selection};
@@ -234,7 +234,11 @@ pub enum UiAction {
     Bend { mask: u8, bend: Option<Bend> },
     /// Leave tracks bent hands-free, or send them home if they already are.
     ToggleBend { mask: u8, bend: Bend },
-    /// Send every bent track home on the next bar.
+    /// Play an effect over the tracks in `mask`, or with no `fx` take it off.
+    LiveFx { mask: u8, fx: Option<LiveFx> },
+    /// Leave an effect on hands-free, or take it off if it already is.
+    ToggleFx { mask: u8, fx: LiveFx },
+    /// End every bend and live effect on the next bar.
     Regroup,
     SaveProject,
     LoadProject,
@@ -557,6 +561,11 @@ impl UiState {
             Button::Select => self.held.select = down,
         }
         self.track_map_peek(btn, down);
+        if btn != Button::Alt {
+            self.perform.alt_tap &= !down;
+        } else if !down {
+            self.perform_alt_release();
+        }
         if btn == Button::Edit && !down && self.perform.held != 0 {
             return self.perform_release();
         }

@@ -155,7 +155,7 @@ impl UiState {
         fb.clear(t.bg);
 
         // 1. Full-width Header Bar (y = 0..20) with Background Waveform
-        let any_bent = playheads.iter().any(|h| h.bend.is_some());
+        let any_bent = playheads.iter().any(|h| h.bend.is_some() || h.fx.is_some());
         self.render_header(fb, project, play_mode, any_bent, scope, &t);
 
         // 2. Main Split Workspace (y = 21..224)
@@ -268,7 +268,7 @@ impl UiState {
         // Right: symmetric 7px margin transport + BPM cluster
         let (play_tag, play_col, is_playing) = match play_mode {
             PlayMode::Stopped => ("STOP", t.dim, false),
-            // Latched tracks stay bent on other screens, so keep a reminder in view
+            // Latched moves carry on under other screens, so keep a reminder in view
             _ if any_bent => ("BENT", t.accent, true),
             PlayMode::Song => ("PLAY", t.green, true),
             PlayMode::Live => ("LIVE", t.pink, true),
@@ -321,7 +321,10 @@ impl UiState {
                 }
                 "←→:INST  {O}+←→:+-16  {E}+{D}:EDIT".to_string()
             }
-            Screen::Perform => "←→:TRACK  ↑↓:MOVE  HOLD {E}:PLAY IT".to_string(),
+            Screen::Perform if self.perform.held != 0 => {
+                "↑↓:MOVE  ←→:AMOUNT  {O}:LATCH".to_string()
+            }
+            Screen::Perform => "↑↓:MOVE  ←→:AMOUNT  HOLD {E}:PLAY IT".to_string(),
             Screen::Mixer => "{E}+{D}:LEVEL  {O}:MUTE  {S}+{O}:SOLO".to_string(),
             Screen::Table => "{O}+{D}:TABLE  {E}+{D}:EDIT  {S}+{O}:BLOCK".to_string(),
             Screen::Groove => "←→:GROOVE  {E}+{D}:TICKS".to_string(),

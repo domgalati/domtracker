@@ -1,25 +1,96 @@
-//! PERFORM screen: bend each track's playhead live, then drop it back into the song.
+//! PERFORM screen: bend each track's playhead or play effects over it, then drop it back into the song.
 
 use domtracker_core::model::{Project, EMPTY_U8, PHRASE_STEPS, TRACK_COUNT};
-use domtracker_core::perform::Bend;
+use domtracker_core::perform::{Bend, FxMove, LiveFx};
 use domtracker_core::sequencer::TrackPlayhead;
 
 use crate::framebuffer::{Framebuffer, Theme};
 use crate::render::PANE_H;
 use crate::state::{Button, UiAction, UiState};
 
-#[derive(Debug, Clone, Default)]
+/// Something to play on a track. Bends and effects are separate, so a track can have one of each.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Move {
+    Bend(Bend),
+    Fx(LiveFx),
+}
+
+/// Rows of the move list: LOOP, REVERSE, then the effects.
+const LOOP: usize = 0;
+const REVERSE: usize = 1;
+const FIRST_FX: usize = 2;
+const MOVES: usize = FIRST_FX + FxMove::ALL.len();
+
+#[derive(Debug, Clone)]
 pub struct PerformState {
+    /// Row of the move list.
     pub move_idx: usize,
+    /// How far each move is turned up, remembered per row.
+    amounts: [usize; MOVES],
     /// Tracks picked to be played together, one bit each. Empty means just the cursor's track.
     pub group: u8,
-    /// Tracks being bent by the Edit button for as long as it is held.
+    /// Tracks being played by the Edit button for as long as it is held.
     pub held: u8,
+    /// Alt is down and nothing else has been pressed since, so letting go will be a tap.
+    pub alt_tap: bool,
+}
+
+impl Default for PerformState {
+    fn default() -> Self {
+        let amounts = std::array::from_fn(|row| match row {
+            LOOP => 5, // 4 steps
+            REVERSE => 0,
+            _ => FxMove::ALL[row - FIRST_FX].default,
+        });
+        Self { move_idx: 0, amounts, group: 0, held: 0, alt_tap: false }
+    }
 }
 
 impl PerformState {
-    pub fn bend(&self) -> Bend {
-        Bend::ALL[self.move_idx.min(Bend::ALL.len() - 1)]
+    pub fn current(&self) -> Move {
+        self.at(self.move_idx)
+    }
+
+    fn at(&self, row: usize) -> Move {
+        let amount = self.amounts[row];
+        match row {
+            LOOP => Move::Bend(Bend::LOOPS[amount]),
+            REVERSE => Move::Bend(Bend::Reverse),
+            _ => Move::Fx(FxMove::ALL[row - FIRST_FX].at(amount)),
+        }
+    }
+
+    /// Steps through the list. A held bend only swaps with the other bend, and a held effect with
+    /// the other effects, because each replaces its own kind on the track.
+    fn step_move(&mut self, up: bool) {
+        let (start, len) = match self.current() {
+            _ if self.held == 0 => (0, MOVES),
+            Move::Bend(_) => (0, FIRST_FX),
+            Move::Fx(_) => (FIRST_FX, MOVES - FIRST_FX),
+        };
+        let step = if up { len - 1 } else { 1 };
+        self.move_idx = start + (self.move_idx - start + step) % len;
+    }
+
+    /// Turns the current move up or down, stopping at either end. Returns whether it changed.
+    fn step_amount(&mut self, up: bool) -> bool {
+        let count = match self.move_idx {
+            LOOP => Bend::LOOPS.len(),
+            REVERSE => 1,
+            row => FxMove::ALL[row - FIRST_FX].amounts.len(),
+        };
+        let amount = &mut self.amounts[self.move_idx];
+        let before = *amount;
+        *amount = if up { (before + 1).min(count - 1) } else { before.saturating_sub(1) };
+        *amount != before
+    }
+
+    /// The action that plays the current move on `mask`, or takes it off again.
+    fn play(&self, mask: u8, on: bool) -> UiAction {
+        match self.current() {
+            Move::Bend(bend) => UiAction::Bend { mask, bend: on.then_some(bend) },
+            Move::Fx(fx) => UiAction::LiveFx { mask, fx: on.then_some(fx) },
+        }
     }
 }
 
@@ -33,7 +104,14 @@ impl UiState {
     pub(crate) fn perform_release(&mut self) -> UiAction {
         match std::mem::take(&mut self.perform.held) {
             0 => UiAction::None,
-            mask => UiAction::Bend { mask, bend: None },
+            mask => self.perform.play(mask, false),
+        }
+    }
+
+    /// Alt picks tracks: held with Up/Down it moves the cursor, tapped it groups the track there.
+    pub(crate) fn perform_alt_release(&mut self) {
+        if std::mem::take(&mut self.perform.alt_tap) {
+            self.perform.group ^= 1 << self.song_track;
         }
     }
 
@@ -51,39 +129,40 @@ impl UiState {
             }
             Button::Edit => {
                 self.perform.held = self.perform_targets();
-                return Some(self.perform_held_bend());
+                return Some(self.perform.play(self.perform.held, true));
             }
-            // Opt while Edit is held keeps the bend going after Edit is released
+            // Opt while Edit is held keeps the move going after Edit is released
             Button::Opt if self.perform.held != 0 => {
                 self.perform.held = 0;
                 self.set_status("LATCHED - {O}:RELEASE  {S}+{E}:REGROUP ALL");
             }
             Button::Opt => {
-                return Some(UiAction::ToggleBend {
-                    mask: self.perform_targets(),
-                    bend: self.perform.bend(),
+                let mask = self.perform_targets();
+                return Some(match self.perform.current() {
+                    Move::Bend(bend) => UiAction::ToggleBend { mask, bend },
+                    Move::Fx(fx) => UiAction::ToggleFx { mask, fx },
                 });
             }
-            Button::Alt => self.perform.group ^= 1 << self.song_track,
+            Button::Alt => self.perform.alt_tap = true,
+            Button::Up | Button::Down if self.held.alt => {
+                let step = if btn == Button::Up { TRACK_COUNT - 1 } else { 1 };
+                self.song_track = (self.song_track + step) % TRACK_COUNT;
+            }
             Button::Up | Button::Down => {
-                let n = Bend::ALL.len();
-                let step = if btn == Button::Up { n - 1 } else { 1 };
-                self.perform.move_idx = (self.perform.move_idx + step) % n;
+                self.perform.step_move(btn == Button::Up);
                 if self.perform.held != 0 {
-                    return Some(self.perform_held_bend());
+                    return Some(self.perform.play(self.perform.held, true));
                 }
             }
+            // Only heard if the move is being held; otherwise it is just set up for later
             Button::Left | Button::Right => {
-                let step = if btn == Button::Left { TRACK_COUNT - 1 } else { 1 };
-                self.song_track = (self.song_track + step) % TRACK_COUNT;
+                if self.perform.step_amount(btn == Button::Right) && self.perform.held != 0 {
+                    return Some(self.perform.play(self.perform.held, true));
+                }
             }
             _ => {}
         }
         Some(UiAction::None)
-    }
-
-    fn perform_held_bend(&self) -> UiAction {
-        UiAction::Bend { mask: self.perform.held, bend: Some(self.perform.bend()) }
     }
 
     pub(crate) fn render_perform(
@@ -121,8 +200,14 @@ impl UiState {
             }
             if let Some(bend) = head.bend {
                 fb.draw_str_px(40, y, &bend.name(), t.accent, None);
-                let home = format!("HOME {:02X}:{:X}", head.ghost.phrase, head.ghost.phrase_row);
+                // An effect on top needs the room for its name
+                let word = if head.fx.is_some() { "" } else { "HOME " };
+                let home = format!("{word}{:02X}:{:X}", head.ghost.phrase, head.ghost.phrase_row);
                 fb.draw_str_px(202 - home.len() * 6, y, &home, t.dim, None);
+            }
+            if let Some(fx) = head.fx {
+                let x = if head.bend.is_some() { 88 } else { 40 };
+                fb.draw_str_px(x, y, &format!("{} {}", fx.name, fx.amount), t.cyan, None);
             }
 
             for step in 0..PHRASE_STEPS {
@@ -146,27 +231,34 @@ impl UiState {
         }
 
         self.draw_split_pane(fb, 208, 25, 106, PANE_H, t);
-        fb.draw_str_px(214, 31, "MOVE", t.accent, None);
-        fb.fill_rect(214, 41, 94, 1, t.border);
-        for (i, bend) in Bend::ALL.iter().enumerate() {
-            let is_cur = i == self.perform.move_idx;
-            fb.draw_str_px(
-                214,
-                47 + i * 14,
-                &bend.name(),
-                if is_cur { t.on_accent } else { t.fg },
-                if is_cur { Some(t.accent) } else { None },
-            );
+        fb.draw_str_px(214, 30, "MOVE", t.accent, None);
+        fb.fill_rect(214, 39, 94, 1, t.border);
+        for row in 0..MOVES {
+            // Bends and effects are separate layers, so leave a gap between them
+            let y = 44 + row * 11 + if row >= FIRST_FX { 4 } else { 0 };
+            let (name, amount) = match self.perform.at(row) {
+                Move::Bend(Bend::Reverse) => ("REVERSE", String::new()),
+                Move::Bend(bend) => ("LOOP", bend.amount()),
+                Move::Fx(fx) => (fx.name, fx.amount.to_string()),
+            };
+            let is_cur = row == self.perform.move_idx;
+            if is_cur {
+                fb.fill_rect(212, y - 1, 98, 9, t.accent);
+            }
+            let (name_col, amount_col) = if is_cur { (t.on_accent, t.on_accent) } else { (t.fg, t.dim) };
+            fb.draw_str_px(214, y, name, name_col, None);
+            fb.draw_str_px(308 - amount.len() * 6, y, &amount, amount_col, None);
         }
-        fb.fill_rect(214, 150, 94, 1, t.border);
+        fb.fill_rect(214, 160, 94, 1, t.border);
         let keys = [
             ("{E}", "HOLD"),
             ("{O}", "LATCH"),
-            ("{A}", "+TRACK"),
+            ("{A}+↑↓", "TRACK"),
+            ("{A}", "GROUP"),
             ("{S}+{E}", "REGROUP"),
         ];
         for (i, (key, what)) in keys.iter().enumerate() {
-            let y = 158 + i * 16;
+            let y = 165 + i * 11;
             let key = self.hint(key);
             fb.draw_str_px(214, y, &key, t.cyan, None);
             fb.draw_str_px(308 - what.len() * 6, y, what, t.dim, None);

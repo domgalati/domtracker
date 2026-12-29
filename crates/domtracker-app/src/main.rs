@@ -18,7 +18,7 @@ use domtracker_core::io::{
     bundle_project, create_demo_project, load_project, load_wav, save_project, write_wav_stereo_i16,
 };
 use domtracker_core::model::{BeatSyncMode, InstrumentKind, Project, EMPTY_U8, TRACK_COUNT};
-use domtracker_core::perform::Bend;
+use domtracker_core::perform::{Bend, FxMove};
 use domtracker_core::sequencer::PlayMode;
 use domtracker_dsp::engine::AudioEngine;
 use domtracker_ui::edit::DpadRepeat;
@@ -229,26 +229,27 @@ fn apply_ui_action(
             let mut g = shared.lock().unwrap();
             g.engine.stop_preview();
         }
-        UiAction::Bend { mask, bend } => {
+        UiAction::Bend { .. }
+        | UiAction::LiveFx { .. }
+        | UiAction::ToggleBend { .. }
+        | UiAction::ToggleFx { .. } => {
             let mut g = shared.lock().unwrap();
             let seq = &mut g.engine.sequencer;
             if seq.mode == PlayMode::Stopped {
-                if bend.is_some() {
-                    ui.set_status("PRESS {P} FIRST, THEN BEND THE TRACKS");
+                let release =
+                    matches!(action, UiAction::Bend { bend: None, .. } | UiAction::LiveFx { fx: None, .. });
+                if !release {
+                    ui.set_status("PRESS {P} FIRST, THEN PLAY A MOVE");
                 }
                 return;
             }
-            for t in (0..TRACK_COUNT).filter(|t| mask & (1 << t) != 0) {
-                seq.set_bend(t, bend);
-            }
-        }
-        UiAction::ToggleBend { mask, bend } => {
-            let mut g = shared.lock().unwrap();
-            let seq = &mut g.engine.sequencer;
-            if seq.mode == PlayMode::Stopped {
-                ui.set_status("PRESS {P} FIRST, THEN BEND THE TRACKS");
-            } else {
-                seq.toggle_bend(mask, bend);
+            let tracks = |mask: u8| (0..TRACK_COUNT).filter(move |t| mask & (1 << t) != 0);
+            match action {
+                UiAction::Bend { mask, bend } => tracks(mask).for_each(|t| seq.set_bend(t, bend)),
+                UiAction::LiveFx { mask, fx } => tracks(mask).for_each(|t| seq.set_fx(t, fx)),
+                UiAction::ToggleBend { mask, bend } => _ = seq.toggle_bend(mask, bend),
+                UiAction::ToggleFx { mask, fx } => _ = seq.toggle_fx(mask, fx),
+                _ => {}
             }
         }
         UiAction::Regroup => {
@@ -614,13 +615,19 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
     let mut ui_prf = UiState { screen: Screen::Perform, status_ttl: 0, ..Default::default() };
     ui_prf.song_track = 3;
     ui_prf.perform.group = 0b1101;
-    ui_prf.perform.move_idx = 2;
     ui_prf.pad_hints = true;
     ui_prf.render(&mut fb, project, live.sequencer.mode, &live.playheads(), &live.track_peaks, &live.scope);
     write_ppm(&dir.join("perform.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
     ui_prf.pad_hints = false;
     ui_prf.render(&mut fb, project, live.sequencer.mode, &live.playheads(), &live.track_peaks, &live.scope);
     write_ppm(&dir.join("perform_keys.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
+    // An effect held, with one effect alone and one stacked on a bend
+    live.sequencer.set_fx(1, Some(FxMove::ALL[5].at(2)));
+    live.sequencer.set_fx(3, Some(FxMove::ALL[0].at(2)));
+    live.render(project, &mut vec![0.0; step * 2 * 2]);
+    (ui_prf.perform.move_idx, ui_prf.perform.held) = (2, 0b1000);
+    ui_prf.render(&mut fb, project, live.sequencer.mode, &live.playheads(), &live.track_peaks, &live.scope);
+    write_ppm(&dir.join("perform_fx.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
 
     // SONG in LIVE mode: tracks on different rows, some about to change
     let mut jam = project.clone();

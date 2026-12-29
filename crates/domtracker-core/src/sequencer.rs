@@ -5,7 +5,7 @@ use crate::model::{
     InstrumentKind, Project, CHAIN_STEPS, EMPTY_U8, FX_COLS, NOTE_OFF, PHRASE_STEPS, SONG_ROWS, TABLE_STEPS,
     TRACK_COUNT,
 };
-use crate::perform::{Bend, Sounding, StepPos, TICKS_PER_BAR, TRAIL_LEN};
+use crate::perform::{Bend, LiveFx, Overlay, Request, Sounding, StepPos, TICKS_PER_BAR, TRAIL_LEN};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlayMode {
@@ -118,6 +118,8 @@ pub struct TrackPlayhead {
     pub ticks_for_step: u8,
     /// How PERFORM is bending this track right now, if it is.
     pub bend: Option<Bend>,
+    /// The effect PERFORM is playing over this track right now, if any.
+    pub fx: Option<LiveFx>,
     /// Where the track would be without the bend. Same as the playhead when it isn't bent.
     pub ghost: StepPos,
     /// Song row whose cell takes over this track on the next bar. An empty cell stops it.
@@ -223,10 +225,11 @@ struct BentTrack {
 
 #[derive(Debug, Clone, Default)]
 struct PerformTrack {
-    wanted: Option<Bend>,
-    /// Set on every press so that even a tap shorter than one step is heard.
-    tapped: Option<Bend>,
-    regroup_at: Option<u64>,
+    bend_request: Request<Bend>,
+    fx_request: Request<LiveFx>,
+    fx: Option<LiveFx>,
+    /// Everything PERFORM has on top of the song's own effects. `sounding` never includes it.
+    over: Overlay,
     trail: [StepPos; TRAIL_LEN],
     sounding: Sounding,
     bent: Option<BentTrack>,
@@ -249,7 +252,7 @@ pub struct Sequencer {
     tracks: [TrackRuntime; TRACK_COUNT],
     perform: [PerformTrack; TRACK_COUNT],
     launches: [Option<Launch>; TRACK_COUNT],
-    ghost_events: Vec<SeqEvent>, // reused so ghosts never allocate on the audio thread
+    scratch: Vec<SeqEvent>, // reused so PERFORM never allocates on the audio thread
     rng_state: u64,
     /// Bent tracks roll their own dice, so performing never changes the song's own PRB results.
     bend_rng_state: u64,
@@ -266,7 +269,7 @@ impl Sequencer {
             tracks: std::array::from_fn(|_| TrackRuntime::default()),
             perform: std::array::from_fn(|_| PerformTrack::default()),
             launches: [None; TRACK_COUNT],
-            ghost_events: Vec::with_capacity(64),
+            scratch: Vec::with_capacity(64),
             rng_state: 0xD0A7_CAFE_1337_5EED,
             bend_rng_state: 0x5EED_1337_CAFE_D0A7,
             global_tick: 0,
@@ -295,6 +298,7 @@ impl Sequencer {
             b.pos.put(&mut head);
             head.bend = Some(b.bend);
         }
+        head.fx = perf.fx;
         head.queued = self.launches[track].map(|l| l.song_row);
         head
     }
@@ -305,14 +309,16 @@ impl Sequencer {
 
     /// Bends a track from the next step, or with `None` sends it home. Ignored if it isn't playing.
     pub fn set_bend(&mut self, track: usize, bend: Option<Bend>) {
-        if !self.tracks[track].head.active {
-            return;
+        if self.tracks[track].head.active {
+            self.perform[track].bend_request.set(bend);
         }
-        let perf = &mut self.perform[track];
-        perf.wanted = bend;
-        if bend.is_some() {
-            perf.tapped = bend;
-            perf.regroup_at = None;
+    }
+
+    /// Plays an effect over a track from the next step, or with `None` goes back to the song's own
+    /// effects. Works alongside a bend. Ignored if the track isn't playing.
+    pub fn set_fx(&mut self, track: usize, fx: Option<LiveFx>) {
+        if self.tracks[track].head.active {
+            self.perform[track].fx_request.set(fx);
         }
     }
 
@@ -321,20 +327,31 @@ impl Sequencer {
     pub fn toggle_bend(&mut self, mask: u8, bend: Bend) -> bool {
         let playing = |s: &Self, t: usize| mask & (1 << t) != 0 && s.tracks[t].head.active;
         let engage =
-            (0..TRACK_COUNT).any(|t| playing(self, t) && self.perform[t].wanted != Some(bend));
+            (0..TRACK_COUNT).any(|t| playing(self, t) && self.perform[t].bend_request.wanted != Some(bend));
         for t in (0..TRACK_COUNT).filter(|t| mask & (1 << t) != 0) {
             self.set_bend(t, engage.then_some(bend));
         }
         engage
     }
 
-    /// Sends every bent track home together on the next bar.
+    /// Leaves an effect on over the tracks in `mask`, or takes it off if they all have it already.
+    /// Returns whether it is now on.
+    pub fn toggle_fx(&mut self, mask: u8, fx: LiveFx) -> bool {
+        let playing = |s: &Self, t: usize| mask & (1 << t) != 0 && s.tracks[t].head.active;
+        let engage = (0..TRACK_COUNT)
+            .any(|t| playing(self, t) && self.perform[t].fx_request.wanted != Some(fx));
+        for t in (0..TRACK_COUNT).filter(|t| mask & (1 << t) != 0) {
+            self.set_fx(t, engage.then_some(fx));
+        }
+        engage
+    }
+
+    /// Ends every bend and live effect together on the next bar.
     pub fn regroup(&mut self) {
         let bar = (self.global_tick / TICKS_PER_BAR + 1) * TICKS_PER_BAR;
         for perf in &mut self.perform {
-            if perf.bent.is_some() || perf.wanted.is_some() || perf.tapped.is_some() {
-                perf.regroup_at = Some(bar);
-            }
+            perf.bend_request.regroup(bar);
+            perf.fx_request.regroup(bar);
         }
     }
 
@@ -416,7 +433,7 @@ impl Sequencer {
     }
 
     /// Swaps a track over to its queued cell if the bar has come round. Held notes, latched Roller
-    /// FX and any bend end with the old cell. Returns whether it did.
+    /// FX and any PERFORM move end with the old cell. Returns whether it did.
     fn take_launch(&mut self, project: &Project, t: usize, out: &mut Vec<SeqEvent>) -> bool {
         let Some(launch) = self.launches[t].filter(|l| self.global_tick >= l.at) else {
             return false;
@@ -424,7 +441,7 @@ impl Sequencer {
         self.launches[t] = None;
         let old = std::mem::take(&mut self.perform[t]);
         let heard = old.bent.map_or(old.sounding, |b| b.sounding);
-        heard.morph_into(&Sounding::default(), t, out);
+        heard.with(old.over).morph_into(&Sounding::default(), t, out);
         self.load_cell(project, t, launch.song_row);
         let head = &self.tracks[t].head;
         if head.active {
@@ -503,6 +520,7 @@ impl Sequencer {
                 self.tracks[t].head.tick_in_step = 0;
                 self.advance_step(project, t);
                 self.advance_bend(project, t, out);
+                self.advance_fx(t, out);
             }
         }
         self.process_tick(project, out);
@@ -513,14 +531,9 @@ impl Sequencer {
     fn advance_bend(&mut self, project: &Project, t: usize, out: &mut Vec<SeqEvent>) {
         let tr = &self.tracks[t];
         let perf = &mut self.perform[t];
-        if !tr.head.active || perf.regroup_at.is_some_and(|at| self.global_tick >= at) {
-            perf.wanted = None;
-            perf.tapped = None;
-            perf.regroup_at = None;
-        }
-        let Some(bend) = perf.tapped.take().or(perf.wanted) else {
+        let Some(bend) = perf.bend_request.take(tr.head.active, self.global_tick) else {
             if let Some(b) = perf.bent.take() {
-                b.sounding.morph_into(&perf.sounding, t, out);
+                b.sounding.with(perf.over).morph_into(&perf.sounding.with(perf.over), t, out);
                 perf.rejoining = true;
             }
             return;
@@ -539,8 +552,8 @@ impl Sequencer {
             b.step = 0;
         }
         match bend {
-            Bend::Loop(len) => {
-                let len = (len as usize).clamp(1, TRAIL_LEN);
+            Bend::Loop(_) | Bend::Roll(_) => {
+                let len = if let Bend::Loop(n) = bend { (n as usize).clamp(1, TRAIL_LEN) } else { 1 };
                 b.pos = b.trail[len - 1 - b.step % len];
                 b.jumped = b.step % len == 0;
             }
@@ -550,6 +563,31 @@ impl Sequencer {
             }
         }
         b.step += 1;
+    }
+
+    /// Starts, changes or ends the effects on top of a track. Runs after its bend is settled.
+    fn advance_fx(&mut self, t: usize, out: &mut Vec<SeqEvent>) {
+        let perf = &mut self.perform[t];
+        perf.fx = perf.fx_request.take(self.tracks[t].head.active, self.global_tick);
+        let roll = perf.bent.as_ref().and_then(|b| b.bend.stutter());
+        let over = [roll, perf.fx.map(|f| (f.cmd, f.val))];
+        if over != perf.over {
+            let under = perf.bent.as_ref().map_or(perf.sounding, |b| b.sounding);
+            under.with(perf.over).morph_fx(&under.with(over), t, out);
+            perf.over = over;
+        }
+    }
+
+    /// Notes what a track's events since `from` leave sounding, keeping PERFORM's effects on top.
+    fn absorb(&mut self, t: usize, sounding: &mut Sounding, from: usize, out: &mut Vec<SeqEvent>) {
+        let over = self.perform[t].over;
+        if over == Overlay::default() {
+            sounding.absorb(&out[from..]);
+        } else {
+            self.scratch.clear();
+            self.scratch.extend(out.drain(from..));
+            sounding.absorb_under(over, &self.scratch, t, out);
+        }
     }
 
     fn advance_step(&mut self, project: &Project, t: usize) {
@@ -645,16 +683,18 @@ impl Sequencer {
                     let pos = perf.trail[0];
                     self.resume_sample(project, t, pos, from, out);
                 }
-                self.perform[t].sounding.absorb(&out[from..]);
+                let mut sounding = self.perform[t].sounding;
+                self.absorb(t, &mut sounding, from, out);
+                self.perform[t].sounding = sounding;
                 continue;
             };
 
             // The real track runs on as the ghost. Its tempo changes still count; its sound doesn't.
-            let mut ghost_events = std::mem::take(&mut self.ghost_events);
+            let mut ghost_events = std::mem::take(&mut self.scratch);
             ghost_events.clear();
             self.process_track_tick(project, t, &mut ghost_events);
             self.perform[t].sounding.absorb(&ghost_events);
-            self.ghost_events = ghost_events;
+            self.scratch = ghost_events;
 
             let clock = self.tracks[t].head;
             let bpm = self.bpm;
@@ -669,7 +709,7 @@ impl Sequencer {
             if clock.tick_in_step == 0 && bent.jumped {
                 self.resume_sample(project, t, bent.pos, from, out);
             }
-            bent.sounding.absorb(&out[from..]);
+            self.absorb(t, &mut bent.sounding, from, out);
             std::mem::swap(&mut self.rng_state, &mut self.bend_rng_state);
             std::mem::swap(&mut self.tracks[t], &mut bent.runtime);
             self.bpm = bpm;

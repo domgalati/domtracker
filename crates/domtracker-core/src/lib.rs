@@ -147,7 +147,7 @@ mod tests {
     }
 
     use super::model::TRACK_COUNT;
-    use super::perform::{Bend, StepPos};
+    use super::perform::{Bend, FxMove, LiveFx, StepPos};
 
     const FRAMES_PER_TICK: usize = 1000;
 
@@ -179,7 +179,7 @@ mod tests {
 
     #[test]
     fn released_bends_rejoin_the_song_as_if_nothing_happened() {
-        for bend in Bend::ALL {
+        for bend in Bend::LOOPS.into_iter().chain([Bend::Reverse]) {
             let (p, mut plain) = perform_song();
             let (_, mut played) = perform_song();
             for seq in [&mut plain, &mut played] {
@@ -244,6 +244,136 @@ mod tests {
         for cmd in [FxCmd::Stu, FxCmd::Cru] {
             assert!(ev.contains(&SeqEvent::RollerFx { track: 0, cmd, val: 0 }), "{cmd:?} stuck on");
         }
+    }
+
+    /// Runs one step at a time and returns the Roller events for track 0.
+    fn roller(seq: &mut Sequencer, p: &Project, steps: usize) -> Vec<(FxCmd, u8)> {
+        run_steps(seq, p, steps)
+            .iter()
+            .filter_map(|e| match *e {
+                SeqEvent::RollerFx { track: 0, cmd, val } => Some((cmd, val)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn live(cmd: FxCmd) -> LiveFx {
+        let fx = FxMove::ALL.iter().find(|f| f.cmd == cmd).unwrap();
+        fx.at(fx.default)
+    }
+
+    #[test]
+    fn live_effects_leave_no_trace_with_or_without_a_bend() {
+        let all = FxMove::ALL.iter().flat_map(|m| (0..m.amounts.len()).map(|i| m.at(i)));
+        for fx in all {
+            for bend in [None, Some(Bend::Loop(3))] {
+                let (p, mut plain) = perform_song();
+                let (_, mut played) = perform_song();
+                for seq in [&mut plain, &mut played] {
+                    seq.start_song(&p, 0, &mut Vec::new());
+                    run_steps(seq, &p, 4);
+                }
+                for t in 0..TRACK_COUNT {
+                    played.set_bend(t, bend);
+                    played.set_fx(t, Some(fx));
+                }
+                let ev = run_steps(&mut played, &p, 1);
+                assert!(ev.contains(&SeqEvent::RollerFx { track: 0, cmd: fx.cmd, val: fx.val }));
+                assert_eq!((played.playhead(0).bend, played.playhead(0).fx), (bend, Some(fx)));
+                run_steps(&mut played, &p, 14);
+                run_steps(&mut plain, &p, 15);
+                for t in 0..TRACK_COUNT {
+                    played.set_bend(t, None);
+                    played.set_fx(t, None);
+                }
+                run_steps(&mut plain, &p, 1);
+                let ev = run_steps(&mut played, &p, 1);
+                assert!(ev.contains(&SeqEvent::RollerFx { track: 0, cmd: fx.cmd, val: 0 }));
+                assert_eq!(run_steps(&mut plain, &p, 64), run_steps(&mut played, &p, 64), "{fx:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn releasing_a_live_effect_restores_the_phrases_own() {
+        // Track 1's phrase has STU 30 and CRU 66 on row 5, and FXO on row 7
+        let (p, mut seq) = perform_song();
+        seq.start_song(&p, 0, &mut Vec::new());
+        run_steps(&mut seq, &p, 5);
+        seq.set_fx(0, Some(live(FxCmd::Cru)));
+        assert_eq!(roller(&mut seq, &p, 1), [(FxCmd::Cru, 0xA8)]);
+        seq.set_fx(0, None);
+        assert_eq!(roller(&mut seq, &p, 1), [(FxCmd::Cru, 0x66), (FxCmd::Fxo, 0)]);
+    }
+
+    #[test]
+    fn the_phrase_cannot_cancel_a_live_effect() {
+        let (p, mut seq) = perform_song();
+        seq.start_song(&p, 0, &mut Vec::new());
+        run_steps(&mut seq, &p, 3);
+        // A phrase's STU would replace a tape stop, but its CRU can play alongside
+        seq.set_fx(0, Some(live(FxCmd::Tps)));
+        assert_eq!(roller(&mut seq, &p, 1), [(FxCmd::Tps, 0x04)]);
+        assert_eq!(roller(&mut seq, &p, 2), [(FxCmd::Cru, 0x66)]);
+        // FXO clears the phrase's effects only
+        assert_eq!(roller(&mut seq, &p, 1), [(FxCmd::Cru, 0)]);
+        // Changing effect live switches the old one off
+        seq.set_fx(0, Some(live(FxCmd::Gat)));
+        assert_eq!(roller(&mut seq, &p, 1), [(FxCmd::Tps, 0), (FxCmd::Gat, 0x48)]);
+    }
+
+    #[test]
+    fn rolls_stutter_one_step_and_keep_the_playhead_on_it() {
+        let (p, mut seq) = perform_song();
+        seq.start_song(&p, 0, &mut Vec::new());
+        run_steps(&mut seq, &p, 5); // STU 30 and CRU 66 have just gone on
+        seq.set_bend(0, Some(Bend::Loop(1)));
+        assert_eq!(rows(&mut seq, &p, 0, 2), [5, 5]);
+        // The looped step's own STU doesn't replace the roll
+        seq.set_bend(0, Some(Bend::Roll(2)));
+        assert_eq!(roller(&mut seq, &p, 3), [(FxCmd::Stu, 0x40), (FxCmd::Cru, 0x66), (FxCmd::Cru, 0x66), (FxCmd::Cru, 0x66)]);
+        assert_eq!(seq.playhead(0).phrase_row, 5);
+        seq.set_bend(0, Some(Bend::Roll(4)));
+        assert_eq!(roller(&mut seq, &p, 1)[0], (FxCmd::Stu, 0x50));
+        // A live time effect takes over from the roll, and gives it back
+        seq.set_fx(0, Some(live(FxCmd::Tps)));
+        assert_eq!(roller(&mut seq, &p, 1)[0], (FxCmd::Tps, 0x04));
+        seq.set_fx(0, None);
+        assert_eq!(roller(&mut seq, &p, 1)[0], (FxCmd::Stu, 0x50));
+        // Home is past the FXO on row 7, so everything goes off
+        seq.set_bend(0, None);
+        let ev = roller(&mut seq, &p, 1);
+        assert!(ev.contains(&(FxCmd::Stu, 0)) && ev.contains(&(FxCmd::Cru, 0)), "{ev:?}");
+    }
+
+    #[test]
+    fn live_effects_tap_latch_regroup_and_end_on_launch() {
+        let (p, mut seq) = perform_song();
+        let gate = live(FxCmd::Gat);
+        seq.start_song(&p, 0, &mut Vec::new());
+        seq.set_fx(0, Some(gate));
+        seq.set_fx(0, None);
+        assert_eq!(roller(&mut seq, &p, 1), [(FxCmd::Gat, 0x48)]);
+        assert_eq!(roller(&mut seq, &p, 1), [(FxCmd::Gat, 0)]);
+
+        assert!(seq.toggle_fx(0b11, gate));
+        run_steps(&mut seq, &p, 8);
+        seq.regroup();
+        run_steps(&mut seq, &p, 5); // row 15
+        assert_eq!((seq.playhead(0).fx, seq.playhead(1).fx), (Some(gate), Some(gate)));
+        run_steps(&mut seq, &p, 1);
+        assert_eq!((seq.playhead(0).fx, seq.playhead(1).fx), (None, None));
+
+        assert!(seq.toggle_fx(1, gate));
+        assert!(!seq.toggle_fx(1, gate));
+        seq.toggle_fx(1, gate);
+        run_steps(&mut seq, &p, 1);
+        seq.set_live(true);
+        seq.launch(&p, 0, 1);
+        let ev = roller(&mut seq, &p, 15);
+        assert_eq!((ev.last(), seq.playhead(0).fx), (Some(&(FxCmd::Gat, 0)), None));
+        seq.stop(&mut Vec::new());
+        assert!(!seq.toggle_fx(1, gate), "nothing is playing");
     }
 
     #[test]
