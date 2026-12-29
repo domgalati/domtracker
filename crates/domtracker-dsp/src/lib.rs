@@ -300,10 +300,11 @@ mod tests {
     fn auditioning_from_an_offset_starts_there() {
         let mut project = create_demo_project(44100);
         let inst = &mut project.instruments[3];
-        (inst.slices, inst.beat_sync) = (0, domtracker_core::model::BeatSyncMode::Off);
-        let (slot, frac) = (inst.sample_slot.unwrap() as usize, inst.offset_frac(0x40));
+        inst.beat_sync = domtracker_core::model::BeatSyncMode::Off;
+        inst.set_slice_starts(vec![0, 5000, 0x49D4]);
+        let slot = inst.sample_slot.unwrap() as usize;
         let mut cut = project.clone();
-        let from = (frac * project.samples[slot].frames() as f64) as usize;
+        let from = 0x49D4;
         let data = project.samples[slot].data[from * 2..].to_vec();
         cut.samples[slot].data = std::sync::Arc::new(data);
 
@@ -314,7 +315,7 @@ mod tests {
             engine.render(p, &mut out);
             out
         };
-        let heard = play(&project, Some(0x40));
+        let heard = play(&project, Some(domtracker_core::model::Jump::Slice(2)));
         assert!(heard.iter().any(|s| s.abs() > 0.05));
         // The same as playing a copy with everything before the offset cut off
         let want = play(&cut, None);

@@ -333,7 +333,7 @@ impl UiState {
             Screen::Perform => "↑↓:MOVE  ←→:AMOUNT  HOLD {E}:PLAY IT".to_string(),
             Screen::Mixer => "{E}+{D}:LEVEL  {O}:MUTE  {S}+{O}:SOLO".to_string(),
             Screen::Table => "{O}+{D}:TABLE  {E}+{D}:EDIT  {S}+{O}:BLOCK".to_string(),
-            Screen::Lab => "{D}:OFFSET  {A}:HEAR  {O}+↑↓:ZOOM  {O}+←→:INST".to_string(),
+            Screen::Lab => self.lab_help(project).to_string(),
             Screen::Groove => "←→:GROOVE  {E}+{D}:TICKS".to_string(),
             Screen::Chain => "{O}+{D}:TRACK/ROW  {E}+{D}:EDIT  {S}+{O}:BLOCK".to_string(),
             Screen::Song if self.live => "{P}:LAUNCH  {S}+{P}:ROW  {A}+{P}:STOP ALL".to_string(),
@@ -795,7 +795,8 @@ impl UiState {
             rows.push(("SAMPLE", self.hint(&format!("{sname} [{{E}}]"))));
             rows.push(("BEATSYNC", inst.beat_sync.name().to_string()));
             rows.push(("SYNCLINE", format!("{:03} L", inst.sync_lines)));
-            rows.push(("SLICES", format!("{:02}", inst.slices)));
+            let custom = if inst.slice_starts.is_empty() { "" } else { " CUSTOM" };
+            rows.push(("SLICES", format!("{:02}{custom}", inst.slices)));
             rows.push(("PLAYMODE", inst.play_mode.name().to_string()));
         } else {
             rows.push(match inst.kind {

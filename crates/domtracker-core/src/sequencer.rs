@@ -2,7 +2,7 @@
 
 use crate::fx::{FxCmd, FxSlot};
 use crate::model::{
-    InstrumentKind, Project, CHAIN_STEPS, EMPTY_U8, FX_COLS, NOTE_OFF, PHRASE_STEPS, SONG_ROWS, TABLE_STEPS,
+    InstrumentKind, Jump, Project, CHAIN_STEPS, EMPTY_U8, FX_COLS, NOTE_OFF, PHRASE_STEPS, SONG_ROWS, TABLE_STEPS,
     TRACK_COUNT,
 };
 use crate::perform::{Bend, LiveFx, Overlay, Request, Sounding, StepPos, TICKS_PER_BAR, TRAIL_LEN};
@@ -24,7 +24,7 @@ pub enum SeqEvent {
         instrument: u8,
         note: f32,
         velocity: f32,
-        sample_offset: Option<u8>,
+        jump: Option<Jump>,
         reverse: Option<bool>,
         beat_sync_lines: Option<u16>,
     },
@@ -34,10 +34,17 @@ pub enum SeqEvent {
         instrument: u8,
         note: f32,
         velocity: f32,
-        sample_offset: Option<u8>,
+        jump: Option<Jump>,
         reverse: Option<bool>,
         beat_sync_lines: Option<u16>,
         ticks_in: u32,
+        /// Ticks since it was last at `jump`, which may have come after the note.
+        since_jump: u32,
+    },
+    /// Moves a sample that is already playing, without starting a new note.
+    SampleJump {
+        track: usize,
+        jump: Jump,
     },
     NoteOff {
         track: usize,
@@ -153,7 +160,10 @@ struct TrackRuntime {
     clr_slide_per_tick: f32,
     kill_tick: Option<u8>,
     delay_tick: Option<u8>,
-    delayed_note: Option<(u8, u8, f32, Option<u8>, Option<bool>, Option<u16>)>,
+    delayed_note: Option<(u8, u8, f32, Option<Jump>, Option<bool>, Option<u16>)>,
+    delayed_jump: Option<Jump>,
+    /// Where the sample last started from, for retriggers.
+    last_jump: Option<Jump>,
     retrig_interval: u8,
     retrig_vol_mode: u8,
     retrig_count: u8,
@@ -198,6 +208,8 @@ impl Default for TrackRuntime {
             kill_tick: None,
             delay_tick: None,
             delayed_note: None,
+            delayed_jump: None,
+            last_jump: None,
             retrig_interval: 0,
             retrig_vol_mode: 0,
             retrig_count: 0,
@@ -736,6 +748,7 @@ impl Sequencer {
         let groove = &project.grooves[self.tracks[t].head.groove as usize];
         let mut ticks_in = 0u32;
         let mut found = None;
+        let mut moved = None; // the last jump since the note, and how long ago
         let (mut instrument, mut velocity) = (EMPTY_U8, EMPTY_U8);
         for _ in 0..MAX_STEPS_BACK {
             pos.step_back(self.mode, project, t);
@@ -749,9 +762,12 @@ impl Sequencer {
                 }
                 // Glides don't retrigger, and a note left to chance may not have played
                 let certain = fx(FxCmd::Prb).is_none_or(|p| p == 0xFF);
+                let late = fx(FxCmd::Del).unwrap_or(0) as u32;
                 if row.note != EMPTY_U8 && certain && fx(FxCmd::Prt).is_none() {
-                    ticks_in = ticks_in.saturating_sub(fx(FxCmd::Del).unwrap_or(0) as u32);
+                    ticks_in = ticks_in.saturating_sub(late);
                     found = Some((row, pos));
+                } else if certain && moved.is_none() {
+                    moved = Jump::on_row(&row.fx).map(|j| (j, ticks_in.saturating_sub(late)));
                 }
             }
             if found.is_some() {
@@ -781,10 +797,11 @@ impl Sequencer {
             instrument,
             note: (row.note as i16 + transpose as i16).clamp(0, 127) as f32,
             velocity: velocity.min(0x7F) as f32 / 127.0,
-            sample_offset: fx(FxCmd::Ofs),
+            jump: moved.map(|m| m.0).or(Jump::on_row(&row.fx)),
             reverse: fx(FxCmd::Rev).filter(|&v| v < 2).map(|v| v == 0),
             beat_sync_lines: fx(FxCmd::Bsy).map(u16::from),
             ticks_in,
+            since_jump: moved.map_or(ticks_in, |m| m.1),
         };
         out.insert(from, resume); // before this row's own FX
     }
@@ -828,15 +845,16 @@ impl Sequencer {
             tr.kill_tick = None;
             tr.delay_tick = None;
             tr.delayed_note = None;
+            tr.delayed_jump = None;
             tr.retrig_interval = 0;
             tr.retrig_count = 0;
         }
 
-        // Pre-scan FX for probability (PRB), delay (DEL), portamento (PRT), offset (OFS), rev (REV), beat-sync (BSY), hop (HOP)
+        // Pre-scan FX for probability (PRB), delay (DEL), portamento (PRT), jumps (OFS, SLC), rev (REV), beat-sync (BSY), hop (HOP)
         let mut prob: Option<u8> = None;
         let mut delay: Option<u8> = None;
         let mut has_porta = false;
-        let mut sample_offset: Option<u8> = None;
+        let jump = Jump::on_row(&row.fx);
         let mut reverse: Option<bool> = None;
         let mut beat_sync_lines: Option<u16> = None;
         let mut hop_target: Option<u8> = None;
@@ -846,7 +864,6 @@ impl Sequencer {
                 FxCmd::Prb => prob = Some(fx.val),
                 FxCmd::Del => delay = Some(fx.val),
                 FxCmd::Prt => has_porta = true,
-                FxCmd::Ofs => sample_offset = Some(fx.val),
                 FxCmd::Rev => match fx.val {
                     0 => reverse = Some(true),
                     1 => reverse = Some(false),
@@ -904,20 +921,33 @@ impl Sequencer {
             } else if let Some(d) = delay.filter(|&v| v > 0) {
                 self.tracks[t].delay_tick = Some(d);
                 self.tracks[t].delayed_note =
-                    Some((inst_id, final_note, vel, sample_offset, reverse, beat_sync_lines));
+                    Some((inst_id, final_note, vel, jump, reverse, beat_sync_lines));
             } else {
                 self.tracks[t].base_note = final_note as f32;
                 self.tracks[t].current_note = final_note as f32;
                 self.tracks[t].target_note = final_note as f32;
+                self.tracks[t].last_jump = jump;
                 out.push(SeqEvent::NoteOn {
                     track: t,
                     instrument: inst_id,
                     note: final_note as f32,
                     velocity: vel,
-                    sample_offset,
+                    jump,
                     reverse,
                     beat_sync_lines,
                 });
+            }
+        }
+
+        // Without a new note, a jump moves whatever is already playing
+        let new_note = row.note != EMPTY_U8 && !(has_porta && row.note != NOTE_OFF);
+        if let Some(jump) = jump.filter(|_| !new_note) {
+            if let Some(d) = delay.filter(|&v| v > 0) {
+                self.tracks[t].delay_tick = Some(d);
+                self.tracks[t].delayed_jump = Some(jump);
+            } else {
+                self.tracks[t].last_jump = Some(jump);
+                out.push(SeqEvent::SampleJump { track: t, jump });
             }
         }
 
@@ -944,7 +974,8 @@ impl Sequencer {
         let lo = val & 0x0F;
 
         match fx.cmd {
-            FxCmd::None | FxCmd::Prb | FxCmd::Del | FxCmd::Hop | FxCmd::Ofs | FxCmd::Bsy => {}
+            FxCmd::None | FxCmd::Prb | FxCmd::Del | FxCmd::Hop | FxCmd::Bsy => {}
+            FxCmd::Ofs | FxCmd::Slc => {} // see Jump::on_row
             FxCmd::Arp => {
                 self.tracks[t].arp_x = hi as i8;
                 self.tracks[t].arp_y = lo as i8;
@@ -1108,20 +1139,25 @@ impl Sequencer {
         // Delayed note trigger
         if let Some(dt) = self.tracks[t].delay_tick {
             if tick == dt {
-                if let Some((inst_id, note, vel, ofs, rev, bsy)) = self.tracks[t].delayed_note.take()
+                if let Some((inst_id, note, vel, jump, rev, bsy)) = self.tracks[t].delayed_note.take()
                 {
                     self.tracks[t].base_note = note as f32;
                     self.tracks[t].current_note = note as f32;
                     self.tracks[t].target_note = note as f32;
+                    self.tracks[t].last_jump = jump;
                     out.push(SeqEvent::NoteOn {
                         track: t,
                         instrument: inst_id,
                         note: note as f32,
                         velocity: vel,
-                        sample_offset: ofs,
+                        jump,
                         reverse: rev,
                         beat_sync_lines: bsy,
                     });
+                }
+                if let Some(jump) = self.tracks[t].delayed_jump.take() {
+                    self.tracks[t].last_jump = Some(jump);
+                    out.push(SeqEvent::SampleJump { track: t, jump });
                 }
             }
         }
@@ -1153,7 +1189,7 @@ impl Sequencer {
                     instrument: inst,
                     note,
                     velocity: v,
-                    sample_offset: None,
+                    jump: self.tracks[t].last_jump, // roll the slice, not the whole sample
                     reverse: None,
                     beat_sync_lines: None,
                 });

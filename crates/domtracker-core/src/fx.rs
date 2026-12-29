@@ -65,7 +65,8 @@ pub enum FxCmd {
     Vib, // VIB xy: vibrato speed x, depth y (Renoise 0Vxy)
     Pit, // PIT xx: instant pitch offset (0x80 = 0)
     // --- Sampler & Breakbeat ---
-    Ofs, // OFS xx: sample slice / 00..FF offset (Renoise 0Sxx)
+    Ofs, // OFS xx: play the sample from xx/256 of the way in (Renoise 0Sxx)
+    Slc, // SLC xx: play the sample from slice xx
     Rev, // REV xx: 00=reverse, 01=forward, 02=toggle (Renoise 0Bxx)
     Bsy, // BSY xx: override sample beat-sync lines (00=off, 01..FF=lines)
     // --- Volume, Filter & Spatial ---
@@ -143,6 +144,7 @@ impl FxCmd {
         FxCmd::Pit,
         // Sampler & Breakbeat
         FxCmd::Ofs,
+        FxCmd::Slc,
         FxCmd::Rev,
         FxCmd::Bsy,
         // Volume, Filter & Spatial
@@ -229,6 +231,7 @@ impl FxCmd {
             | FxCmd::Rvb => FxCategory::Mix,
 
             FxCmd::Ofs
+            | FxCmd::Slc
             | FxCmd::Rev
             | FxCmd::Bsy
             | FxCmd::Shp
@@ -297,7 +300,7 @@ impl FxCmd {
         // Table-location disqualifications
         if in_table {
             match self {
-                FxCmd::Del | FxCmd::Prb | FxCmd::Grv | FxCmd::Tbl | FxCmd::Ofs | FxCmd::Bsy => {
+                FxCmd::Del | FxCmd::Prb | FxCmd::Grv | FxCmd::Tbl | FxCmd::Ofs | FxCmd::Slc | FxCmd::Bsy => {
                     return Err("PHRASE ONLY");
                 }
                 _ => {}
@@ -317,7 +320,7 @@ impl FxCmd {
 
             match self {
                 // Sampler-only commands
-                FxCmd::Ofs | FxCmd::Rev | FxCmd::Bsy => {
+                FxCmd::Ofs | FxCmd::Slc | FxCmd::Rev | FxCmd::Bsy => {
                     if kind != InstrumentKind::Sampler {
                         return Err("SAMPLER ONLY");
                     }
@@ -356,7 +359,8 @@ impl FxCmd {
             FxCmd::Slu | FxCmd::Sld | FxCmd::Prt => 0x10,
             FxCmd::Vib => 0x43,
             FxCmd::Pit | FxCmd::Pan | FxCmd::Flt | FxCmd::Tsl | FxCmd::Csl => 0x80,
-            FxCmd::Ofs => 0x04,
+            FxCmd::Ofs => 0x40,
+            FxCmd::Slc => 0x01,
             FxCmd::Rev => 0x00,
             FxCmd::Bsy => 0x10,
             FxCmd::Vol => 0xC0,
@@ -454,6 +458,7 @@ impl FxCmd {
             FxCmd::Vib => "VIB",
             FxCmd::Pit => "PIT",
             FxCmd::Ofs => "OFS",
+            FxCmd::Slc => "SLC",
             FxCmd::Rev => "REV",
             FxCmd::Bsy => "BSY",
             FxCmd::Vol => "VOL",
@@ -524,7 +529,8 @@ impl FxCmd {
             FxCmd::Prt => "PRT XX: PORTAMENTO GLIDE",
             FxCmd::Vib => "VIB XY: VIBRATO SPD X DEP Y",
             FxCmd::Pit => "PIT XX: PITCH OFFSET (80=0)",
-            FxCmd::Ofs => "OFS XX: SAMPLE OFFSET / SLICE",
+            FxCmd::Ofs => "OFS XX: JUMP TO SAMPLE OFFSET (80=HALFWAY)",
+            FxCmd::Slc => "SLC XX: JUMP TO SLICE XX",
             FxCmd::Rev => "REV XX: 00=REV 01=FWD 02=TOG",
             FxCmd::Bsy => "BSY XX: BEAT SYNC LINES",
             FxCmd::Vol => "VOL XX: VOICE VOLUME",
@@ -597,6 +603,7 @@ impl FxCmd {
             FxCmd::Vib => "VIBRATO",
             FxCmd::Pit => "PITCH OFFSET",
             FxCmd::Ofs => "SAMPLE OFFSET",
+            FxCmd::Slc => "SLICE",
             FxCmd::Rev => "REVERSE",
             FxCmd::Bsy => "BEAT SYNC",
             FxCmd::Vol => "VOLUME",
@@ -698,7 +705,8 @@ impl FxCmd {
             FxCmd::Tic => "TICKS PER TABLE STEP",
             FxCmd::Slu | FxCmd::Sld | FxCmd::Prt => "HIGHER IS FASTER",
             FxCmd::Pit => "80 IS NO CHANGE\n4 PER SEMITONE",
-            FxCmd::Ofs => "SLICE NUMBER, OR HOW\nFAR IN WITHOUT SLICES",
+            FxCmd::Ofs => "80 IS HALFWAY\nWORKS WITHOUT A NOTE",
+            FxCmd::Slc => "SLICE NUMBER\nWORKS WITHOUT A NOTE",
             FxCmd::Rev => "00 BACK, 01 FORWARD\n02 SWITCH DIRECTION",
             FxCmd::Bsy => "STEPS THE SAMPLE LASTS",
             FxCmd::Vol => "FF IS LOUDEST",

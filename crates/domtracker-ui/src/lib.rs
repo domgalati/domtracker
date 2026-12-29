@@ -17,6 +17,7 @@ mod tests {
     use domtracker_dsp::engine::SCOPE_LEN;
 
     use crate::framebuffer::Framebuffer;
+    use crate::lab::LabRow;
     use crate::state::{Button, Screen, UiState};
 
     #[test]
@@ -408,6 +409,10 @@ mod tests {
                 (ui.phrase_col, ui.inst_row, ui.inst_id) = (col, col, 3);
                 check(&mut ui);
             }
+            for row in LabRow::ALL {
+                ui.lab.row = row;
+                check(&mut ui);
+            }
             ui.inst_row = 17; // a sampler's TABLE row
             check(&mut ui);
         }
@@ -653,5 +658,36 @@ mod tests {
         ui.set_button(Button::Shift, false, &mut p);
         ui.set_button(Button::Select, true, &mut p);
         assert!(ui.map_visible());
+    }
+
+    #[test]
+    fn only_instrument_edits_count_as_previews() {
+        use crate::state::UiAction;
+        let mut p = create_demo_project(44100);
+        let mut ui = UiState { inst_id: 3, ..Default::default() };
+        let mut preview = |ui: &mut UiState, btns: &[Button]| {
+            let mut last = false;
+            for &b in btns {
+                let action = ui.set_button(b, true, &mut p);
+                assert!(matches!(action, UiAction::Audition { .. }) || b == Button::Edit, "{b:?}");
+                last = ui.is_edit_preview(b, &action);
+            }
+            for &b in btns {
+                ui.set_button(b, false, &mut p);
+            }
+            last
+        };
+        // Changing a parameter, or a slice's start, but not asking to hear it
+        (ui.screen, ui.inst_row) = (Screen::Instrument, 12);
+        assert!(preview(&mut ui, &[Button::Edit]));
+        assert!(preview(&mut ui, &[Button::Edit, Button::Right]));
+        assert!(!preview(&mut ui, &[Button::Alt]));
+        (ui.screen, ui.lab.row) = (Screen::Lab, LabRow::Start);
+        ui.lab.at = domtracker_core::model::Jump::Slice(4);
+        assert!(preview(&mut ui, &[Button::Edit, Button::Up]));
+        assert!(!preview(&mut ui, &[Button::Alt]));
+        // Entering notes still plays them
+        ui.screen = Screen::Phrase;
+        assert!(!preview(&mut ui, &[Button::Edit, Button::Right]));
     }
 }

@@ -18,13 +18,13 @@ use domtracker_core::fx::{FxCmd, FxSlot};
 use domtracker_core::io::{
     bundle_project, create_demo_project, load_project, load_wav, save_project, write_wav_stereo_i16,
 };
-use domtracker_core::model::{BeatSyncMode, InstrumentKind, Project, EMPTY_U8, TRACK_COUNT};
+use domtracker_core::model::{BeatSyncMode, InstrumentKind, Jump, Project, EMPTY_U8, TRACK_COUNT};
 use domtracker_core::perform::{Bend, FxMove};
 use domtracker_core::sequencer::PlayMode;
 use domtracker_dsp::engine::AudioEngine;
 use domtracker_ui::edit::DpadRepeat;
 use domtracker_ui::framebuffer::{Framebuffer, FB_H, FB_W};
-use domtracker_ui::lab::LabState;
+use domtracker_ui::lab::{LabRow, LabState};
 use domtracker_ui::state::{Button, ProjectSubView, RenderMode, Screen, UiAction, UiState};
 
 use crate::sdl2_dyn::*;
@@ -215,11 +215,11 @@ fn apply_ui_action(
             track,
             instrument,
             note,
-            offset,
+            jump,
         } => {
             let mut g = shared.lock().unwrap();
             let SharedState { project, engine } = &mut *g;
-            engine.audition_note(project, track, instrument, note, offset);
+            engine.audition_note(project, track, instrument, note, jump);
         }
         UiAction::PreviewWav { path } => match load_wav(&path) {
             Ok(sample) => {
@@ -269,6 +269,10 @@ fn apply_ui_action(
                 {
                     let inst = &mut ui_project.instruments[inst_idx];
                     inst.kind = InstrumentKind::Sampler;
+                    // Another sample's slices mean nothing here, unless its file had gone missing
+                    if inst.sample_slot.is_some() {
+                        inst.slice_starts.clear();
+                    }
                     inst.sample_slot = Some(slot);
                     inst.sample_name = sname.clone();
                     inst.sample_path = Some(path.to_string_lossy().into_owned());
@@ -450,7 +454,7 @@ fn dispatch_button(
     running: &mut bool,
 ) {
     // Run UI state & any directory browsing completely OUTSIDE the real-time audio mutex!
-    let action = ui.set_button(btn, down, ui_project);
+    let mut action = ui.set_button(btn, down, ui_project);
     // Sync cheap Arc-shared project snapshot to audio thread only on key press/release
     {
         let snap = ui_project.clone();
@@ -460,6 +464,9 @@ fn dispatch_button(
             g.engine.sequencer.bpm = snap.bpm;
         }
         g.project = snap;
+        if g.engine.sequencer.mode != PlayMode::Stopped && ui.is_edit_preview(btn, &action) {
+            action = UiAction::None;
+        }
     }
     apply_ui_action(action, ui_project, shared, project_path, ui, export, running);
 }
@@ -595,25 +602,47 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
             (r.note, r.instrument, r.fx[0]) = (60, 3, FxSlot::new(FxCmd::Ofs, ofs));
         }
     };
-    let lab = |ofs, zoom| UiState {
+    let lab = |at, zoom| UiState {
         screen: Screen::Lab,
         inst_id: 3,
         phrase_id: 5,
-        lab: LabState { ofs, zoom },
+        lab: LabState {
+            at,
+            zoom,
+            row: if matches!(at, Jump::Slice(_)) { LabRow::Slice } else { LabRow::Offset },
+            ..Default::default()
+        },
         status_ttl: 0,
         ..Default::default()
     };
-    shot("lab", &|u, p| (*u = lab(0x40, 0), chopped(p)).1)?;
-    shot("lab_zoom", &|u, p| (*u = lab(0x9C, 4), chopped(p)).1)?;
-    shot("lab_slices", &|u, _| *u = lab(4, 0))?;
-    shot("lab_24_slices", &|u, p| (*u = lab(4, 0), p.instruments[3].slices = 24).1)?;
-    shot("lab_synth", &|u, _| (*u = lab(0, 0), u.inst_id = 0).1)?;
-    shot("lab_off_grid", &|u, p| (*u = lab(0x13, 1), chopped(p)).1)?;
+    shot("lab", &|u, p| (*u = lab(Jump::Offset(0x40), 0), chopped(p)).1)?;
+    shot("lab_zoom", &|u, p| (*u = lab(Jump::Offset(0x9C), 4), chopped(p)).1)?;
+    shot("lab_slices", &|u, _| *u = lab(Jump::Slice(4), 0))?;
+    shot("lab_24_slices", &|u, p| (*u = lab(Jump::Slice(4), 0), p.instruments[3].slices = 24).1)?;
+    let sliced = |u: &mut UiState, p: &mut Project, sens| {
+        *u = lab(Jump::Offset(0), 0);
+        (u.lab.row, u.lab.sensitivity) = (LabRow::Detect, sens);
+        p.instruments[3].slices = 0;
+        tap(u, p, &[Button::Edit]);
+        u.status_ttl = 0;
+    };
+    shot("lab_hits", &|u, p| sliced(u, p, 0x80))?;
+    shot("lab_hits_pad", &|u, p| {
+        sliced(u, p, 0x80);
+        (u.pad_hints, u.lab.row, u.lab.at) = (true, LabRow::Slice, Jump::Slice(5));
+        p.phrases[5].rows[4].fx[0] = FxSlot::new(FxCmd::Ofs, 0xA8);
+    })?;
+    shot("lab_start", &|u, p| {
+        sliced(u, p, 0x80);
+        (u.lab.row, u.lab.at, u.lab.zoom) = (LabRow::Start, Jump::Slice(6), 3);
+    })?;
+    shot("lab_synth", &|u, _| (*u = lab(Jump::Offset(0), 0), u.inst_id = 0).1)?;
+    shot("lab_off_grid", &|u, p| (*u = lab(Jump::Offset(0x13), 1), chopped(p)).1)?;
     shot("phrase_chops", &|u, p| {
-        *u = UiState { screen: Screen::Phrase, phrase_row: 8, phrase_col: 4, ..lab(0, 0) };
+        *u = UiState { screen: Screen::Phrase, phrase_row: 8, phrase_col: 4, ..lab(Jump::Offset(0), 0) };
         chopped(p);
     })?;
-    shot("inst_chops", &|u, p| (*u = UiState { screen: Screen::Instrument, ..lab(0, 0) }, chopped(p)).1)?;
+    shot("inst_chops", &|u, p| (*u = UiState { screen: Screen::Instrument, ..lab(Jump::Offset(0), 0) }, chopped(p)).1)?;
     shot("groove", &|u, _| u.screen = Screen::Groove)?;
     shot("map_phrase", &|u, p| {
         u.screen = Screen::Phrase;
@@ -792,7 +821,7 @@ fn main() {
                 inst.sample_path = Some(wav_path.to_string_lossy().into_owned());
                 inst.beat_sync = BeatSyncMode::Repitch;
                 inst.sync_lines = 16;
-                inst.slices = 16;
+                inst.set_equal_slices(16);
             }
             Err(e) => eprintln!("Failed to load WAV {}: {e}", wav_path.display()),
         }

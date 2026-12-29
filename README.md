@@ -25,7 +25,7 @@ If you've used a Dirtywave M8, LSDJ or Renoise, you'll feel at home. If you have
   - a wave synth for basses, leads and pads
   - the sound channels of the NES and Game Boy
   - a sampler that keeps drum loops in time with your song and slices them up
-- **65 effect commands**, from vibrato and arpeggios to tape stops, stutters, time-stretching and bitcrushing.
+- **66 effect commands**, from vibrato and arpeggios to tape stops, stutters, time-stretching and bitcrushing.
 - **LIVE mode.** Launch parts of your song like clips, always in time with the bar.
 - **PERFORM.** Loop, roll, reverse, shuffle or tape-stop any track on the fly. The song keeps its place underneath, so letting go always lands in time.
 - **WAV export**, as one stereo mix or a file per track, to finish in other software.

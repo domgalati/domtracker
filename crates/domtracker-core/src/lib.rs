@@ -3,6 +3,7 @@ pub mod io;
 pub mod model;
 pub mod perform;
 pub mod sequencer;
+pub mod slicer;
 
 #[cfg(test)]
 mod tests {
@@ -97,6 +98,7 @@ mod tests {
     fn save_keeps_every_editable_field() {
         let mut p = create_demo_project(44100);
         p.instruments[3].play_mode = super::model::SamplePlayMode::PingPong;
+        p.instruments[3].set_slice_starts(vec![0, 0x1234, 0x1_0000]);
         p.instruments[1].transpose = -7;
         p.instruments[1].default_table = 0x0A;
         p.grooves[2].steps[0] = 8;
@@ -113,6 +115,26 @@ mod tests {
         assert_eq!(l.mixer, p.mixer);
         assert_eq!(l.phrases, p.phrases);
         assert_eq!(l.samples.len(), 1);
+    }
+
+    #[test]
+    fn songs_without_slice_starts_keep_their_equal_slices() {
+        let p = create_demo_project(44100);
+        let tmp = std::env::temp_dir().join("domtracker_test_equal_slices.dtr");
+        save_project(&p, &tmp).expect("save failed");
+        let text = std::fs::read_to_string(&tmp).unwrap();
+        assert!(!text.contains("\nSL "), "only songs that use them get the new line");
+        let l = load_project(&tmp).expect("load failed");
+        assert_eq!((l.instruments[3].slices, l.instruments[3].slice_starts.len()), (16, 0));
+        assert_eq!(l.instruments[3].slice_frame(4, 1600), Some(400.0));
+
+        // Damaged lines fall back to equal slices too
+        for bad in ["SL 03", "SL 03 10 zz", "SL 03 20 10", "SL FF 0", "SL 03 5 5"] {
+            std::fs::write(&tmp, format!("{text}{bad}\n")).unwrap();
+            let l = load_project(&tmp).expect("load failed");
+            assert!(l.instruments[3] == p.instruments[3], "{bad}");
+        }
+        let _ = std::fs::remove_file(&tmp);
     }
 
     #[test]
@@ -437,6 +459,60 @@ mod tests {
         assert_eq!(resumes(&mut seq, 2), [Some(66), None]); // home on row 11
         seq.set_bend(3, Some(Bend::Reverse));
         assert_eq!(resumes(&mut seq, 3), [Some(66), Some(60), Some(54)]);
+    }
+
+    #[test]
+    fn jumps_without_a_note_move_the_playing_sample() {
+        use super::model::Jump::{self, Offset, Slice};
+        let (mut p, mut seq) = perform_song();
+        let ph = p.chains[p.song[0][3] as usize].rows[0].phrase as usize;
+        for (row, cmd, val) in [(4, FxCmd::Slc, 3), (6, FxCmd::Ofs, 0x80), (8, FxCmd::Slc, 5)] {
+            p.phrases[ph].rows[row].fx[0] = FxSlot::new(cmd, val);
+        }
+        p.phrases[ph].rows[8].fx[1] = FxSlot::new(FxCmd::Del, 2);
+        let mut first = Vec::new();
+        seq.start_song(&p, 0, &mut first); // plays the note on row 0
+        let jumps: Vec<Jump> = run_steps(&mut seq, &p, 9)
+            .iter()
+            .filter_map(|e| match e {
+                SeqEvent::SampleJump { track: 3, jump } => Some(*jump),
+                SeqEvent::NoteOn { track: 3, .. } => panic!("started a note"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(jumps, [Slice(3), Offset(0x80), Slice(5)]);
+
+        // A loop just after the last jump comes back to that slice, though the note is older:
+        // the jump was 8 steps and 2 ticks after it
+        seq.set_bend(3, Some(Bend::Loop(1)));
+        let heard = run_steps(&mut seq, &p, 4);
+        let resumed = heard.iter().find_map(|e| match e {
+            SeqEvent::SampleResume { track: 3, jump, ticks_in, since_jump, .. } => {
+                Some((*jump, ticks_in - since_jump))
+            }
+            _ => None,
+        });
+        assert_eq!(resumed, Some((Some(Slice(5)), 50)));
+    }
+
+    #[test]
+    fn rolls_repeat_the_slice() {
+        use super::model::Jump;
+        let (mut p, mut seq) = perform_song();
+        let ph = p.chains[p.song[0][3] as usize].rows[0].phrase as usize;
+        p.phrases[ph].rows[0].fx =
+            [FxSlot::new(FxCmd::Slc, 4), FxSlot::new(FxCmd::Ret, 2), FxSlot::EMPTY];
+        let mut events = Vec::new();
+        seq.start_song(&p, 0, &mut events);
+        events.extend(run_steps(&mut seq, &p, 1));
+        let starts: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                SeqEvent::NoteOn { track: 3, jump, .. } => Some(*jump),
+                _ => None,
+            })
+            .collect();
+        assert!(starts.len() > 1 && starts.iter().all(|j| *j == Some(Jump::Slice(4))), "{starts:?}");
     }
 
     /// Tracks 1 and 2 with one-phrase chains: rows 0 to 2 of track 1 play phrases A0, A1 and A2.

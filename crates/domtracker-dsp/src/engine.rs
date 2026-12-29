@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use domtracker_core::io::write_wav_stereo_i16;
-use domtracker_core::model::{Project, SampleBuffer, EMPTY_U8, TRACK_COUNT};
+use domtracker_core::model::{Jump, Project, SampleBuffer, EMPTY_U8, TRACK_COUNT};
 use domtracker_core::sequencer::{PlayMode, SeqEvent, Sequencer, TrackPlayhead};
 
 use crate::fx_bus::FxBus;
@@ -115,17 +115,17 @@ impl AudioEngine {
         self.dispatch_events(project);
     }
 
-    /// Plays a note on its own, from `offset` (as `OFS`) if given.
+    /// Plays a note on its own, from `jump` if given.
     pub fn audition_note(
         &mut self,
         project: &Project,
         track: usize,
         instrument: u8,
         note: u8,
-        offset: Option<u8>,
+        jump: Option<Jump>,
     ) {
         let t = track.min(TRACK_COUNT - 1);
-        self.voices[t].note_on(project, instrument, note as f32, 0.85, offset, None, None);
+        self.voices[t].note_on(project, instrument, note as f32, 0.85, jump, None, None);
     }
 
     pub fn preview_sample(&mut self, buf: SampleBuffer) {
@@ -147,7 +147,7 @@ impl AudioEngine {
                     instrument,
                     note,
                     velocity,
-                    sample_offset,
+                    jump,
                     reverse,
                     beat_sync_lines,
                 } => {
@@ -156,7 +156,7 @@ impl AudioEngine {
                         instrument,
                         note,
                         velocity,
-                        sample_offset,
+                        jump,
                         reverse,
                         beat_sync_lines,
                     );
@@ -166,19 +166,23 @@ impl AudioEngine {
                     instrument,
                     note,
                     velocity,
-                    sample_offset,
+                    jump,
                     reverse,
                     beat_sync_lines,
                     ticks_in,
+                    since_jump,
                 } => {
                     self.voices[track].resume_sample(
                         project,
                         instrument,
                         note,
                         velocity,
-                        (sample_offset, reverse, beat_sync_lines),
-                        (ticks_in, bpm),
+                        (jump, reverse, beat_sync_lines),
+                        (ticks_in, since_jump, bpm),
                     );
+                }
+                SeqEvent::SampleJump { track, jump } => {
+                    self.voices[track].sample_jump(project, jump)
                 }
                 SeqEvent::NoteOff { track } => self.voices[track].note_off(),
                 SeqEvent::SetPitch { track, note } => self.voices[track].set_pitch(note),

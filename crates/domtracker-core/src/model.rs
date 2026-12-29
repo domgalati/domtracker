@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::fx::FxSlot;
+use crate::fx::{FxCmd, FxSlot};
 
 pub const TRACK_COUNT: usize = 8;
 pub const SONG_ROWS: usize = 256;
@@ -16,6 +16,8 @@ pub const TABLE_STEPS: usize = 16;
 pub const INSTRUMENT_COUNT: usize = 128;
 pub const GROOVE_COUNT: usize = 32;
 pub const GROOVE_STEPS: usize = 16;
+
+pub const MAX_SLICES: usize = 128;
 
 pub const EMPTY_U8: u8 = 0xFF;
 pub const NOTE_OFF: u8 = 0xFE;
@@ -425,7 +427,9 @@ pub struct Instrument {
     pub sync_lines: u16, // Renoise beat-sync length in tracker lines (e.g. 16 = 1 bar)
     pub sample_start: u8,
     pub sample_length: u8,
-    pub slices: u8,      // 0 = raw 00..FF offset, 1..=64 = equal beat slices
+    pub slices: u8,      // 0 = off, up to MAX_SLICES
+    /// First frame of each slice, in order. Empty while the slices are equal.
+    pub slice_starts: Vec<u32>,
     pub base_note: u8,   // default 60 (C-4)
     // Common voice parameters
     pub transpose: i8,
@@ -464,6 +468,7 @@ impl Default for Instrument {
             sample_start: 0x00,
             sample_length: 0xFF,
             slices: 0,
+            slice_starts: Vec::new(),
             base_note: 60,
             transpose: 0,
             transpose_enabled: true,
@@ -541,16 +546,56 @@ impl SampleBuffer {
     }
 }
 
+/// A place in a sample to play from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Jump {
+    /// `OFS`: 256ths of the way through.
+    Offset(u8),
+    /// `SLC`: a slice number.
+    Slice(u8),
+}
+
+impl Jump {
+    /// The jump on a phrase row. If it has several, the last one counts.
+    pub fn on_row(fx: &[FxSlot]) -> Option<Self> {
+        fx.iter().rev().find_map(|f| match f.cmd {
+            FxCmd::Ofs => Some(Jump::Offset(f.val)),
+            FxCmd::Slc => Some(Jump::Slice(f.val)),
+            _ => None,
+        })
+    }
+}
+
 impl Instrument {
-    /// How many places `OFS` can jump to.
-    pub fn offset_count(&self) -> usize {
-        if self.slices > 0 { self.slices as usize } else { 256 }
+    /// The frame slice `i` starts on, in a sample of `frames`. Past the last slice it starts again
+    /// from the first. `None` if slices are off.
+    pub fn slice_frame(&self, i: u8, frames: usize) -> Option<f64> {
+        let i = (i as usize).checked_rem(self.slices as usize)?;
+        Some(match self.slice_starts.get(i) {
+            Some(&s) => (s as usize).min(frames.saturating_sub(1)) as f64,
+            None => i as f64 / self.slices as f64 * frames as f64,
+        })
     }
 
-    /// Where `OFS ofs` starts playing, as a fraction of the sample.
-    pub fn offset_frac(&self, ofs: u8) -> f64 {
-        let n = self.offset_count();
-        (ofs as usize % n) as f64 / n as f64
+    /// The frame a jump lands on. `None` for a slice while slices are off.
+    pub fn jump_frame(&self, jump: Jump, frames: usize) -> Option<f64> {
+        match jump {
+            Jump::Offset(o) => Some(o as f64 / 256.0 * frames as f64),
+            Jump::Slice(i) => self.slice_frame(i, frames),
+        }
+    }
+
+    /// Cuts the sample into `n` equal slices, or with 0 turns slices off.
+    pub fn set_equal_slices(&mut self, n: usize) {
+        self.slices = n.min(MAX_SLICES) as u8;
+        self.slice_starts.clear();
+    }
+
+    /// Gives each slice its own start. They must be in order; extra ones are dropped.
+    pub fn set_slice_starts(&mut self, mut starts: Vec<u32>) {
+        starts.truncate(MAX_SLICES);
+        self.slices = starts.len() as u8;
+        self.slice_starts = starts;
     }
 }
 

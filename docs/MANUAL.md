@@ -35,7 +35,7 @@ Going up or down and back returns you to the screen you came from. Moving right 
 
 ### M8 / LSDJ Chords
 * **Hold `Select`** (keyboard: hold `Shift`, or `Tab`): Show the screen map; the D-Pad moves around it. On a gamepad, `L1 + D-Pad` makes the same moves without the map.
-* **Tap `Edit`**: Insert value / audition note
+* **Tap `Edit`**: Insert value / audition note. While the song plays, editing on `INST` and `LAB` doesn't audition; press `Audition` to hear the sound on its own
 * **`Edit + Left/Right`**: Fine adjust (`±1` / semitone)
 * **`Edit + Up/Down`**: Coarse adjust (`±16` / octave)
 * **`Opt + Edit`**: Clear/cut cell (on an already empty note: enter a note-off)
@@ -99,19 +99,47 @@ The solid block is what you hear; the outline is where the track will come home 
 * **MACROSYN**: the 48 models of Mutable Instruments Braids.
 * **WAVSYNTH**: `PULSE`, `SAW`, `TRI`, `SINE`, `NOISE`, `SUPRSAW`, `RING` and `FOLD`.
 * **CHIPTUNE**: the Game Boy and NES sound channels: `GBPULSE`, `GBWAVE`, `GBNOISE`, `NESPULSE`, `NESTRI`, `NESNOISE`, `NESDPCM` (built-in 1-bit drums) and `NESSAW` (the VRC6 cartridge chip; a stock NES has no saw). The two parameter rows are named for the channel, such as `DUTY` and `SWEEP`. `TMB` and `CLR` control them, and `SHP` switches channel.
-* **SAMPLER**: PCM or float `.wav` files. With `BEATSYNC` set to `REPITCH`, a loop of `SYNCLINE` steps follows the song's tempo. `SLICES` cuts it into equal parts for `OFS` to jump between.
+* **SAMPLER**: PCM or float `.wav` files. With `BEATSYNC` set to `REPITCH`, a loop of `SYNCLINE` steps follows the song's tempo. `SLICES` cuts it into equal parts for `SLC` to jump between; the LAB can cut it at the drum hits instead.
 
-### LAB: find sample offsets
-`LAB` is above `INST` on the map and shows the same instrument's sample. Nothing here edits the song. The ruler is labelled with `OFS` values: `00` to `FF` across the whole sample, or slice numbers if `SLICES` is on. Zoom in to see every one labelled.
+### Playing slices and offsets
+Two commands choose where a sample plays from:
 
-* **`Left/Right`**: Move the cursor by one offset. **`Up/Down`** moves by `10`, or by 4 slices.
+* **`SLC XX`** goes to slice `XX`, numbered as in the LAB. Past the last slice it starts again from the first. It does nothing while slices are off.
+* **`OFS XX`** goes to a point in the whole sample, from `00` to `FF`, whether or not slices are on. `80` is halfway.
+
+On a step with a note, they start the note from there. **On a step without one, they move the sample that's already playing.** Its pitch, envelope and effects carry on, so if it has already finished or been cut off there is nothing to move, and it stays silent. `DEL` on the same step makes the move late. If a step has both commands, the one furthest right counts.
+
+```text
+0   C-4  03  SLC 00    start the break
+4   ---  --  SLC 05    jump to slice 05
+8   ---  --  OFS 80    jump halfway through
+C   C-4  03  SLC 02    a new note, from slice 02
+```
+
+A slice plays on into the next one until something moves or stops it. `RET` repeats from the last slice or offset.
+
+### LAB: find offsets and slice samples
+`LAB` is above `INST` on the map and shows the same instrument's sample. Slices are red and labelled along the top; offsets are labelled along the bottom. Zoom in to see every one labelled.
+
+`Up/Down` chooses a row, and `Edit + D-Pad` changes it:
+
+| Row | What it does |
+| --- | --- |
+| `OFFSET` | `Left/Right` moves the cursor by one offset, `Edit + Up/Down` by `10`. `Shift + Edit` starts a slice here |
+| `SLICE` | `Left/Right` moves the cursor by one slice, `Edit + Up/Down` by 4. `Shift + Edit` splits it in two, and `Opt + Edit` removes it, joining it to the one before |
+| `START` | Where the slice starts, in sample frames, as six hex digits. `Left/Right` chooses a digit, `Edit + Up/Down` changes it and plays the slice, `Opt + Left/Right` changes slice |
+| `SLICES` | How many equal slices. This replaces any you've placed yourself. `Opt + Edit` turns slices off |
+| `SENS` | `Edit` puts a slice on every drum hit. Keep holding it and use the D-Pad to change the sensitivity: higher finds quieter hits |
+
 * **`Audition`**: Hear the sample from the cursor.
-* **`Opt + Up/Down`**: Zoom in or out, up to 32 times.
-* **`Opt + Left/Right`**: Go to the previous or next instrument with a sample.
+* **`Opt + Up/Down`**: Zoom in or out.
+* **`Opt + Left/Right`**: Go to the previous or next instrument with a sample (except on `START`).
 
-Blue lines are the offsets the open phrase plays on this instrument, and the bottom line says which steps use the one under the cursor. If the phrase row you came from has an `OFS`, the cursor starts there. `START` is the cursor's position in sample frames.
+Slices stay in order, so one can't be moved past its neighbours. Adding or removing a slice renumbers the ones after it, and slicing again can renumber them all, but `SLC` values in your phrases don't change. It's easiest to finish slicing before writing the phrase. All of it can be undone.
 
-The small waveform on `PHRASE` has the same markers. The current row's is brighter and moves as you change its `OFS`.
+Bright lines are the jumps in the open phrase: blue for `SLC`, purple for `OFS`. The `OFFSET` or `SLICE` row says which steps use the one under the cursor. If the phrase row you came from has a jump, the cursor starts there.
+
+The small waveform on `PHRASE` has the same markers. The current row's is brighter and moves as you change its value.
 
 ## Effect commands
 Hold `Edit` on an effect column to open the picker beside it. `Left/Right` changes group, `Up/Down` chooses an effect, and letting go puts it in the slot. `Opt` clears the slot instead. The picker only offers effects that work with the step's instrument, and shows what each value means. A new effect starts at its own default value.
@@ -145,7 +173,8 @@ Values are hexadecimal. `XX` is one value; `XY` is two, one per digit. Effects m
 | `PRT` | `XX` | PORTAMENTO GLIDE |
 | `VIB` | `XY` | VIBRATO SPD X DEP Y |
 | `PIT` | `XX` | PITCH OFFSET (80=0) |
-| `OFS` | `XX` | SAMPLE OFFSET / SLICE |
+| `OFS` | `XX` | JUMP TO SAMPLE OFFSET (80=HALFWAY) |
+| `SLC` | `XX` | JUMP TO SLICE XX |
 | `REV` | `XX` | 00=REV 01=FWD 02=TOG |
 | `BSY` | `XX` | BEAT SYNC LINES |
 | `VOL` | `XX` | VOICE VOLUME |

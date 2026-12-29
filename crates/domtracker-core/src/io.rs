@@ -178,7 +178,7 @@ pub fn create_demo_project(sample_rate: u32) -> Project {
         play_mode: SamplePlayMode::Forward,
         beat_sync: BeatSyncMode::Repitch,
         sync_lines: 16, // 16 lines = 1 bar locked to song BPM!
-        slices: 16,     // 16 equal slices for OFS 00..0F chopping
+        slices: 16,     // 16 equal slices for SLC 00..0F chopping
         transpose_enabled: false, // keep breakbeats immune to global song transpose by default
         env_attack: 0x00,
         env_hold: 0xFF,
@@ -257,26 +257,26 @@ pub fn create_demo_project(sample_rate: u32) -> Project {
     p.phrases[4].rows[0].instrument = 3;
     p.phrases[4].rows[0].fx[0] = FxSlot::new(FxCmd::Fxo, 0x00);
     p.phrases[4].rows[0].fx[1] = FxSlot::new(FxCmd::Pre, 0x38);
-    // Phrase 05: chopped breakbeat with Renoise OFS + Roller Akai stretch + Echo throw!
+    // Phrase 05: chopped breakbeat with SLC + Roller Akai stretch + Echo throw!
     p.phrases[5].rows[0].note = 60;
     p.phrases[5].rows[0].velocity = 0x78;
     p.phrases[5].rows[0].instrument = 3;
     p.phrases[5].rows[8].note = 60;
     p.phrases[5].rows[8].instrument = 3;
-    p.phrases[5].rows[8].fx[0] = FxSlot::new(FxCmd::Ofs, 0x04); // snare slice
+    p.phrases[5].rows[8].fx[0] = FxSlot::new(FxCmd::Slc, 0x04); // snare slice
     p.phrases[5].rows[8].fx[1] = FxSlot::new(FxCmd::Eht, 0x90); // dub echo throw on snare
     p.phrases[5].rows[9].fx[0] = FxSlot::new(FxCmd::Eht, 0x00); // release throw (tail rings out!)
     p.phrases[5].rows[10].note = 60;
     p.phrases[5].rows[10].instrument = 3;
-    p.phrases[5].rows[10].fx[0] = FxSlot::new(FxCmd::Ofs, 0x02); // kick slice
+    p.phrases[5].rows[10].fx[0] = FxSlot::new(FxCmd::Slc, 0x02); // kick slice
     p.phrases[5].rows[12].note = 60;
     p.phrases[5].rows[12].instrument = 3;
-    p.phrases[5].rows[12].fx[0] = FxSlot::new(FxCmd::Ofs, 0x0C); // snare slice
+    p.phrases[5].rows[12].fx[0] = FxSlot::new(FxCmd::Slc, 0x0C); // snare slice
     p.phrases[5].rows[12].fx[1] = FxSlot::new(FxCmd::Aka, 0x68); // Roller Akai cyclic stretch!
     p.phrases[5].rows[14].note = 60;
     p.phrases[5].rows[14].instrument = 3;
     p.phrases[5].rows[14].fx[0] = FxSlot::new(FxCmd::Aka, 0x00); // release Akai stretch
-    p.phrases[5].rows[14].fx[1] = FxSlot::new(FxCmd::Ofs, 0x0C);
+    p.phrases[5].rows[14].fx[1] = FxSlot::new(FxCmd::Slc, 0x0C);
     p.phrases[5].rows[14].fx[2] = FxSlot::new(FxCmd::Ret, 0x22); // retrigger roll!
 
     p
@@ -539,6 +539,13 @@ pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
             ));
         }
         out.push('\n');
+        if !inst.slice_starts.is_empty() {
+            out.push_str(&format!("SL {:02X}", ii));
+            for s in &inst.slice_starts {
+                out.push_str(&format!(" {:06X}", s));
+            }
+            out.push('\n');
+        }
     }
 
     for (gi, groove) in project.grooves.iter().enumerate() {
@@ -804,6 +811,16 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
                             m.rate = f[3].parse().unwrap_or(0);
                             m.decay = f[4].parse().unwrap_or(0);
                         }
+                    }
+                }
+            }
+            // Slices with their own starts; older versions skip this and cut equal ones instead
+            "SL" if parts.len() >= 3 => {
+                let starts: Result<Vec<u32>, _> =
+                    parts[2..].iter().map(|s| u32::from_str_radix(s, 16)).collect();
+                if let (Ok(ii), Ok(starts)) = (usize::from_str_radix(parts[1], 16), starts) {
+                    if ii < p.instruments.len() && starts.windows(2).all(|w| w[0] < w[1]) {
+                        p.instruments[ii].set_slice_starts(starts);
                     }
                 }
             }

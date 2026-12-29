@@ -2,7 +2,7 @@
 
 use braids_sys::{MacroOscillator, BLOCK_SIZE};
 use domtracker_core::model::{
-    BeatSyncMode, Instrument, InstrumentKind, ModDest, Project, SampleBuffer, SamplePlayMode,
+    BeatSyncMode, Instrument, InstrumentKind, Jump, ModDest, Project, SampleBuffer, SamplePlayMode,
 };
 
 use crate::chip::ChipOsc;
@@ -35,6 +35,8 @@ pub struct Voice {
     chip: ChipOsc,
     sample_pos: f64,
     sample_dir: f64, // +1.0 or -1.0
+    /// After a jump: where the sample was, and frames of the crossfade left.
+    leaving: Option<(f64, u32)>,
     // Per-voice processing
     dc: DcBlocker,
     env: AhdEnv,
@@ -68,6 +70,7 @@ impl Voice {
             chip: ChipOsc::default(),
             sample_pos: 0.0,
             sample_dir: 1.0,
+            leaving: None,
             dc: DcBlocker::new(sample_rate, 15.0),
             env: AhdEnv::new(sample_rate),
             svf: StereoSvf::default(),
@@ -81,7 +84,7 @@ impl Voice {
         instrument_id: u8,
         note: f32,
         velocity: f32,
-        sample_offset: Option<u8>,
+        jump: Option<Jump>,
         reverse: Option<bool>,
         beat_sync_lines: Option<u16>,
     ) {
@@ -133,18 +136,17 @@ impl Voice {
                     if let Some(buf) = project.samples.get(slot as usize) {
                         let frames = buf.frames();
                         if frames > 0 {
-                            let start_frac = if let Some(ofs) = sample_offset {
-                                inst.offset_frac(ofs)
-                            } else {
-                                (inst.sample_start as f64) / 256.0
-                            };
+                            let jump = jump.and_then(|j| inst.jump_frame(j, frames));
+                            let start =
+                                jump.unwrap_or(inst.sample_start as f64 / 256.0 * frames as f64);
+                            self.leaving = None;
 
                             let is_rev = reverse.unwrap_or(inst.play_mode == SamplePlayMode::Reverse);
                             self.sample_dir = if is_rev { -1.0 } else { 1.0 };
-                            if is_rev && sample_offset.is_none() {
+                            if is_rev && jump.is_none() {
                                 self.sample_pos = (frames - 1) as f64;
                             } else {
-                                self.sample_pos = (start_frac * frames as f64).clamp(0.0, (frames - 1) as f64);
+                                self.sample_pos = start.clamp(0.0, (frames - 1) as f64);
                             }
                         }
                     }
@@ -216,6 +218,27 @@ impl Voice {
 
     pub fn strike(&mut self) {
         self.braids.strike();
+    }
+
+    /// Moves a playing sample to another place. The note, its envelope and its effects carry on.
+    pub fn sample_jump(&mut self, project: &Project, jump: Jump) {
+        let inst = &project.instruments[self.instrument_id];
+        if !self.active || inst.kind != InstrumentKind::Sampler {
+            return;
+        }
+        let Some(buf) = inst.sample_slot.and_then(|s| project.samples.get(s as usize)) else {
+            return;
+        };
+        let last = buf.frames().saturating_sub(1) as f64;
+        if let Some(to) = inst.jump_frame(jump, buf.frames()) {
+            self.leaving = Some((self.sample_pos, self.fade_frames()));
+            self.sample_pos = to.clamp(0.0, last);
+        }
+    }
+
+    /// Length of the fade out of the old place after a jump: 2 ms.
+    fn fade_frames(&self) -> u32 {
+        self.sample_rate / 500
     }
 
     pub fn sample_reverse(&mut self, mode: u8) {
@@ -400,8 +423,8 @@ impl Voice {
         instrument_id: u8,
         note: f32,
         velocity: f32,
-        (offset, reverse, beat_sync): (Option<u8>, Option<bool>, Option<u16>),
-        (ticks_in, bpm): (u32, f32),
+        (jump, reverse, beat_sync): (Option<Jump>, Option<bool>, Option<u16>),
+        (ticks_in, since_jump, bpm): (u32, u32, f32),
     ) {
         let kept = (self.active && self.instrument_id == instrument_id as usize).then_some((
             self.volume_override,
@@ -412,7 +435,7 @@ impl Voice {
             self.delay_override,
             self.reverb_override,
         ));
-        self.note_on(project, instrument_id, note, velocity, offset, reverse, beat_sync);
+        self.note_on(project, instrument_id, note, velocity, jump, reverse, beat_sync);
         if let Some(k) = kept {
             (
                 self.volume_override,
@@ -429,12 +452,12 @@ impl Voice {
         let Some(buf) = inst.sample_slot.and_then(|s| project.samples.get(s as usize)) else {
             return;
         };
-        let elapsed = ticks_in as f64 * self.sample_rate as f64 * 60.0 / (bpm as f64 * 24.0);
+        let tick = self.sample_rate as f64 * 60.0 / (bpm as f64 * 24.0);
         let midi = self.effective_midi(inst, project.transpose);
         let avg_ticks = project.grooves[0].avg_ticks_per_line();
         let step = self.sample_step(inst, buf, midi, bpm, avg_ticks);
-        self.sample_pos += step * elapsed;
-        self.env.skip(elapsed);
+        self.sample_pos += step * since_jump as f64 * tick;
+        self.env.skip(ticks_in as f64 * tick);
 
         // A ping-pong sample may have turned round several times by now
         let last = (buf.frames().max(2) - 1) as f64;
@@ -496,11 +519,24 @@ impl Voice {
         }
 
         // Linear interpolation
-        let i0 = (self.sample_pos.floor() as usize).min(frames - 1);
-        let i1 = (i0 + 1).min(frames - 1);
-        let frac = (self.sample_pos - i0 as f64) as f32;
-        let l = buf.data[i0 * 2] * (1.0 - frac) + buf.data[i1 * 2] * frac;
-        let r = buf.data[i0 * 2 + 1] * (1.0 - frac) + buf.data[i1 * 2 + 1] * frac;
+        let read = |pos: f64| {
+            let i0 = (pos.max(0.0) as usize).min(frames - 1);
+            let i1 = (i0 + 1).min(frames - 1);
+            let frac = (pos - i0 as f64).clamp(0.0, 1.0) as f32;
+            let at = |ch: usize| buf.data[i0 * 2 + ch] * (1.0 - frac) + buf.data[i1 * 2 + ch] * frac;
+            (at(0), at(1))
+        };
+        let (mut l, mut r) = read(self.sample_pos);
+        if let Some((from, left)) = self.leaving {
+            // The old place fades out while the new one comes in four times as fast, so the
+            // attack it lands on stays sharp
+            let total = self.fade_frames();
+            let out = left as f32 / total as f32;
+            let new = ((total - left) as f32 * 4.0 / total as f32).min(1.0);
+            let (ol, or) = read(from);
+            (l, r) = (l * new + ol * out, r * new + or * out);
+            self.leaving = (left > 1).then_some((from + step, left - 1));
+        }
 
         self.sample_pos += step;
         (l, r)
@@ -533,7 +569,7 @@ mod tests {
                         played.next_frame(&p, BPM, 6.0, 1.0);
                     }
                     let mut resumed = Voice::new(SR);
-                    resumed.resume_sample(&p, 3, 60.0, 1.0, (None, None, None), (ticks, BPM));
+                    resumed.resume_sample(&p, 3, 60.0, 1.0, (None, None, None), (ticks, ticks, BPM));
                     let what = format!("{mode:?} decay {decay:X} after {ticks} ticks");
                     // One more frame lets a finished one-shot notice that it has ended
                     played.next_frame(&p, BPM, 6.0, 1.0);
@@ -580,9 +616,52 @@ mod tests {
         // The break is synced to 96 ticks, so it turns round at 96 and again at 192
         for (ticks, at, dir) in [(24, 0.25, 1.0), (120, 0.75, -1.0), (216, 0.25, 1.0)] {
             let mut v = Voice::new(48000);
-            v.resume_sample(&p, 3, 60.0, 1.0, (None, None, None), (ticks, 125.0));
+            v.resume_sample(&p, 3, 60.0, 1.0, (None, None, None), (ticks, ticks, 125.0));
             assert!((v.sample_pos / last - at).abs() < 0.001, "{ticks}: {}", v.sample_pos / last);
             assert_eq!(v.sample_dir, dir, "{ticks}");
         }
+    }
+
+    #[test]
+    fn a_jump_moves_the_sample_without_a_click_or_a_new_note() {
+        const SR: u32 = 48000;
+        let mut p = create_demo_project(SR);
+        // A steady tone, so any click stands out
+        let tone: Vec<f32> = (0..96_000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+        p.samples[0] = SampleBuffer::from_mono("TONE", SR, &tone);
+        let inst = &mut p.instruments[3];
+        inst.beat_sync = BeatSyncMode::Off;
+        inst.env_decay = 0x80;
+        inst.set_slice_starts(vec![0, 30_011, 70_003]);
+
+        let run = |v: &mut Voice, n: usize| -> Vec<f32> {
+            (0..n).map(|_| v.next_frame(&p, 125.0, 6.0, 1.0)[0]).collect()
+        };
+        let (mut plain, mut jumped) = (Voice::new(SR), Voice::new(SR));
+        let mut heard = [Vec::new(), Vec::new()];
+        for (v, out) in [&mut plain, &mut jumped].into_iter().zip(&mut heard) {
+            v.note_on(&p, 3, 60.0, 1.0, None, None, None);
+            v.set_pan(0.0);
+            out.extend(run(v, 4000));
+        }
+        jumped.sample_jump(&p, Jump::Slice(1));
+        assert_eq!(jumped.sample_pos, 30_011.0);
+        heard[0].extend(run(&mut plain, 1000));
+        heard[1].extend(run(&mut jumped, 1000));
+        let [a, b] = heard.map(|x| {
+            x.windows(2).skip(100).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+        });
+        assert!(b < a * 3.0, "steepest step {b}, against {a} without the jump");
+        assert_eq!(jumped.pan_override, Some(0.0), "effects carry on");
+        assert_eq!(plain.env.next(), jumped.env.next(), "and so does the envelope");
+
+        // Halfway; then nowhere, with slices off or once the sample has stopped
+        jumped.sample_jump(&p, Jump::Offset(0x80));
+        assert_eq!(jumped.sample_pos, 48_000.0);
+        p.instruments[3].set_equal_slices(0);
+        jumped.sample_jump(&p, Jump::Slice(1));
+        jumped.active = false;
+        jumped.sample_jump(&p, Jump::Offset(0));
+        assert_eq!(jumped.sample_pos, 48_000.0);
     }
 }
