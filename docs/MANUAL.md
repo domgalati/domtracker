@@ -27,7 +27,7 @@ A song holds 255 chains, 255 phrases, 255 tables and 32 grooves. Numbers on scre
 
 ### Screen Map
 ```text
-  PROJECT    |      GROOVE
+  PROJECT    | GROOVE     LAB
 SONG   CHAIN | PHRASE  INST  TABLE
    MIXER     |      PERFORM
 ```
@@ -39,7 +39,7 @@ Going up or down and back returns you to the screen you came from. Moving right 
 * **`Edit + Left/Right`**: Fine adjust (`±1` / semitone)
 * **`Edit + Up/Down`**: Coarse adjust (`±16` / octave)
 * **`Opt + Edit`**: Clear/cut cell (on an already empty note: enter a note-off)
-* **`Opt + D-Pad`**: Move without leaving the screen: previous/next track and phrase (`PHRASE`), track and song row (`CHAIN`), page (`SONG`), table (`TABLE`), ±16 (`INST`)
+* **`Opt + D-Pad`**: Move without leaving the screen: previous/next track and phrase (`PHRASE`), track and song row (`CHAIN`), page (`SONG`), table (`TABLE`), ±16 (`INST`), sampler and zoom (`LAB`)
 * **`Shift + Opt`**: Start a block selection; again for the whole screen, again to cancel. Then D-Pad resizes, `Opt` copies, `Edit` cuts (on `MIXER`: solo)
 * **`Audition + Opt`**: Paste
 * **`Audition + Edit`** (`Ctrl+Z`): Undo; add `Shift` to redo
@@ -100,6 +100,18 @@ The solid block is what you hear; the outline is where the track will come home 
 * **WAVSYNTH**: `PULSE`, `SAW`, `TRI`, `SINE`, `NOISE`, `SUPRSAW`, `RING` and `FOLD`.
 * **CHIPTUNE**: the Game Boy and NES sound channels: `GBPULSE`, `GBWAVE`, `GBNOISE`, `NESPULSE`, `NESTRI`, `NESNOISE`, `NESDPCM` (built-in 1-bit drums) and `NESSAW` (the VRC6 cartridge chip; a stock NES has no saw). The two parameter rows are named for the channel, such as `DUTY` and `SWEEP`. `TMB` and `CLR` control them, and `SHP` switches channel.
 * **SAMPLER**: PCM or float `.wav` files. With `BEATSYNC` set to `REPITCH`, a loop of `SYNCLINE` steps follows the song's tempo. `SLICES` cuts it into equal parts for `OFS` to jump between.
+
+### LAB: find sample offsets
+`LAB` is above `INST` on the map and shows the same instrument's sample. Nothing here edits the song. The ruler is labelled with `OFS` values: `00` to `FF` across the whole sample, or slice numbers if `SLICES` is on. Zoom in to see every one labelled.
+
+* **`Left/Right`**: Move the cursor by one offset. **`Up/Down`** moves by `10`, or by 4 slices.
+* **`Audition`**: Hear the sample from the cursor.
+* **`Opt + Up/Down`**: Zoom in or out, up to 32 times.
+* **`Opt + Left/Right`**: Go to the previous or next instrument with a sample.
+
+Blue lines are the offsets the open phrase plays on this instrument, and the bottom line says which steps use the one under the cursor. If the phrase row you came from has an `OFS`, the cursor starts there. `START` is the cursor's position in sample frames.
+
+The small waveform on `PHRASE` has the same markers. The current row's is brighter and moves as you change its `OFS`.
 
 ## Effect commands
 Hold `Edit` on an effect column to open the picker beside it. `Left/Right` changes group, `Up/Down` chooses an effect, and letting go puts it in the slot. `Opt` clears the slot instead. The picker only offers effects that work with the step's instrument, and shows what each value means. A new effect starts at its own default value.

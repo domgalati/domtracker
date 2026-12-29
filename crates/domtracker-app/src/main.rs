@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use domtracker_core::fx::{FxCmd, FxSlot};
 use domtracker_core::io::{
     bundle_project, create_demo_project, load_project, load_wav, save_project, write_wav_stereo_i16,
 };
@@ -23,6 +24,7 @@ use domtracker_core::sequencer::PlayMode;
 use domtracker_dsp::engine::AudioEngine;
 use domtracker_ui::edit::DpadRepeat;
 use domtracker_ui::framebuffer::{Framebuffer, FB_H, FB_W};
+use domtracker_ui::lab::LabState;
 use domtracker_ui::state::{Button, ProjectSubView, RenderMode, Screen, UiAction, UiState};
 
 use crate::sdl2_dyn::*;
@@ -213,10 +215,11 @@ fn apply_ui_action(
             track,
             instrument,
             note,
+            offset,
         } => {
             let mut g = shared.lock().unwrap();
             let SharedState { project, engine } = &mut *g;
-            engine.audition_note(project, track, instrument, note);
+            engine.audition_note(project, track, instrument, note, offset);
         }
         UiAction::PreviewWav { path } => match load_wav(&path) {
             Ok(sample) => {
@@ -280,7 +283,7 @@ fn apply_ui_action(
                     g.project = updated;
                     g.engine.stop_preview();
                     let SharedState { project, engine } = &mut *g;
-                    engine.audition_note(project, ui.song_track, instrument, 60);
+                    engine.audition_note(project, ui.song_track, instrument, 60, None);
                 }
                 ui.set_status(format!("LOADED {} -> I{:02X}", sname, instrument));
             }
@@ -585,6 +588,32 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
     })?;
     shot("chain", &|u, _| u.screen = Screen::Chain)?;
     shot("mixer", &|u, _| u.screen = Screen::Mixer)?;
+    let chopped = |p: &mut Project| {
+        p.instruments[3].slices = 0;
+        for (row, ofs) in [(4, 0x40), (8, 0x9C), (12, 0xC0)] {
+            let r = &mut p.phrases[5].rows[row];
+            (r.note, r.instrument, r.fx[0]) = (60, 3, FxSlot::new(FxCmd::Ofs, ofs));
+        }
+    };
+    let lab = |ofs, zoom| UiState {
+        screen: Screen::Lab,
+        inst_id: 3,
+        phrase_id: 5,
+        lab: LabState { ofs, zoom },
+        status_ttl: 0,
+        ..Default::default()
+    };
+    shot("lab", &|u, p| (*u = lab(0x40, 0), chopped(p)).1)?;
+    shot("lab_zoom", &|u, p| (*u = lab(0x9C, 4), chopped(p)).1)?;
+    shot("lab_slices", &|u, _| *u = lab(4, 0))?;
+    shot("lab_24_slices", &|u, p| (*u = lab(4, 0), p.instruments[3].slices = 24).1)?;
+    shot("lab_synth", &|u, _| (*u = lab(0, 0), u.inst_id = 0).1)?;
+    shot("lab_off_grid", &|u, p| (*u = lab(0x13, 1), chopped(p)).1)?;
+    shot("phrase_chops", &|u, p| {
+        *u = UiState { screen: Screen::Phrase, phrase_row: 8, phrase_col: 4, ..lab(0, 0) };
+        chopped(p);
+    })?;
+    shot("inst_chops", &|u, p| (*u = UiState { screen: Screen::Instrument, ..lab(0, 0) }, chopped(p)).1)?;
     shot("groove", &|u, _| u.screen = Screen::Groove)?;
     shot("map_phrase", &|u, p| {
         u.screen = Screen::Phrase;

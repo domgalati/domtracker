@@ -1,6 +1,7 @@
 pub mod edit;
 pub mod font;
 pub mod framebuffer;
+pub mod lab;
 pub mod map;
 pub mod perform;
 pub mod render;
@@ -401,7 +402,7 @@ mod tests {
             }
         };
         use Screen::*;
-        for screen in [Song, Chain, Phrase, Instrument, Table, Groove, Mixer, Perform] {
+        for screen in [Song, Chain, Phrase, Instrument, Table, Groove, Mixer, Perform, Lab] {
             ui.screen = screen;
             for col in 0..4 {
                 (ui.phrase_col, ui.inst_row, ui.inst_id) = (col, col, 3);
@@ -600,8 +601,8 @@ mod tests {
             (Screen::Song, Screen::Project, Screen::Mixer),
             (Screen::Chain, Screen::Project, Screen::Mixer),
             (Screen::Phrase, Screen::Groove, Screen::Perform),
-            (Screen::Instrument, Screen::Groove, Screen::Perform),
-            (Screen::Table, Screen::Groove, Screen::Perform),
+            (Screen::Instrument, Screen::Lab, Screen::Perform),
+            (Screen::Table, Screen::Lab, Screen::Perform),
         ] {
             ui.screen = screen;
             assert_eq!([go(&mut ui, Button::Up), go(&mut ui, Button::Down)], [up, screen]);

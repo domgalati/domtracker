@@ -134,12 +134,7 @@ impl Voice {
                         let frames = buf.frames();
                         if frames > 0 {
                             let start_frac = if let Some(ofs) = sample_offset {
-                                if inst.slices > 0 {
-                                    ((ofs as usize) % (inst.slices as usize)) as f64
-                                        / (inst.slices as f64)
-                                } else {
-                                    (ofs as f64) / 256.0
-                                }
+                                inst.offset_frac(ofs)
                             } else {
                                 (inst.sample_start as f64) / 256.0
                             };

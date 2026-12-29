@@ -115,9 +115,17 @@ impl AudioEngine {
         self.dispatch_events(project);
     }
 
-    pub fn audition_note(&mut self, project: &Project, track: usize, instrument: u8, note: u8) {
+    /// Plays a note on its own, from `offset` (as `OFS`) if given.
+    pub fn audition_note(
+        &mut self,
+        project: &Project,
+        track: usize,
+        instrument: u8,
+        note: u8,
+        offset: Option<u8>,
+    ) {
         let t = track.min(TRACK_COUNT - 1);
-        self.voices[t].note_on(project, instrument, note as f32, 0.85, None, None, None);
+        self.voices[t].note_on(project, instrument, note as f32, 0.85, offset, None, None);
     }
 
     pub fn preview_sample(&mut self, buf: SampleBuffer) {

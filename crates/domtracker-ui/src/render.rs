@@ -3,7 +3,7 @@
 use braids_sys::SHAPE_NAMES;
 use domtracker_core::fx::{FxCmd, FxSlot};
 use domtracker_core::model::{
-    format_note, Instrument, InstrumentKind, Project, SampleBuffer, CHAIN_STEPS, EMPTY_U8,
+    format_note, Instrument, InstrumentKind, Project, CHAIN_STEPS, EMPTY_U8,
     PHRASE_STEPS, SONG_ROWS, TABLE_STEPS, TRACK_COUNT,
 };
 use domtracker_core::sequencer::{PlayMode, TrackPlayhead};
@@ -164,6 +164,7 @@ impl UiState {
             Screen::Mixer => self.render_mixer(fb, project, peaks, &t),
             Screen::Project => self.render_project(fb, project, &t),
             Screen::Perform => self.render_perform(fb, project, playheads, &t),
+            Screen::Lab => self.render_lab(fb, project, &t),
         }
 
         // 3. Crisp Single-Line Context / Status Strip (y = 227..239)
@@ -218,6 +219,7 @@ impl UiState {
             Screen::Mixer => "MIX",
             Screen::Project => "PROJ",
             Screen::Perform => "PERFORM",
+            Screen::Lab => "LAB",
         };
         let mut x_cur = 7usize;
         fb.draw_str_px(x_cur, 6, badge, t.on_accent, Some(t.accent));
@@ -226,7 +228,7 @@ impl UiState {
         let sub_id: Option<String> = match self.screen {
             Screen::Chain => Some(format!("{:02X}", self.chain_id)),
             Screen::Phrase => Some(format!("{:02X}", self.phrase_id)),
-            Screen::Instrument => Some(format!("{:02X}", self.inst_id)),
+            Screen::Instrument | Screen::Lab => Some(format!("{:02X}", self.inst_id)),
             Screen::Table => Some(format!("{:02X}", self.table_id)),
             Screen::Groove => Some(format!("{:02X}", self.groove_id)),
             _ => None,
@@ -331,6 +333,7 @@ impl UiState {
             Screen::Perform => "↑↓:MOVE  ←→:AMOUNT  HOLD {E}:PLAY IT".to_string(),
             Screen::Mixer => "{E}+{D}:LEVEL  {O}:MUTE  {S}+{O}:SOLO".to_string(),
             Screen::Table => "{O}+{D}:TABLE  {E}+{D}:EDIT  {S}+{O}:BLOCK".to_string(),
+            Screen::Lab => "{D}:OFFSET  {A}:HEAR  {O}+↑↓:ZOOM  {O}+←→:INST".to_string(),
             Screen::Groove => "←→:GROOVE  {E}+{D}:TICKS".to_string(),
             Screen::Chain => "{O}+{D}:TRACK/ROW  {E}+{D}:EDIT  {S}+{O}:BLOCK".to_string(),
             Screen::Song if self.live => "{P}:LAUNCH  {S}+{P}:ROW  {A}+{P}:STOP ALL".to_string(),
@@ -351,56 +354,6 @@ impl UiState {
     pub(crate) fn draw_split_pane(&self, fb: &mut Framebuffer, x: usize, y: usize, w: usize, h: usize, t: &Theme) {
         fb.fill_rect(x, y, w, h, t.panel);
         fb.draw_rect_outline(x, y, w, h, t.border);
-    }
-
-    fn draw_sample_wave(
-        &self,
-        fb: &mut Framebuffer,
-        sample: &SampleBuffer,
-        slices: u8,
-        x: usize,
-        y: usize,
-        w: usize,
-        h: usize,
-        t: &Theme,
-    ) {
-        fb.fill_rect(x, y, w, h, t.bg);
-        fb.draw_rect_outline(x, y, w, h, t.border);
-        let frames = sample.frames();
-        if frames == 0 || w < 4 || h < 6 {
-            return;
-        }
-        let inner_w = w - 2;
-        let mid_y = y + h / 2;
-        let half_h = (h / 2).saturating_sub(2) as f32;
-
-        // Center hairline
-        fb.fill_rect(x + 1, mid_y, inner_w, 1, t.faint);
-
-        // Min/max envelope per pixel column
-        for col in 0..inner_w {
-            let f0 = (col * frames) / inner_w;
-            let f1 = (((col + 1) * frames) / inner_w).max(f0 + 1).min(frames);
-            let step = ((f1 - f0) / 32).max(1);
-            let mut peak = 0.0f32;
-            let mut f = f0;
-            while f < f1 {
-                let s = (sample.data[f * 2] + sample.data[f * 2 + 1]) * 0.5;
-                peak = peak.max(s.abs());
-                f += step;
-            }
-            let amp = (peak.clamp(0.0, 1.0) * half_h).round() as usize;
-            fb.draw_line_v(x + 1 + col, mid_y.saturating_sub(amp), mid_y + amp, t.accent);
-        }
-
-        // Crisp slice division ticks
-        if slices > 1 {
-            let max_ticks = (slices as usize).min(16);
-            for s in 1..max_ticks {
-                let sx = x + 1 + (s * inner_w) / max_ticks;
-                fb.blend_line_v(sx, y + 1, y + h - 2, t.red, 145);
-            }
-        }
     }
 
     fn draw_env_curve(
@@ -556,7 +509,7 @@ impl UiState {
                 if inst.kind == InstrumentKind::Sampler {
                     if let Some(buf) = inst.sample_slot.and_then(|s| project.samples.get(s as usize))
                     {
-                        self.draw_sample_wave(fb, buf, inst.slices, 230, 140, 78, 36, t);
+                        self.draw_sample_wave(fb, buf, inst, &[], (230, 140, 78, 36), t);
                     }
                     fb.draw_str_px(230, 182, &format!("SYNC {:02}L", inst.sync_lines), t.green, None);
                 } else {
@@ -749,7 +702,9 @@ impl UiState {
                     fb.draw_str_px(230, 46, &format!("SYNC {:02}L", inst.sync_lines), t.green, None);
                     fb.draw_str_px(230, 56, &format!("SLICE {:02}", inst.slices), t.dim, None);
                     if let Some(buf) = inst.sample_slot.and_then(|s| project.samples.get(s as usize)) {
-                        self.draw_sample_wave(fb, buf, inst.slices, 230, 68, 78, 46, t);
+                        let chops =
+                            self.phrase_chops(project, self.phrase_id, inst_id, Some(self.phrase_row));
+                        self.draw_sample_wave(fb, buf, inst, &chops, (230, 68, 78, 46), t);
                     }
                 }
                 InstrumentKind::Macrosynth => {
@@ -975,7 +930,9 @@ impl UiState {
                 fb.draw_str_px(205, 31, "SAMPLE WAVE", t.green, None);
                 fb.fill_rect(205, 41, 102, 1, t.border);
                 if let Some(buf) = inst.sample_slot.and_then(|s| project.samples.get(s as usize)) {
-                    self.draw_sample_wave(fb, buf, inst.slices, 205, 47, 102, 58, t);
+                    let chops = self.phrase_chops(project, self.phrase_id, self.inst_id, None);
+                    self.draw_sample_wave(fb, buf, inst, &chops, (205, 47, 102, 58), t);
+                    fb.draw_str_px(205, 207, &self.hint("{S}+↑:LAB"), t.dim, None);
                     let secs = buf.frames() as f32 / buf.sample_rate.max(1) as f32;
                     fb.draw_str_px(205, 111, &format!("LEN {:.2}S", secs), t.fg, None);
                     fb.draw_str_px(205, 122, &format!("{} SLICES", inst.slices), t.dim, None);

@@ -370,6 +370,7 @@ impl UiState {
                 self.table_id =
                     (self.table_id as i32 + dx + dy * 16).rem_euclid(TABLE_COUNT as i32) as u8;
             }
+            Screen::Lab => self.lab_quick_nav(dx, dy, project),
             _ => {}
         }
     }

@@ -541,6 +541,19 @@ impl SampleBuffer {
     }
 }
 
+impl Instrument {
+    /// How many places `OFS` can jump to.
+    pub fn offset_count(&self) -> usize {
+        if self.slices > 0 { self.slices as usize } else { 256 }
+    }
+
+    /// Where `OFS ofs` starts playing, as a fraction of the sample.
+    pub fn offset_frac(&self, ofs: u8) -> f64 {
+        let n = self.offset_count();
+        (ofs as usize % n) as f64 / n as f64
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Project {
     pub name: String,

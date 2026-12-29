@@ -295,4 +295,30 @@ mod tests {
         let (roll, step) = (difference(Bend::Roll(2)), difference(Bend::Loop(1)));
         assert!(roll < 0.05 && step > 0.5, "roll {roll}, one-step loop {step}");
     }
+
+    #[test]
+    fn auditioning_from_an_offset_starts_there() {
+        let mut project = create_demo_project(44100);
+        let inst = &mut project.instruments[3];
+        (inst.slices, inst.beat_sync) = (0, domtracker_core::model::BeatSyncMode::Off);
+        let (slot, frac) = (inst.sample_slot.unwrap() as usize, inst.offset_frac(0x40));
+        let mut cut = project.clone();
+        let from = (frac * project.samples[slot].frames() as f64) as usize;
+        let data = project.samples[slot].data[from * 2..].to_vec();
+        cut.samples[slot].data = std::sync::Arc::new(data);
+
+        let play = |p: &_, offset| {
+            let mut engine = AudioEngine::new(44100);
+            engine.audition_note(p, 3, 3, 60, offset);
+            let mut out = vec![0.0f32; 4000];
+            engine.render(p, &mut out);
+            out
+        };
+        let heard = play(&project, Some(0x40));
+        assert!(heard.iter().any(|s| s.abs() > 0.05));
+        // The same as playing a copy with everything before the offset cut off
+        let want = play(&cut, None);
+        assert!(heard.iter().zip(&want).all(|(a, b)| (a - b).abs() < 0.02));
+        assert!(play(&project, None) != heard);
+    }
 }

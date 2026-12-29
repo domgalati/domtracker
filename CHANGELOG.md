@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- New LAB screen, above INST: a large waveform you can zoom, labelled with every place `OFS` can jump to and marked with the ones your phrase uses. Move the cursor to an offset and press Audition to hear it.
+- The waveforms on PHRASE and INST also mark the phrase's offsets, and the one on the row you're editing moves as you change it.
+- GROOVE is now only above PHRASE on the screen map, to make room for LAB.
+- Fixed: waveforms left out or misplaced slice lines with more than 16 slices.
 - Choose from 12 fonts with the new FONT setting on the PROJECT screen. It's remembered for next time, like the theme.
 - Play effects live on PERFORM: shuffle, tape stop, freeze, gate, crush, lowpass sweep, echo and reverb. Hold or latch them like loops, on their own or on top of one. Letting go brings back the phrase's own effects.
 - PERFORM has one LOOP move instead of six. Press left or right to change its length, from 8 steps down to a quarter of one, before or while you play it. Effects have amounts that work the same way.

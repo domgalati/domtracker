@@ -13,6 +13,7 @@ use domtracker_dsp::chip::chip_params;
 use crate::edit::{Clipboard, Confirm, History, Selection};
 use crate::font::FontId;
 use crate::framebuffer::{Color, Theme, ThemeId};
+use crate::lab::LabState;
 use crate::perform::PerformState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +55,7 @@ pub enum Screen {
     Groove,
     Mixer,
     Perform,
+    Lab,
 }
 
 impl Screen {
@@ -68,6 +70,7 @@ impl Screen {
             Screen::Groove => "GROOVE",
             Screen::Mixer => "MIXER",
             Screen::Perform => "PERFORM",
+            Screen::Lab => "LAB",
         }
     }
 }
@@ -226,7 +229,8 @@ pub enum UiAction {
     /// Loop song cells until told otherwise, or go back to playing down the song.
     SetLive(bool),
     StopAll,
-    Audition { track: usize, instrument: u8, note: u8 },
+    /// `offset` starts a sample part-way in, like `OFS`.
+    Audition { track: usize, instrument: u8, note: u8, offset: Option<u8> },
     PreviewWav { path: PathBuf },
     LoadWav { instrument: u8, path: PathBuf },
     StopPreview,
@@ -298,6 +302,8 @@ pub struct UiState {
     pub mixer_col: usize, // 0..7 = tracks, 8..13 = master/fx
     // Perform view (see perform.rs); its track cursor is `song_track`
     pub perform: PerformState,
+    // Lab view (see lab.rs); it shows `inst_id`
+    pub lab: LabState,
     // Project view & sub-views
     pub project_row: usize,
     pub project_sub: ProjectSubView,
@@ -492,6 +498,7 @@ impl Default for UiState {
             groove_row: 0,
             mixer_col: 0,
             perform: PerformState::default(),
+            lab: LabState::default(),
             project_row: 0,
             project_sub: ProjectSubView::Main,
             name_editor: NameEditorState::default(),
@@ -1169,6 +1176,16 @@ impl UiState {
             return UiAction::None;
         }
 
+        // On the LAB, hear the sample from the cursor at its original pitch
+        if btn == Button::Alt && self.lab_open() {
+            return UiAction::Audition {
+                track: self.song_track,
+                instrument: self.inst_id,
+                note: project.instruments[self.inst_id as usize].base_note,
+                offset: Some(self.lab.ofs),
+            };
+        }
+
         // Quick audition with Alt/R1 on Instrument or Phrase screen
         if btn == Button::Alt {
             let inst = if self.screen == Screen::Instrument {
@@ -1180,7 +1197,7 @@ impl UiState {
                 track: self.song_track,
                 instrument: inst,
                 note: self.last_note,
-            };
+                offset: None,            };
         }
 
         // EDIT + D-PAD = Adjust value under cursor (Left/Right = fine ±1, Up/Down = coarse ±16/octave)
@@ -1261,6 +1278,7 @@ impl UiState {
                 self.project_row = (self.project_row as i32 + dy).clamp(0, 12) as usize;
             }
             Screen::Perform => {} // see perform_press
+            Screen::Lab => self.lab_move(dx, dy, project),
         }
     }
 
@@ -1308,7 +1326,7 @@ impl UiState {
                                 track: self.song_track,
                                 instrument: row.instrument,
                                 note: row.note,
-                            };
+                                offset: None,                            };
                         } else if row.note != NOTE_OFF {
                             self.last_note = row.note;
                             return UiAction::Audition {
@@ -1319,7 +1337,7 @@ impl UiState {
                                     self.last_inst
                                 },
                                 note: row.note,
-                            };
+                                offset: None,                            };
                         }
                     }
                     1 => {
@@ -1368,9 +1386,9 @@ impl UiState {
                     track: self.song_track,
                     instrument: self.inst_id,
                     note: self.last_note,
-                };
+                    offset: None,                };
             }
-            Screen::Perform => {} // see perform_press
+            Screen::Perform | Screen::Lab => {} // see perform_press; the LAB edits nothing
             Screen::Project => match self.project_row {
                 3 => {
                     self.name_editor.start(&project.name);
@@ -1452,7 +1470,7 @@ impl UiState {
                             track: self.song_track,
                             instrument: row.instrument,
                             note: next,
-                        };
+                            offset: None,                        };
                     }
                     1 => {
                         let base = if row.velocity == EMPTY_U8 {
@@ -1577,7 +1595,7 @@ impl UiState {
                     track: self.song_track,
                     instrument: self.inst_id,
                     note: self.last_note,
-                };
+                    offset: None,                };
             }
             Screen::Table => {
                 let row = &mut project.tables[self.table_id as usize].rows[self.table_row];
@@ -1637,7 +1655,7 @@ impl UiState {
                 }
                 _ => {}
             },
-            Screen::Perform => {} // see perform_press
+            Screen::Perform | Screen::Lab => {} // see perform_press; the LAB edits nothing
             Screen::Project => match self.project_row {
                 0 => {
                     let delta = if coarse { sign as f32 * 10.0 } else { sign as f32 };

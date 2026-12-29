@@ -1,7 +1,7 @@
 //! The screen map: where each screen sits, and the overlay that shows it while Select is held.
 //!
 //! ```text
-//!   PROJECT    |      GROOVE
+//!   PROJECT    | GROOVE     LAB
 //! SONG   CHAIN | PHRASE  INST  TABLE
 //!    MIXER     |      PERFORM
 //! ```
@@ -12,9 +12,10 @@ use crate::framebuffer::{Framebuffer, Theme, FB_H, FB_W};
 use crate::state::{Button, ProjectSubView, Screen, UiState};
 
 /// Each screen's row, and the first and last column it covers.
-const MAP: [(Screen, usize, usize, usize); 9] = [
+const MAP: [(Screen, usize, usize, usize); 10] = [
     (Screen::Project, 0, 0, 1),
-    (Screen::Groove, 0, 2, 4),
+    (Screen::Groove, 0, 2, 2),
+    (Screen::Lab, 0, 3, 4),
     (Screen::Song, 1, 0, 0),
     (Screen::Chain, 1, 1, 1),
     (Screen::Phrase, 1, 2, 2),
@@ -87,6 +88,9 @@ impl UiState {
         self.selection = None;
         self.map_col = col;
         self.screen = next;
+        if next == Screen::Lab {
+            self.lab_enter(project);
+        }
     }
 
     fn map_allowed(&self) -> bool {
