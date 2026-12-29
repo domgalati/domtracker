@@ -125,6 +125,28 @@ mod tests {
     }
 
     #[test]
+    fn repeat_pitch_climbs_above_its_center_and_falls_below() {
+        // How often the third repeat of a steady tone crosses zero
+        let crossings = |val| {
+            let mut rack = RollerRack::new(44100);
+            let tone = |i: usize| (i as f32 * 0.06).sin() * 0.5;
+            for i in 0..44100 {
+                rack.process_sample(tone(i), tone(i), 120.0, 0.0);
+            }
+            rack.apply_command(FxCmd::Rpt, val, 120.0);
+            let len = 22050 / 4; // a length digit of 3 is a 1/16 note
+            let out: Vec<f32> = (0..len * 3)
+                .map(|i| rack.process_sample(tone(44100 + i), 0.0, 120.0, 0.0)[0])
+                .collect();
+            let third = &out[len * 2 + 200..len * 3 - 200];
+            third.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count() as f32
+        };
+        // Two repeats of 3 semitones is half an octave either way
+        let (up, down) = (crossings(0xB3), crossings(0x53));
+        assert!((up / down - 2.0).abs() < 0.1, "{up} up, {down} down");
+    }
+
+    #[test]
     fn export_stereo_mix_and_individual_stems_work() {
         let p = create_demo_project(44100);
         let dir = std::env::temp_dir().join("domtracker_export_test");
@@ -215,7 +237,7 @@ mod tests {
         use domtracker_core::fx::FxSlot;
         let peak = |buf: &[f32]| buf.iter().fold(0.0f32, |m, s| m.max(s.abs()));
 
-        for cmd in [FxCmd::Stu, FxCmd::Frz, FxCmd::Rpd, FxCmd::Hlf, FxCmd::Dbl, FxCmd::Aka] {
+        for cmd in [FxCmd::Stu, FxCmd::Frz, FxCmd::Rpt, FxCmd::Hlf, FxCmd::Dbl, FxCmd::Aka] {
             for use_solo in [false, true] {
                 let mut p = create_demo_project(44100);
                 p.instruments[3].reverb_send = 0; // a reverb tail may ring on; the track may not

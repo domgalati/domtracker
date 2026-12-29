@@ -204,7 +204,7 @@ pub fn create_demo_project(sample_rate: u32) -> Project {
         (3, 48, 0x60, FxSlot::new(FxCmd::Tmb, 0x90)),
         (6, 39, 0x70, FxSlot::EMPTY),
         (8, 36, 0x70, FxSlot::new(FxCmd::Tmb, 0x55)),
-        (10, 41, 0x68, FxSlot::new(FxCmd::Slu, 0x10)),
+        (10, 41, 0x68, FxSlot::new(FxCmd::Psl, 0x90)),
         (12, 43, 0x70, FxSlot::new(FxCmd::Tmb, 0xA8)),
         (14, 39, 0x58, FxSlot::new(FxCmd::Prb, 0xB0)),
     ];
@@ -218,7 +218,7 @@ pub fn create_demo_project(sample_rate: u32) -> Project {
     p.phrases[1].rows[14].note = 46;
     p.phrases[1].rows[15].note = 43;
     p.phrases[1].rows[15].instrument = 0;
-    p.phrases[1].rows[15].fx[0] = FxSlot::new(FxCmd::Sld, 0x20);
+    p.phrases[1].rows[15].fx[0] = FxSlot::new(FxCmd::Psl, 0x60);
 
     // Track 1: Braids FM Lead (Chain 01 -> Phrase 02)
     p.song[0][1] = 1;
@@ -721,9 +721,8 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
                         row.velocity = vel;
                         row.instrument = inst;
                         for c in 0..FX_COLS {
-                            let cmd = FxCmd::from_code(parts[6 + c * 2]);
                             let val = u8::from_str_radix(parts[7 + c * 2], 16).unwrap_or(0);
-                            row.fx[c] = FxSlot::new(cmd, val);
+                            row.fx[c] = FxSlot::from_file(parts[6 + c * 2], val);
                         }
                     }
                 }
@@ -740,9 +739,8 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
                         row.transpose = tr;
                         row.velocity = vel;
                         for c in 0..FX_COLS {
-                            let cmd = FxCmd::from_code(parts[5 + c * 2]);
                             let val = u8::from_str_radix(parts[6 + c * 2], 16).unwrap_or(0);
-                            row.fx[c] = FxSlot::new(cmd, val);
+                            row.fx[c] = FxSlot::from_file(parts[5 + c * 2], val);
                         }
                     }
                 }

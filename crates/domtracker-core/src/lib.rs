@@ -175,6 +175,62 @@ mod tests {
         assert!(super::fx::FxCategory::ALL.iter().all(|&g| FxCmd::in_category(g).len() <= 13));
     }
 
+    /// Up and down were once separate commands; songs saved with them must still open.
+    #[test]
+    fn old_up_and_down_effects_load_as_the_centered_ones() {
+        let path = std::env::temp_dir().join("domtracker_old_fx_test.dtr");
+        let song = "DOMTRACKER 1\nPH 00 0 3C 60 00 SLU 10 SLD 20 RPU 23\nTB 00 0 0 FF RPD 23 SLU FF SLD FF\n\
+                    PH 00 1 3C 60 00 RPU C4 RPD C0 RPD 80\nPH 00 2 3C 60 00 RPU 00 RPD 00 SLU 00\n";
+        std::fs::write(&path, song).unwrap();
+        let p = crate::io::load_project(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let vals = |fx: [FxSlot; 3], cmds: [FxCmd; 3]| {
+            assert_eq!(fx.map(|f| f.cmd), cmds);
+            fx.map(|f| f.val)
+        };
+        use FxCmd::{Psl, Rpt};
+        let rows = &p.phrases[0].rows;
+        assert_eq!(vals(rows[0].fx, [Psl, Psl, Rpt]), [0x90, 0x60, 0xA3]);
+        assert_eq!(vals(p.tables[0].rows[0].fx, [Rpt, Psl, Psl]), [0x63, 0xFF, 0x00]);
+        // Repeats reach 7 semitones up and 8 down, and none of them may turn into "off"
+        assert_eq!(vals(rows[1].fx, [Rpt; 3]), [0xF4, 0x01, 0x01]);
+        assert_eq!(vals(rows[2].fx, [Rpt, Rpt, Psl]), [0x80; 3]);
+    }
+
+    #[test]
+    fn centered_effects_go_up_above_80_and_down_below() {
+        let play = |cmd, val| {
+            let mut p = Project::default();
+            p.instruments[0].kind = crate::model::InstrumentKind::Wavsynth;
+            let row = &mut p.phrases[0].rows[0];
+            (row.note, row.instrument, row.fx[0]) = (60, 0, FxSlot::new(cmd, val));
+            let mut seq = Sequencer::new(48000);
+            let mut ev = Vec::new();
+            seq.start_phrase(&p, 0, 0, &mut ev);
+            seq.advance_frames(&p, 5000, &mut ev);
+            ev
+        };
+        let pitch = |val| {
+            play(FxCmd::Psl, val).iter().rev().find_map(|e| match e {
+                SeqEvent::SetPitch { note, .. } => Some(*note),
+                _ => None,
+            })
+        };
+        assert!(pitch(0x90).unwrap() > 60.0 && pitch(0x70).unwrap() < 60.0);
+        assert_eq!(pitch(0x90).unwrap() - 60.0, 60.0 - pitch(0x70).unwrap());
+        assert!(pitch(0x80).is_none_or(|n| n == 60.0));
+
+        let repeat = |val| {
+            play(FxCmd::Rpt, val).iter().find_map(|e| match e {
+                SeqEvent::RollerFx { cmd: FxCmd::Rpt, val, .. } => Some(*val),
+                _ => None,
+            })
+        };
+        // Anywhere in the center is off, whatever the length
+        assert_eq!([0x80, 0x83, 0x00].map(repeat), [Some(0); 3]);
+        assert_eq!([0x73, 0x93].map(repeat), [Some(0x73), Some(0x93)]);
+    }
+
     use super::model::TRACK_COUNT;
     use super::perform::{Bend, FxMove, LiveFx, StepPos};
 
@@ -397,6 +453,45 @@ mod tests {
         seq.set_bend(0, None);
         let ev = roller(&mut seq, &p, 1);
         assert!(ev.contains(&(FxCmd::Stu, 0)) && ev.contains(&(FxCmd::Cru, 0)), "{ev:?}");
+    }
+
+    #[test]
+    fn the_32nd_roll_starts_on_an_eighth_and_repeats_the_step_there() {
+        let roll = Some(Bend::Roll(2));
+        // (steps played before pressing, rows heard after)
+        for (before, heard) in [(6, [7, 8, 8]), (7, [8, 8, 8])] {
+            let (p, mut seq) = perform_song();
+            seq.start_song(&p, 0, &mut Vec::new());
+            run_steps(&mut seq, &p, before);
+            seq.set_bend(0, roll);
+            assert_eq!(rows(&mut seq, &p, 0, 3), heard);
+            assert_eq!(seq.playhead(0).bend, roll);
+        }
+        // Let go before the 1/8 note, it still plays one step there and comes home
+        let (p, mut seq) = perform_song();
+        seq.start_song(&p, 0, &mut Vec::new());
+        run_steps(&mut seq, &p, 6);
+        seq.set_bend(0, roll);
+        assert!(!roller(&mut seq, &p, 1).contains(&(FxCmd::Stu, 0x40)));
+        seq.set_bend(0, None);
+        assert_eq!(roller(&mut seq, &p, 1)[0], (FxCmd::Stu, 0x40));
+        run_steps(&mut seq, &p, 1);
+        assert_eq!((seq.playhead(0).bend, seq.playhead(0).phrase_row), (None, 9));
+        // Turned down from a loop, the loop goes on until the 1/8 note
+        run_steps(&mut seq, &p, 1); // row 10
+        seq.set_bend(0, Some(Bend::Loop(1)));
+        run_steps(&mut seq, &p, 2); // home is on row 12
+        seq.set_bend(0, roll);
+        run_steps(&mut seq, &p, 1);
+        assert_eq!(seq.playhead(0).bend, Some(Bend::Loop(1)));
+        run_steps(&mut seq, &p, 1);
+        assert_eq!((seq.playhead(0).bend, seq.playhead(0).phrase_row), (roll, 10));
+        // The 1/16 loop still starts on the very next step
+        let (p, mut seq) = perform_song();
+        seq.start_song(&p, 0, &mut Vec::new());
+        run_steps(&mut seq, &p, 6);
+        seq.set_bend(0, Some(Bend::Loop(1)));
+        assert_eq!(rows(&mut seq, &p, 0, 2), [6, 6]);
     }
 
     #[test]

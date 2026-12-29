@@ -850,8 +850,8 @@ impl UiState {
             ly += 9;
         }
         ly += 3;
-        if fx.val == 0 && fx.cmd.stays_on() {
-            fb.draw_str_px(x, ly, "00 = OFF", t.dim, None);
+        if fx.cmd.is_off(fx.val) {
+            fb.draw_str_px(x, ly, &format!("{:02X} = OFF", fx.val), t.dim, None);
         } else if let Some((xl, yl)) = fx.cmd.xy_labels() {
             fb.draw_str_px(x, ly, &format!("X:{:X} {}", fx.val >> 4, xl), t.cyan, None);
             fb.draw_str_px(x, ly + 10, &format!("Y:{:X} {}", fx.val & 15, yl), t.cyan, None);
@@ -1778,8 +1778,8 @@ impl UiState {
             let label = if kept { "SET TO" } else { "STARTS AT" };
             fb.draw_str_px(x + 8, 188, label, t.dim, None);
             fb.draw_str_px(x + 14 + label.len() * 6, 188, &format!("{val:02X}"), t.accent, None);
-            if cmd.stays_on() {
-                fb.draw_str_px(x + W - 8 - 36, 188, "00=OFF", t.dim, None);
+            if let Some(off) = cmd.off_val() {
+                fb.draw_str_px(x + W - 8 - 36, 188, &format!("{off:02X}=OFF"), t.dim, None);
             }
         }
         if let Some((hi, lo)) = cmd.xy_labels() {

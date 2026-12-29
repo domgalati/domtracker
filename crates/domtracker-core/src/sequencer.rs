@@ -557,21 +557,37 @@ impl Sequencer {
     fn advance_bend(&mut self, project: &Project, t: usize, out: &mut Vec<SeqEvent>) {
         let tr = &self.tracks[t];
         let perf = &mut self.perform[t];
-        let Some(bend) = perf.bend_request.take(tr.head.active, self.global_tick) else {
+        let current = perf.bent.as_ref().map(|b| b.bend);
+        let mut wanted = perf.bend_request.take(tr.head.active, self.global_tick);
+        if let Some(bend) = wanted.filter(|&b| b.starts_on_eighth() && wanted != current) {
+            if !tr.head.phrase_row.is_multiple_of(2) {
+                perf.bend_request.postpone(bend);
+                wanted = current;
+            }
+        }
+        let Some(bend) = wanted else {
             if let Some(b) = perf.bent.take() {
                 b.sounding.with(perf.over).morph_into(&perf.sounding.with(perf.over), t, out);
                 perf.rejoining = true;
             }
             return;
         };
-        let b = perf.bent.get_or_insert_with(|| BentTrack {
-            bend,
-            step: 0,
-            pos: perf.trail[0],
-            jumped: true,
-            trail: perf.trail,
-            runtime: tr.clone(),
-            sounding: perf.sounding,
+        let b = perf.bent.get_or_insert_with(|| {
+            let mut trail = perf.trail;
+            if bend.starts_on_eighth() {
+                // Repeat the step on the 1/8 note, which is only now starting, not the one before it
+                trail.copy_within(0..TRAIL_LEN - 1, 1);
+                trail[0] = StepPos::of(&tr.head);
+            }
+            BentTrack {
+                bend,
+                step: 0,
+                pos: trail[0],
+                jumped: true,
+                trail,
+                runtime: tr.clone(),
+                sounding: perf.sounding,
+            }
         });
         if b.bend != bend {
             b.bend = bend;
@@ -1043,11 +1059,8 @@ impl Sequencer {
             FxCmd::Tic => {
                 self.tracks[t].table_divider = val.max(1);
             }
-            FxCmd::Slu => {
-                self.tracks[t].slide_per_tick = (val as f32) / 16.0;
-            }
-            FxCmd::Sld => {
-                self.tracks[t].slide_per_tick = -(val as f32) / 16.0;
+            FxCmd::Psl => {
+                self.tracks[t].slide_per_tick = (val as i16 - 0x80) as f32 / 16.0;
             }
             FxCmd::Prt => {
                 self.tracks[t].porta_speed = (val as f32) / 16.0;
@@ -1150,6 +1163,8 @@ impl Sequencer {
                 out.push(SeqEvent::Strike { track: t });
             }
             cmd if cmd.is_roller_fx() => {
+                // From here on, 0 is off for every Roller effect
+                let val = if cmd.is_off(val) { 0 } else { val };
                 out.push(SeqEvent::RollerFx {
                     track: t,
                     cmd,

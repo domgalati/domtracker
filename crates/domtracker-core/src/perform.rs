@@ -54,6 +54,11 @@ impl Bend {
         }
     }
 
+    /// The 1/32 roll waits for the next 1/8 note, because it's hard to hit in time by hand.
+    pub(crate) fn starts_on_eighth(self) -> bool {
+        self == Bend::Roll(2)
+    }
+
     pub fn name(self) -> String {
         match self {
             Bend::Loop(_) | Bend::Roll(_) => format!("LOOP {}", self.amount()),
@@ -140,6 +145,11 @@ impl<T: Copy> Request<T> {
             self.tapped = wanted;
             self.regroup_at = None;
         }
+    }
+
+    /// Puts off something `take` returned until a later step, even if it's let go before then.
+    pub fn postpone(&mut self, wanted: T) {
+        self.tapped = Some(wanted);
     }
 
     pub fn regroup(&mut self, at: u64) {

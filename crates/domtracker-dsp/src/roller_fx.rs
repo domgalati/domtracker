@@ -209,8 +209,7 @@ impl DecimortPreAmp {
 enum TimeEffect {
     None,
     Stutter,
-    RepeatDown,
-    RepeatUp,
+    RepeatPitch,
     RollSlower,
     Freeze,
     Randomize,
@@ -502,8 +501,7 @@ impl RollerRack {
         // --- Time Effects ---
         let time_kind = match cmd {
             FxCmd::Stu => Some(TimeEffect::Stutter),
-            FxCmd::Rpd => Some(TimeEffect::RepeatDown),
-            FxCmd::Rpu => Some(TimeEffect::RepeatUp),
+            FxCmd::Rpt => Some(TimeEffect::RepeatPitch),
             FxCmd::Rls => Some(TimeEffect::RollSlower),
             FxCmd::Frz => Some(TimeEffect::Freeze),
             FxCmd::Rnd => Some(TimeEffect::Randomize),
@@ -635,8 +633,7 @@ impl RollerRack {
                     0.1 + 0.9 * (lo / 15.0)
                 }; // gate
             }
-            TimeEffect::RepeatDown | TimeEffect::RepeatUp => {
-                let semis = (hi.max(1.0)).min(12.0);
+            TimeEffect::RepeatPitch => {
                 let beats = match val & 0x0F {
                     0..=2 => 0.5,
                     3..=5 => 0.25,
@@ -644,7 +641,7 @@ impl RollerRack {
                     9..=11 => 1.0,
                     _ => 2.0,
                 };
-                r.param = semis;
+                r.param = hi - 8.0; // semitones per repeat, down or up
                 r.len = spb * beats;
                 r.param2 = 24.0; // max +/- 24 semitones
             }
@@ -830,9 +827,8 @@ impl RollerRack {
                     r.len = (r.len * r.param).round().min(r.param2.round()).max(16.0);
                 }
             }
-            TimeEffect::RepeatDown | TimeEffect::RepeatUp => {
-                let sign = if r.kind == TimeEffect::RepeatUp { 1.0 } else { -1.0 };
-                let semis = (r.k as f64 * r.param).min(r.param2) * sign;
+            TimeEffect::RepeatPitch => {
+                let semis = (r.k as f64 * r.param).clamp(-r.param2, r.param2);
                 let sp = 2.0f64.powf(semis / 12.0);
                 let (ol, or) = self.read_history(w0 + r.seg_t * sp);
                 l = ol;

@@ -59,8 +59,7 @@ pub enum FxCmd {
     Tbl, // TBL xx: trigger table xx
     Tic, // TIC xx: set table tick speed divider
     // --- Pitch & Glide ---
-    Slu, // SLU xx: pitch slide up (Renoise 0Uxx)
-    Sld, // SLD xx: pitch slide down (Renoise 0Dxx)
+    Psl, // PSL xx: pitch slide, up above 0x80 and down below (Renoise 0Uxx/0Dxx)
     Prt, // PRT xx: tone portamento toward target note (Renoise 0Gxx)
     Vib, // VIB xy: vibrato speed x, depth y (Renoise 0Vxy)
     Pit, // PIT xx: instant pitch offset (0x80 = 0)
@@ -90,8 +89,7 @@ pub enum FxCmd {
     Trg, // TRG xx: re-strike Braids exciter without note reset
     // --- Roller Time / History-Buffer Glitch FX (per-track, latched; 00 = off) ---
     Stu, // STU xy: stutter x=div(1:1/4..5:1/64), y=gate/fade
-    Rpd, // RPD xy: repeat pitching down x=semi, y=len
-    Rpu, // RPU xy: repeat pitching up x=semi, y=len
+    Rpt, // RPT xy: repeat, pitching by x-8 semitones each time, y=len (x=8: off)
     Rls, // RLS xy: roll slower x=decel, y=start len
     Frz, // FRZ xy: granular freeze x=size, y=scatter/spread
     Rnd, // RND xy: randomize/shuffle x=step, y=range
@@ -137,8 +135,7 @@ impl FxCmd {
         FxCmd::Tbl,
         FxCmd::Tic,
         // Pitch & Glide
-        FxCmd::Slu,
-        FxCmd::Sld,
+        FxCmd::Psl,
         FxCmd::Prt,
         FxCmd::Vib,
         FxCmd::Pit,
@@ -168,8 +165,7 @@ impl FxCmd {
         FxCmd::Trg,
         // Roller Time Glitch FX
         FxCmd::Stu,
-        FxCmd::Rpd,
-        FxCmd::Rpu,
+        FxCmd::Rpt,
         FxCmd::Rls,
         FxCmd::Frz,
         FxCmd::Rnd,
@@ -214,8 +210,7 @@ impl FxCmd {
             | FxCmd::Tbl
             | FxCmd::Tic => FxCategory::Seq,
 
-            FxCmd::Slu
-            | FxCmd::Sld
+            FxCmd::Psl
             | FxCmd::Prt
             | FxCmd::Vib
             | FxCmd::Pit => FxCategory::Pitch,
@@ -244,8 +239,7 @@ impl FxCmd {
             | FxCmd::Trg => FxCategory::Sound,
 
             FxCmd::Stu
-            | FxCmd::Rpd
-            | FxCmd::Rpu
+            | FxCmd::Rpt
             | FxCmd::Rls
             | FxCmd::Frz
             | FxCmd::Rnd
@@ -356,7 +350,8 @@ impl FxCmd {
             FxCmd::Hop | FxCmd::Grv | FxCmd::Tbl => 0x00,
             FxCmd::Tmp => 0x80,
             FxCmd::Tic => 0x02,
-            FxCmd::Slu | FxCmd::Sld | FxCmd::Prt => 0x10,
+            FxCmd::Psl => 0x90,
+            FxCmd::Prt => 0x10,
             FxCmd::Vib => 0x43,
             FxCmd::Pit | FxCmd::Pan | FxCmd::Flt | FxCmd::Tsl | FxCmd::Csl => 0x80,
             FxCmd::Ofs => 0x40,
@@ -375,7 +370,7 @@ impl FxCmd {
             FxCmd::Trg => 0x01,
             // Roller defaults tuned to sound awesome immediately!
             FxCmd::Stu => 0x30,
-            FxCmd::Rpd | FxCmd::Rpu => 0x23,
+            FxCmd::Rpt => 0xA3,
             FxCmd::Rls => 0x64,
             FxCmd::Frz => 0x48,
             FxCmd::Rnd => 0x46,
@@ -407,8 +402,7 @@ impl FxCmd {
         matches!(
             self,
             FxCmd::Stu
-                | FxCmd::Rpd
-                | FxCmd::Rpu
+                | FxCmd::Rpt
                 | FxCmd::Rls
                 | FxCmd::Frz
                 | FxCmd::Rnd
@@ -452,8 +446,7 @@ impl FxCmd {
             FxCmd::Tmp => "TMP",
             FxCmd::Tbl => "TBL",
             FxCmd::Tic => "TIC",
-            FxCmd::Slu => "SLU",
-            FxCmd::Sld => "SLD",
+            FxCmd::Psl => "PSL",
             FxCmd::Prt => "PRT",
             FxCmd::Vib => "VIB",
             FxCmd::Pit => "PIT",
@@ -479,8 +472,7 @@ impl FxCmd {
             FxCmd::Dec => "DEC",
             FxCmd::Trg => "TRG",
             FxCmd::Stu => "STU",
-            FxCmd::Rpd => "RPD",
-            FxCmd::Rpu => "RPU",
+            FxCmd::Rpt => "RPT",
             FxCmd::Rls => "RLS",
             FxCmd::Frz => "FRZ",
             FxCmd::Rnd => "RND",
@@ -524,8 +516,7 @@ impl FxCmd {
             FxCmd::Tmp => "TMP XX: SET SONG BPM",
             FxCmd::Tbl => "TBL XX: START TABLE XX",
             FxCmd::Tic => "TIC XX: TABLE TICK DIVIDER",
-            FxCmd::Slu => "SLU XX: PITCH SLIDE UP",
-            FxCmd::Sld => "SLD XX: PITCH SLIDE DOWN",
+            FxCmd::Psl => "PSL XX: PITCH SLIDE (80=0)",
             FxCmd::Prt => "PRT XX: PORTAMENTO GLIDE",
             FxCmd::Vib => "VIB XY: VIBRATO SPD X DEP Y",
             FxCmd::Pit => "PIT XX: PITCH OFFSET (80=0)",
@@ -551,8 +542,7 @@ impl FxCmd {
             FxCmd::Dec => "DEC XX: ENVELOPE DECAY",
             FxCmd::Trg => "TRG XX: RE-STRIKE EXCITER",
             FxCmd::Stu => "STU XY: STUT X:1/2..1/2048 Y:GATE (00=OFF)",
-            FxCmd::Rpd => "RPD XY: REPEAT PITCH DN X:SEMI Y:LEN (00=OFF)",
-            FxCmd::Rpu => "RPU XY: REPEAT PITCH UP X:SEMI Y:LEN (00=OFF)",
+            FxCmd::Rpt => "RPT XY: REPEAT PITCH X:DN/UP Y:LEN (80=OFF)",
             FxCmd::Rls => "RLS XY: ROLL SLOWER X:DECEL Y:LEN (00=OFF)",
             FxCmd::Frz => "FRZ XY: FREEZE X:GRAIN Y:SCATTER (00=OFF)",
             FxCmd::Rnd => "RND XY: SHUFFLE X:STEP Y:RANGE (00=OFF)",
@@ -597,8 +587,7 @@ impl FxCmd {
             FxCmd::Tmp => "TEMPO",
             FxCmd::Tbl => "START TABLE",
             FxCmd::Tic => "TABLE SPEED",
-            FxCmd::Slu => "SLIDE UP",
-            FxCmd::Sld => "SLIDE DOWN",
+            FxCmd::Psl => "PITCH SLIDE",
             FxCmd::Prt => "PORTAMENTO",
             FxCmd::Vib => "VIBRATO",
             FxCmd::Pit => "PITCH OFFSET",
@@ -624,8 +613,7 @@ impl FxCmd {
             FxCmd::Dec => "DECAY",
             FxCmd::Trg => "STRIKE AGAIN",
             FxCmd::Stu => "STUTTER",
-            FxCmd::Rpd => "REPEAT PITCH DOWN",
-            FxCmd::Rpu => "REPEAT PITCH UP",
+            FxCmd::Rpt => "REPEAT PITCH",
             FxCmd::Rls => "ROLL SLOWER",
             FxCmd::Frz => "FREEZE",
             FxCmd::Rnd => "SHUFFLE",
@@ -665,8 +653,7 @@ impl FxCmd {
             FxCmd::Vib => ("SPEED", "DEPTH"),
             FxCmd::Vsl => ("UP", "DOWN"),
             FxCmd::Stu => ("RATE", "GATE"),
-            FxCmd::Rpd => ("SEMITONES", "LENGTH"),
-            FxCmd::Rpu => ("SEMITONES", "LENGTH"),
+            FxCmd::Rpt => ("DOWN/UP", "LENGTH"),
             FxCmd::Rls => ("SLOWDOWN", "LENGTH"),
             FxCmd::Frz => ("GRAIN", "SCATTER"),
             FxCmd::Rnd => ("SLICE", "RANGE"),
@@ -703,7 +690,7 @@ impl FxCmd {
             FxCmd::Tmp => "BPM, WRITTEN IN HEX\n80 IS 128 BPM",
             FxCmd::Tbl => "TABLE NUMBER\nFF STOPS THE TABLE",
             FxCmd::Tic => "TICKS PER TABLE STEP",
-            FxCmd::Slu | FxCmd::Sld | FxCmd::Prt => "HIGHER IS FASTER",
+            FxCmd::Prt => "HIGHER IS FASTER",
             FxCmd::Pit => "80 IS NO CHANGE\n4 PER SEMITONE",
             FxCmd::Ofs => "80 IS HALFWAY\nWORKS WITHOUT A NOTE",
             FxCmd::Slc => "SLICE NUMBER\nWORKS WITHOUT A NOTE",
@@ -713,7 +700,7 @@ impl FxCmd {
             FxCmd::Pan => "00 LEFT, FF RIGHT\n80 CENTER",
             FxCmd::Cut => "FF IS FULLY OPEN",
             FxCmd::Res => "FF IS STRONGEST",
-            FxCmd::Flt | FxCmd::Tsl | FxCmd::Csl => "80 IS NO CHANGE\nUP ABOVE, DOWN BELOW",
+            FxCmd::Psl | FxCmd::Flt | FxCmd::Tsl | FxCmd::Csl => "80 IS NO CHANGE\nUP ABOVE, DOWN BELOW",
             FxCmd::Cho | FxCmd::Dly | FxCmd::Rvb => "HOW MUCH TO SEND",
             FxCmd::Shp => "MODEL OR WAVE NUMBER",
             FxCmd::Tmb | FxCmd::Clr => "FROM 00 TO FF",
@@ -728,9 +715,18 @@ impl FxCmd {
         }
     }
 
-    /// Whether the effect stays on until a value of 00 switches it off.
-    pub fn stays_on(self) -> bool {
-        self.help().contains("(00=OFF)")
+    /// For an effect that stays on until it's switched off, the value that does so.
+    pub fn off_val(self) -> Option<u8> {
+        match self {
+            FxCmd::Rpt => Some(0x80),
+            _ => self.help().contains("(00=OFF)").then_some(0),
+        }
+    }
+
+    /// Whether this value switches off an effect that stays on. 00 always does, and RPT is also
+    /// off anywhere its pitch digit is centered.
+    pub fn is_off(self, val: u8) -> bool {
+        self.off_val().is_some() && (val == 0 || (self == FxCmd::Rpt && val >> 4 == 8))
     }
 
     pub fn from_code(s: &str) -> Self {
@@ -768,5 +764,20 @@ impl FxSlot {
 
     pub fn is_empty(self) -> bool {
         self.cmd == FxCmd::None
+    }
+
+    /// Reads a slot from a song file. Up and down used to be separate commands, SLU and SLD for
+    /// slides and RPU and RPD for repeats, so those become the one that replaced them.
+    pub fn from_file(code: &str, val: u8) -> Self {
+        let (semis, len) = ((val >> 4).max(1), val & 0x0F);
+        match code {
+            "SLU" => Self::new(FxCmd::Psl, 0x80 + val.min(0x7F)),
+            "SLD" => Self::new(FxCmd::Psl, 0x80 - val.min(0x80)),
+            "RPU" | "RPD" if val == 0 => Self::new(FxCmd::Rpt, 0x80),
+            "RPU" => Self::new(FxCmd::Rpt, (8 + semis.min(7)) << 4 | len),
+            // Lengths 0 and 1 are the same, and 00 would be off
+            "RPD" => Self::new(FxCmd::Rpt, ((8 - semis.min(8)) << 4 | len).max(1)),
+            _ => Self::new(FxCmd::from_code(code), val),
+        }
     }
 }

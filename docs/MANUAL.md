@@ -65,7 +65,7 @@ Every track has its own playhead that you can bend while the song plays, and eff
 * **`Up/Down`**: Choose a move: `LOOP` the last few steps, `REVERSE` through the pattern, or an effect.
 * **`Left/Right`**: Change its amount. Nothing plays unless you're holding `Edit`, so you can set a move up first. `LOOP` goes from 8 steps down to 1, then to `1/2` and `1/4` of a step. Each move remembers its amount.
 * **`Audition + Up/Down`**: Choose a track.
-* **Hold `Edit`**: Play the move from the next step; let go to send the track home.
+* **Hold `Edit`**: Play the move from the next step; let go to send the track home. `LOOP 1/2`, the 1/32 stutter, waits for the next 1/8 note and repeats the sound that lands there.
 * **While holding `Edit`**: `Left/Right` changes the amount live, so turning `LOOP` down is a roll. `Up/Down` swaps `LOOP` with `REVERSE`, or one effect with another.
 * **`Opt`**: Latch the move so it keeps going hands-free, or release it. After changing the amount of a latched move, press `Opt` to switch to the new one. Pressing `Opt` while holding `Edit` latches what you're playing.
 * **Tap `Audition`**: Add the track to a group, or remove it. Moves are then played on the whole group.
@@ -320,7 +320,9 @@ Hold `Edit` on an effect column to open the picker beside it. `Left/Right` chang
 | `COLOR` | Distortion, flangers, pitch and filter sweeps |
 | `MOVE` | Gates, pan chops, echo and reverb throws, and `FXO` |
 
-Values are hexadecimal. `XX` is one value; `XY` is two, one per digit. Effects marked `00=OFF` stay on until you switch them off, and `FXO` clears them all.
+Values are hexadecimal. `XX` is one value; `XY` is two, one per digit. Effects marked `00=OFF` or `80=OFF` stay on until you switch them off, and `FXO` clears them all.
+
+Some effects go both ways from a center of `80`: higher values go up and lower ones go down, faster or further the more you move away. `PSL 90` slides the pitch up and `PSL 70` slides it down just as fast. For `RPT`, only the first digit does this: each repeat goes up a semitone with `9`, two with `A`, and down a semitone with `7`, two with `6`. `8` is off.
 
 | Command | Value | What it does |
 | --- | --- | --- |
@@ -334,8 +336,7 @@ Values are hexadecimal. `XX` is one value; `XY` is two, one per digit. Effects m
 | `TMP` | `XX` | SET SONG BPM |
 | `TBL` | `XX` | START TABLE XX |
 | `TIC` | `XX` | TABLE TICK DIVIDER |
-| `SLU` | `XX` | PITCH SLIDE UP |
-| `SLD` | `XX` | PITCH SLIDE DOWN |
+| `PSL` | `XX` | PITCH SLIDE (80=0) |
 | `PRT` | `XX` | PORTAMENTO GLIDE |
 | `VIB` | `XY` | VIBRATO SPD X DEP Y |
 | `PIT` | `XX` | PITCH OFFSET (80=0) |
@@ -361,8 +362,7 @@ Values are hexadecimal. `XX` is one value; `XY` is two, one per digit. Effects m
 | `DEC` | `XX` | ENVELOPE DECAY |
 | `TRG` | `XX` | RE-STRIKE EXCITER |
 | `STU` | `XY` | STUT X:1/2..1/2048 Y:GATE (00=OFF) |
-| `RPD` | `XY` | REPEAT PITCH DN X:SEMI Y:LEN (00=OFF) |
-| `RPU` | `XY` | REPEAT PITCH UP X:SEMI Y:LEN (00=OFF) |
+| `RPT` | `XY` | REPEAT PITCH X:DN/UP Y:LEN (80=OFF) |
 | `RLS` | `XY` | ROLL SLOWER X:DECEL Y:LEN (00=OFF) |
 | `FRZ` | `XY` | FREEZE X:GRAIN Y:SCATTER (00=OFF) |
 | `RND` | `XY` | SHUFFLE X:STEP Y:RANGE (00=OFF) |
