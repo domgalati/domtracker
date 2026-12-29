@@ -1,12 +1,13 @@
-//! Per-track stereo voice supporting Braids Macrosynth, Wavsynth, Chiptune, and Renoise Beat-Sync Sampler.
+//! Per-track stereo voice supporting Braids Macrosynth, Wavsynth, Analog, Chiptune, and Renoise Beat-Sync Sampler.
 
 use braids_sys::{MacroOscillator, BLOCK_SIZE};
 use domtracker_core::model::{
-    BeatSyncMode, Instrument, InstrumentKind, Jump, ModDest, Project, SampleBuffer, SamplePlayMode,
+    BeatSyncMode, EnvShape, Instrument, InstrumentKind, Jump, ModDest, OscWave, Project, SampleBuffer, SamplePlayMode,
 };
 
+use crate::analog::AnalogOscs;
 use crate::chip::ChipOsc;
-use crate::components::{AhdEnv, DcBlocker, ModRuntime, StereoSvf};
+use crate::components::{DcBlocker, Envelope, ModRuntime, StereoFilter};
 use crate::wavsynth::WavsynthOsc;
 
 pub struct Voice {
@@ -33,14 +34,15 @@ pub struct Voice {
     braids_pos: usize,
     wavsynth: WavsynthOsc,
     chip: ChipOsc,
+    analog: AnalogOscs,
     sample_pos: f64,
     sample_dir: f64, // +1.0 or -1.0
     /// After a jump: where the sample was, and frames of the crossfade left.
     leaving: Option<(f64, u32)>,
     // Per-voice processing
     dc: DcBlocker,
-    env: AhdEnv,
-    svf: StereoSvf,
+    env: Envelope,
+    filter: StereoFilter,
     mods: [ModRuntime; 2],
 }
 
@@ -68,12 +70,13 @@ impl Voice {
             braids_pos: BLOCK_SIZE,
             wavsynth: WavsynthOsc::default(),
             chip: ChipOsc::default(),
+            analog: AnalogOscs::default(),
             sample_pos: 0.0,
             sample_dir: 1.0,
             leaving: None,
             dc: DcBlocker::new(sample_rate, 15.0),
-            env: AhdEnv::new(sample_rate),
-            svf: StereoSvf::default(),
+            env: Envelope::new(sample_rate),
+            filter: StereoFilter::default(),
             mods: [ModRuntime::new(sample_rate), ModRuntime::new(sample_rate)],
         }
     }
@@ -111,8 +114,7 @@ impl Voice {
         self.reverb_override = None;
         self.beat_sync_override = beat_sync_lines;
 
-        self.env
-            .trigger(inst.env_attack, inst.env_hold, inst.env_decay, self.sample_rate);
+        self.env.trigger(inst.env(), self.sample_rate);
         for i in 0..2 {
             self.mods[i].trigger(inst.mods[i], self.sample_rate);
         }
@@ -131,6 +133,7 @@ impl Voice {
             InstrumentKind::Chiptune => {
                 self.chip.reset(inst.shape);
             }
+            InstrumentKind::Analog => {} // runs on from the last note
             InstrumentKind::Sampler => {
                 if let Some(slot) = inst.sample_slot {
                     if let Some(buf) = project.samples.get(slot as usize) {
@@ -156,8 +159,18 @@ impl Voice {
         }
     }
 
-    pub fn note_off(&mut self) {
+    pub fn note_off(&mut self, project: &Project) {
         self.env.release();
+        // With no fade to shape, leave the modulators alone rather than jolt the last few ms
+        if project.instruments[self.instrument_id].env_release > 0 {
+            for m in &mut self.mods {
+                m.release();
+            }
+        }
+    }
+
+    pub fn note_cut(&mut self) {
+        self.env.cut();
     }
 
     pub fn set_pitch(&mut self, note: f32) {
@@ -206,14 +219,12 @@ impl Voice {
 
     pub fn set_attack(&mut self, project: &Project, attack: u8) {
         let inst = &project.instruments[self.instrument_id];
-        self.env
-            .trigger(attack, inst.env_hold, inst.env_decay, self.sample_rate);
+        self.env.trigger(EnvShape { attack, ..inst.env() }, self.sample_rate);
     }
 
     pub fn set_decay(&mut self, project: &Project, decay: u8) {
         let inst = &project.instruments[self.instrument_id];
-        self.env
-            .trigger(inst.env_attack, inst.env_hold, decay, self.sample_rate);
+        self.env.trigger(EnvShape { decay, ..inst.env() }, self.sample_rate);
     }
 
     pub fn strike(&mut self) {
@@ -332,6 +343,14 @@ impl Voice {
                 let s = self.wavsynth.next(shape, freq, timbre, color, sr_f);
                 (s, s)
             }
+            InstrumentKind::Analog => {
+                let mut oscs = inst.oscs;
+                if let Some(wave) = self.shape_override {
+                    oscs[0].wave = OscWave::from_index(wave);
+                }
+                let s = self.analog.next(&oscs, midi, timbre, color, sr_f);
+                (s, s)
+            }
             InstrumentKind::Chiptune => {
                 let freq = 440.0 * 2.0f32.powf((midi - 69.0) / 12.0);
                 let s = self.chip.next(shape, freq, timbre, color, sr_f);
@@ -351,7 +370,7 @@ impl Voice {
         let res =
             (self.res_override.unwrap_or(inst.resonance as f32 / 255.0) + mod_res).clamp(0.0, 1.0);
         let (flt_l, flt_r) = self
-            .svf
+            .filter
             .process(inst.filter_mode, cutoff, res, sr_f, raw_l, raw_r);
 
         // Volume & equal-power pan

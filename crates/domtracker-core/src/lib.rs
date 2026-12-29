@@ -100,7 +100,11 @@ mod tests {
         p.instruments[3].play_mode = super::model::SamplePlayMode::PingPong;
         p.instruments[3].set_slice_starts(vec![0, 0x1234, 0x1_0000]);
         p.instruments[1].transpose = -7;
+        (p.instruments[1].env_sustain, p.instruments[1].env_release) = (0x80, 0x90);
+        (p.instruments[1].mods[1].sustain, p.instruments[1].mods[1].release) = (0x11, 0x22);
         p.instruments[1].default_table = 0x0A;
+        p.instruments[2].oscs[1] =
+            super::model::Osc { wave: super::model::OscWave::Noise, level: 0x12, tune: -24, fine: 33 };
         p.grooves[2].steps[0] = 8;
         p.mixer.track_volume[4] = 0x33;
         p.mixer.delay_time = 5;
@@ -142,7 +146,7 @@ mod tests {
         use crate::model::InstrumentKind;
         let mut p = crate::model::Project::default();
         let mut kind = InstrumentKind::None;
-        for i in 0..5 {
+        for i in 0..6 {
             p.instruments[i].kind = kind;
             p.instruments[i].shape = 5;
             kind = kind.step(1);
@@ -152,7 +156,7 @@ mod tests {
         crate::io::save_project(&p, &path).unwrap();
         let q = crate::io::load_project(&path).unwrap();
         let _ = std::fs::remove_file(&path);
-        for i in 1..5 {
+        for i in 1..6 {
             assert_eq!(q.instruments[i].kind, p.instruments[i].kind);
             assert_eq!(q.instruments[i].shape, 5);
         }
@@ -661,5 +665,55 @@ mod tests {
         seq.start_song(&p, 0, &mut Vec::new());
         run_steps(&mut seq, &p, 4);
         assert_eq!((seq.playhead(0).phrase, seq.playhead(0).phrase_row), (1, 0));
+    }
+
+    #[test]
+    fn a_table_brings_the_pitch_back_to_the_note() {
+        use super::fx::FxSlot;
+        let mut p = Project::default();
+        p.instruments[0].kind = super::model::InstrumentKind::Wavsynth;
+        p.instruments[0].default_table = 0;
+        (p.phrases[0].rows[0].note, p.phrases[0].rows[0].instrument) = (60, 0);
+        for (row, trn) in p.tables[0].rows.iter_mut().zip([0, 4, 7]) {
+            row.transpose = trn;
+        }
+        p.tables[0].rows[2].fx[0] = FxSlot { cmd: FxCmd::Hop, val: 0 };
+        let pitches = |p: &Project| -> Vec<f32> {
+            let (mut seq, mut ev) = (Sequencer::new(48000), Vec::new());
+            seq.start_phrase(p, 0, 0, &mut ev);
+            ev.extend(run_steps(&mut seq, p, 2));
+            ev.iter()
+                .filter_map(|e| match *e {
+                    SeqEvent::NoteOn { note, .. } | SeqEvent::SetPitch { note, .. } => Some(note),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(pitches(&p)[..7], [60.0, 64.0, 67.0, 60.0, 64.0, 67.0, 60.0]);
+
+        // Switching the table off part-way through a chord does too
+        p.phrases[0].rows[1].fx[0] = FxSlot { cmd: FxCmd::Tbl, val: 0xFF };
+        p.tables[0].rows[2].fx[0].val = 2;
+        assert_eq!(pitches(&p).last(), Some(&60.0));
+    }
+
+    #[test]
+    fn every_filter_survives_a_save() {
+        use super::model::FilterMode;
+        let mut p = create_demo_project(44100);
+        let mut mode = FilterMode::Off;
+        for i in 0..6 {
+            p.instruments[i].kind = super::model::InstrumentKind::Wavsynth;
+            p.instruments[i].filter_mode = mode;
+            mode = mode.step(1);
+        }
+        assert_eq!(mode, FilterMode::Off, "cover every filter");
+        let tmp = std::env::temp_dir().join("domtracker_test_filters.dtr");
+        save_project(&p, &tmp).unwrap();
+        let l = load_project(&tmp).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        for i in 0..6 {
+            assert_eq!(l.instruments[i].filter_mode, p.instruments[i].filter_mode);
+        }
     }
 }

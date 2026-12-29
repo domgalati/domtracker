@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use domtracker_core::fx::{FxCategory, FxCmd, FxSlot};
 use domtracker_core::model::{
-    InstrumentKind, Jump, Project, CHAIN_STEPS, EMPTY_U8, INSTRUMENT_COUNT, NOTE_OFF, PHRASE_STEPS,
+    Instrument, InstrumentKind, Jump, Project, CHAIN_STEPS, EMPTY_U8, INSTRUMENT_COUNT, NOTE_OFF, PHRASE_STEPS,
     TABLE_STEPS, TRACK_COUNT,
 };
 use domtracker_core::perform::{Bend, LiveFx};
@@ -14,6 +14,8 @@ use crate::edit::{Clipboard, Confirm, History, Selection};
 use crate::font::FontId;
 use crate::framebuffer::{Color, Theme, ThemeId};
 use crate::lab::{LabRow, LabState};
+use crate::mods::MOD_ROWS;
+use crate::oscs::OSC_ROWS;
 use crate::perform::PerformState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +75,17 @@ impl Screen {
             Screen::Lab => "LAB",
         }
     }
+}
+
+/// Pages of the INST screen, top to bottom, with the cursor's row on the extra ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InstPage {
+    /// The oscillators, which only ANALOG instruments have
+    Osc(usize),
+    /// Everything else; its row is `inst_row`
+    #[default]
+    Main,
+    Mod(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -291,6 +304,7 @@ pub struct UiState {
     // Instrument view
     pub inst_id: u8,
     pub inst_row: usize,
+    pub inst_page: InstPage,
     // Table view
     pub table_id: u8,
     pub table_row: usize,
@@ -491,6 +505,7 @@ impl Default for UiState {
             phrase_col: 0,
             inst_id: 0,
             inst_row: 0,
+            inst_page: InstPage::Main,
             table_id: 0,
             table_row: 0,
             table_col: 0,
@@ -1102,10 +1117,14 @@ impl UiState {
                 self.open_fx_picker(project, true, (self.table_col - 2) / 2);
                 return UiAction::None;
             }
-            if self.screen == Screen::Instrument
-                && self.inst_row == 1
-                && project.instruments[self.inst_id as usize].kind == InstrumentKind::Sampler
-            {
+            let inst = &project.instruments[self.inst_id as usize];
+            let on_source =
+                self.screen == Screen::Instrument && self.page(inst) == InstPage::Main && self.inst_row == 1;
+            if on_source && inst.kind == InstrumentKind::Analog {
+                self.inst_page = InstPage::Osc(0);
+                return UiAction::None;
+            }
+            if on_source && inst.kind == InstrumentKind::Sampler {
                 let start_dir = project.instruments[self.inst_id as usize]
                     .sample_path
                     .as_deref()
@@ -1254,9 +1273,22 @@ impl UiState {
         UiAction::None
     }
 
-    /// Index of the TABLE row, which is always last on the Instrument screen.
+    /// The page showing for `inst`. The cursor may have come from one that `inst` doesn't have.
+    pub(crate) fn page(&self, inst: &Instrument) -> InstPage {
+        match self.inst_page {
+            InstPage::Osc(_) if inst.kind != InstrumentKind::Analog => InstPage::Main,
+            page => page,
+        }
+    }
+
+    /// Index of the ATTACK row on the Instrument screen. From there down, every kind has the same rows.
+    pub(crate) fn inst_shared_row(kind: InstrumentKind) -> usize {
+        if kind == InstrumentKind::Sampler { 6 } else { 5 }
+    }
+
+    /// Index of the TABLE row, the last on the Instrument screen's main page.
     pub(crate) fn inst_table_row(kind: InstrumentKind) -> usize {
-        if kind == InstrumentKind::Sampler { 17 } else { 16 }
+        Self::inst_shared_row(kind) + 13
     }
 
     fn move_cursor(&mut self, dx: i32, dy: i32, project: &Project) {
@@ -1277,8 +1309,31 @@ impl UiState {
                 if dx != 0 {
                     self.inst_id = (self.inst_id as i32 + dx).rem_euclid(INSTRUMENT_COUNT as i32) as u8;
                 }
-                let max_row = Self::inst_table_row(project.instruments[self.inst_id as usize].kind);
-                self.inst_row = (self.inst_row as i32 + dy).clamp(0, max_row as i32) as usize;
+                let inst = &project.instruments[self.inst_id as usize];
+                let max_row = Self::inst_table_row(inst.kind);
+                let moved = |r: usize, last: usize| (r as i32 + dy).clamp(0, last as i32) as usize;
+                // Going past either end of a page carries on to the next
+                match self.page(inst) {
+                    InstPage::Osc(r) if dy > 0 && r + 1 >= OSC_ROWS => {
+                        (self.inst_page, self.inst_row) = (InstPage::Main, 0);
+                    }
+                    InstPage::Osc(r) => self.inst_page = InstPage::Osc(moved(r, OSC_ROWS - 1)),
+                    InstPage::Main if dy > 0 && self.inst_row >= max_row => {
+                        self.inst_page = InstPage::Mod(0);
+                    }
+                    InstPage::Main
+                        if dy < 0 && self.inst_row == 0 && inst.kind == InstrumentKind::Analog =>
+                    {
+                        self.inst_page = InstPage::Osc(OSC_ROWS - 1);
+                    }
+                    InstPage::Main => {
+                        (self.inst_page, self.inst_row) = (InstPage::Main, moved(self.inst_row, max_row));
+                    }
+                    InstPage::Mod(0) if dy < 0 => {
+                        (self.inst_page, self.inst_row) = (InstPage::Main, max_row);
+                    }
+                    InstPage::Mod(r) => self.inst_page = InstPage::Mod(moved(r, MOD_ROWS - 1)),
+                }
             }
             Screen::Table => {
                 self.table_col = (self.table_col as i32 + dx).clamp(0, 7) as usize;
@@ -1394,8 +1449,8 @@ impl UiState {
                 }
             }
             Screen::Instrument => {
-                let kind = project.instruments[self.inst_id as usize].kind;
-                if self.inst_row == Self::inst_table_row(kind) {
+                let inst = &project.instruments[self.inst_id as usize];
+                if self.page(inst) == InstPage::Main && self.inst_row == Self::inst_table_row(inst.kind) {
                     let free = project.next_unused_table().unwrap_or(0);
                     let inst = &mut project.instruments[self.inst_id as usize];
                     if inst.default_table == EMPTY_U8 {
@@ -1537,7 +1592,8 @@ impl UiState {
             }
             Screen::Instrument => {
                 let inst = &mut project.instruments[self.inst_id as usize];
-                if self.inst_row == Self::inst_table_row(inst.kind) {
+                let page = self.page(inst);
+                if page == InstPage::Main && self.inst_row == Self::inst_table_row(inst.kind) {
                     // Below table 00 is "no table".
                     let cur = if inst.default_table == EMPTY_U8 { -1 } else { inst.default_table as i32 };
                     let next = (cur + step).clamp(-1, 0xFE);
@@ -1547,7 +1603,29 @@ impl UiState {
                 let adj_u8 = |v: &mut u8| {
                     *v = (*v as i32 + step).clamp(0, 255) as u8;
                 };
-                if inst.kind == InstrumentKind::Sampler {
+                let shared = Self::inst_shared_row(inst.kind);
+                if let InstPage::Mod(at) = page {
+                    Self::mod_adjust(inst, at, sign, step);
+                } else if let InstPage::Osc(at) = page {
+                    Self::osc_adjust(inst, at, sign, coarse);
+                } else if self.inst_row >= shared {
+                    match self.inst_row - shared {
+                        0 => adj_u8(&mut inst.env_attack),
+                        1 => adj_u8(&mut inst.env_hold),
+                        2 => adj_u8(&mut inst.env_decay),
+                        3 => adj_u8(&mut inst.env_sustain),
+                        4 => adj_u8(&mut inst.env_release),
+                        5 => inst.filter_mode = inst.filter_mode.step(sign),
+                        6 => adj_u8(&mut inst.cutoff),
+                        7 => adj_u8(&mut inst.resonance),
+                        8 => adj_u8(&mut inst.volume),
+                        9 => adj_u8(&mut inst.pan),
+                        10 => adj_u8(&mut inst.chorus_send),
+                        11 => adj_u8(&mut inst.delay_send),
+                        12 => adj_u8(&mut inst.reverb_send),
+                        _ => {}
+                    }
+                } else if inst.kind == InstrumentKind::Sampler {
                     match self.inst_row {
                         0 => inst.kind = inst.kind.step(sign),
                         1 => {
@@ -1563,17 +1641,6 @@ impl UiState {
                             inst.set_equal_slices((inst.slices as i32 + d).max(0) as usize);
                         }
                         5 => inst.play_mode = inst.play_mode.step(sign),
-                        6 => adj_u8(&mut inst.env_attack),
-                        7 => adj_u8(&mut inst.env_hold),
-                        8 => adj_u8(&mut inst.env_decay),
-                        9 => inst.filter_mode = inst.filter_mode.step(sign),
-                        10 => adj_u8(&mut inst.cutoff),
-                        11 => adj_u8(&mut inst.resonance),
-                        12 => adj_u8(&mut inst.volume),
-                        13 => adj_u8(&mut inst.pan),
-                        14 => adj_u8(&mut inst.chorus_send),
-                        15 => adj_u8(&mut inst.delay_send),
-                        16 => adj_u8(&mut inst.reverb_send),
                         _ => {}
                     }
                 } else {
@@ -1605,17 +1672,6 @@ impl UiState {
                         2 => adj_u8(&mut inst.timbre),
                         3 => adj_u8(&mut inst.color),
                         4 => inst.transpose = (inst.transpose as i32 + sign).clamp(-48, 48) as i8,
-                        5 => adj_u8(&mut inst.env_attack),
-                        6 => adj_u8(&mut inst.env_hold),
-                        7 => adj_u8(&mut inst.env_decay),
-                        8 => inst.filter_mode = inst.filter_mode.step(sign),
-                        9 => adj_u8(&mut inst.cutoff),
-                        10 => adj_u8(&mut inst.resonance),
-                        11 => adj_u8(&mut inst.volume),
-                        12 => adj_u8(&mut inst.pan),
-                        13 => adj_u8(&mut inst.chorus_send),
-                        14 => adj_u8(&mut inst.delay_send),
-                        15 => adj_u8(&mut inst.reverb_send),
                         _ => {}
                     }
                 }
@@ -1768,7 +1824,12 @@ impl UiState {
             }
             Screen::Instrument => {
                 let inst = &mut project.instruments[self.inst_id as usize];
-                if self.inst_row == Self::inst_table_row(inst.kind) {
+                let page = self.page(inst);
+                if let InstPage::Mod(at) = page {
+                    Self::mod_clear(inst, at);
+                } else if let InstPage::Osc(at) = page {
+                    Self::osc_clear(inst, at);
+                } else if self.inst_row == Self::inst_table_row(inst.kind) {
                     inst.default_table = EMPTY_U8;
                 }
             }

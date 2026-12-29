@@ -200,6 +200,7 @@ pub enum InstrumentKind {
     Wavsynth,   // Pure Rust chiptune/analog wave synth
     Chiptune,   // NES and Game Boy sound channels
     Sampler,    // WAV sampler with Renoise-style Beat Sync
+    Analog,     // Three oscillators and a sub, for pads and basses
 }
 
 impl InstrumentKind {
@@ -210,14 +211,16 @@ impl InstrumentKind {
             InstrumentKind::Wavsynth => "WAVSYNTH",
             InstrumentKind::Chiptune => "CHIPTUNE",
             InstrumentKind::Sampler => "SAMPLER",
+            InstrumentKind::Analog => "ANALOG",
         }
     }
 
     pub fn step(self, delta: i32) -> Self {
-        const ALL: [InstrumentKind; 5] = [
+        const ALL: [InstrumentKind; 6] = [
             InstrumentKind::None,
             InstrumentKind::Macrosynth,
             InstrumentKind::Wavsynth,
+            InstrumentKind::Analog,
             InstrumentKind::Chiptune,
             InstrumentKind::Sampler,
         ];
@@ -227,10 +230,62 @@ impl InstrumentKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OscWave {
+    #[default]
+    Saw,
+    Pulse,
+    Sine,
+    Noise,
+}
+
+impl OscWave {
+    const ALL: [OscWave; 4] = [OscWave::Saw, OscWave::Pulse, OscWave::Sine, OscWave::Noise];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            OscWave::Saw => "SAW",
+            OscWave::Pulse => "PULSE",
+            OscWave::Sine => "SINE",
+            OscWave::Noise => "NOISE",
+        }
+    }
+
+    /// The wave with this number, going round again past the last.
+    pub fn from_index(i: u8) -> Self {
+        Self::ALL[i as usize % Self::ALL.len()]
+    }
+
+    pub fn step(self, delta: i32) -> Self {
+        Self::from_index((self as i32 + delta).rem_euclid(Self::ALL.len() as i32) as u8)
+    }
+}
+
+/// One of an Analog instrument's oscillators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Osc {
+    pub wave: OscWave,
+    pub level: u8, // 0 = off
+    pub tune: i8,  // semitones
+    pub fine: i8,  // cents
+}
+
+impl Osc {
+    pub const MAX_TUNE: i8 = 36;
+    pub const MAX_FINE: i8 = 50;
+    /// A saw and a slightly sharp pulse. The third is off but ready to thicken them.
+    pub const DEFAULT: [Osc; 3] = [
+        Osc { wave: OscWave::Saw, level: 0xC0, tune: 0, fine: 0 },
+        Osc { wave: OscWave::Pulse, level: 0x90, tune: 0, fine: 7 },
+        Osc { wave: OscWave::Saw, level: 0x00, tune: 0, fine: -7 },
+    ];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FilterMode {
     #[default]
     Off,
     LowPass,
+    LowPass24,
     HighPass,
     BandPass,
     LpHp,
@@ -241,6 +296,7 @@ impl FilterMode {
         match self {
             FilterMode::Off => "OFF",
             FilterMode::LowPass => "LOWPASS",
+            FilterMode::LowPass24 => "LP 24DB",
             FilterMode::HighPass => "HIGHPASS",
             FilterMode::BandPass => "BANDPASS",
             FilterMode::LpHp => "LP+HP",
@@ -248,9 +304,10 @@ impl FilterMode {
     }
 
     pub fn step(self, delta: i32) -> Self {
-        const ALL: [FilterMode; 5] = [
+        const ALL: [FilterMode; 6] = [
             FilterMode::Off,
             FilterMode::LowPass,
+            FilterMode::LowPass24,
             FilterMode::HighPass,
             FilterMode::BandPass,
             FilterMode::LpHp,
@@ -325,7 +382,7 @@ impl BeatSyncMode {
 pub enum ModKind {
     #[default]
     Off,
-    AhdEnv,
+    Envelope,
     LfoSine,
     LfoTri,
     LfoRampDown,
@@ -336,7 +393,7 @@ impl ModKind {
     pub fn name(self) -> &'static str {
         match self {
             ModKind::Off => "OFF",
-            ModKind::AhdEnv => "AHD ENV",
+            ModKind::Envelope => "ENVELOPE",
             ModKind::LfoSine => "LFO SIN",
             ModKind::LfoTri => "LFO TRI",
             ModKind::LfoRampDown => "LFO RMP",
@@ -347,7 +404,7 @@ impl ModKind {
     pub fn step(self, delta: i32) -> Self {
         const ALL: [ModKind; 6] = [
             ModKind::Off,
-            ModKind::AhdEnv,
+            ModKind::Envelope,
             ModKind::LfoSine,
             ModKind::LfoTri,
             ModKind::LfoRampDown,
@@ -401,6 +458,19 @@ impl ModDest {
     }
 }
 
+/// Settings of an envelope, each 0..=255.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EnvShape {
+    pub attack: u8,
+    pub hold: u8,
+    /// 0xFF never decays, whatever the sustain level.
+    pub decay: u8,
+    /// Level the decay settles at until a note-off. 0 fades to silence.
+    pub sustain: u8,
+    /// Fade after a note-off. 0 stops at once, without a click.
+    pub release: u8,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Modulator {
     pub kind: ModKind,
@@ -408,16 +478,48 @@ pub struct Modulator {
     pub amount: i8,   // -127..=127
     pub rate: u8,     // LFO rate or Env attack (0..=255)
     pub decay: u8,    // Env decay (0..=255)
+    pub sustain: u8,  // Env sustain level (0..=255)
+    pub release: u8,  // Env release (0..=255)
+}
+
+impl Modulator {
+    const ENV_ATTACK: u8 = 0x00;
+    const LFO_RATE: u8 = 0x50;
+
+    pub fn env(&self) -> EnvShape {
+        EnvShape {
+            attack: self.rate,
+            hold: 0,
+            decay: self.decay,
+            sustain: self.sustain,
+            release: self.release,
+        }
+    }
+
+    /// Changes the kind. One that was never set up starts with settings you can hear.
+    pub fn step_kind(&mut self, delta: i32) {
+        if *self == Self::default() {
+            (self.dest, self.amount, self.decay) = (ModDest::Cutoff, 0x40, 0x60);
+        }
+        self.kind = self.kind.step(delta);
+        // An envelope's attack and an LFO's rate share a field, so an untouched one follows the kind
+        if self.rate == Self::ENV_ATTACK || self.rate == Self::LFO_RATE {
+            let lfo = !matches!(self.kind, ModKind::Off | ModKind::Envelope);
+            self.rate = if lfo { Self::LFO_RATE } else { Self::ENV_ATTACK };
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Instrument {
     pub name: String,
     pub kind: InstrumentKind,
-    // Synth parameters (Macrosynth / Wavsynth / Chiptune)
+    // Synth parameters (Macrosynth / Wavsynth / Chiptune; Analog uses timbre as its pulse width
+    // and color as its sub level)
     pub shape: u8,    // 0..47 for Braids; 0..7 for Wavsynth and Chiptune
     pub timbre: u8,   // 0..=255
     pub color: u8,    // 0..=255
+    pub oscs: [Osc; 3], // Analog only
     // Sampler parameters
     pub sample_slot: Option<u16>,
     pub sample_name: String,
@@ -438,6 +540,8 @@ pub struct Instrument {
     pub env_attack: u8,  // 0..=255
     pub env_hold: u8,    // 0..=255
     pub env_decay: u8,   // 0..=255 (0xFF = sustain until note off / next note)
+    pub env_sustain: u8, // 0..=255 (0 = fade to silence)
+    pub env_release: u8, // 0..=255 (0 = stop at once)
     pub filter_mode: FilterMode,
     pub cutoff: u8,      // 0..=255
     pub resonance: u8,   // 0..=255
@@ -459,6 +563,7 @@ impl Default for Instrument {
             shape: 0,
             timbre: 0x80,
             color: 0x80,
+            oscs: Osc::DEFAULT,
             sample_slot: None,
             sample_name: String::new(),
             sample_path: None,
@@ -476,6 +581,8 @@ impl Default for Instrument {
             env_attack: 0x02,
             env_hold: 0x10,
             env_decay: 0x90,
+            env_sustain: 0x00,
+            env_release: 0x00,
             filter_mode: FilterMode::LowPass,
             cutoff: 0xFF,
             resonance: 0x00,
@@ -487,6 +594,19 @@ impl Default for Instrument {
             reverb_send: 0x00,
             default_table: EMPTY_U8,
             mods: [Modulator::default(); 2],
+        }
+    }
+}
+
+impl Instrument {
+    /// The volume envelope.
+    pub fn env(&self) -> EnvShape {
+        EnvShape {
+            attack: self.env_attack,
+            hold: self.env_hold,
+            decay: self.env_decay,
+            sustain: self.env_sustain,
+            release: self.env_release,
         }
     }
 }

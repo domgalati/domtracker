@@ -5,10 +5,10 @@ use std::collections::VecDeque;
 
 use domtracker_core::fx::{FxCmd, FxSlot};
 use domtracker_core::model::{
-    Project, CHAIN_STEPS, EMPTY_U8, PHRASE_STEPS, SONG_ROWS, TABLE_COUNT, TABLE_STEPS, TRACK_COUNT,
+    InstrumentKind, Project, CHAIN_STEPS, EMPTY_U8, PHRASE_STEPS, SONG_ROWS, TABLE_COUNT, TABLE_STEPS, TRACK_COUNT,
 };
 
-use crate::state::{Button, Screen, UiAction, UiState};
+use crate::state::{Button, InstPage, Screen, UiAction, UiState};
 
 const UNDO_LIMIT: usize = 64;
 /// How long Edit must be held to accept a dialog that discards work.
@@ -371,6 +371,15 @@ impl UiState {
             Screen::Instrument => {
                 let n = project.instruments.len() as i32;
                 self.inst_id = (self.inst_id as i32 + dx * 16).rem_euclid(n) as u8;
+                let inst = &project.instruments[self.inst_id as usize];
+                match (dy, self.page(inst)) {
+                    (1, InstPage::Main) => self.inst_page = InstPage::Mod(0),
+                    (-1, InstPage::Main) if inst.kind == InstrumentKind::Analog => {
+                        self.inst_page = InstPage::Osc(0);
+                    }
+                    (1, InstPage::Osc(_)) | (-1, InstPage::Mod(_)) => self.inst_page = InstPage::Main,
+                    _ => {}
+                }
             }
             Screen::Table => {
                 self.table_id =

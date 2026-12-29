@@ -1,3 +1,4 @@
+pub mod analog;
 pub mod chip;
 pub mod components;
 pub mod engine;
@@ -321,5 +322,57 @@ mod tests {
         let want = play(&cut, None);
         assert!(heard.iter().zip(&want).all(|(a, b)| (a - b).abs() < 0.02));
         assert!(play(&project, None) != heard);
+    }
+
+    #[test]
+    fn note_offs_fade_kills_cut_and_auditions_end_when_let_go() {
+        use domtracker_core::fx::{FxCmd, FxSlot};
+        use domtracker_core::model::{Project, NOTE_OFF};
+        let mut p = create_demo_project(44100);
+        (p.instruments[2].env_decay, p.instruments[2].env_sustain) = (0x40, 0xC0);
+        p.instruments[2].env_release = 0xA0;
+        (p.instruments[2].chorus_send, p.instruments[2].delay_send, p.instruments[2].reverb_send) = (0, 0, 0);
+        // Nothing but one held note, so whatever ends it is all we hear
+        for row in &mut p.phrases[9].rows {
+            *row = Default::default();
+        }
+        (p.phrases[9].rows[0].note, p.phrases[9].rows[0].instrument) = (60, 2);
+        let peak = |engine: &mut AudioEngine, p: &Project, secs: f32| {
+            let mut out = vec![0.0f32; (secs * 44100.0) as usize * 2];
+            engine.render(p, &mut out);
+            out.iter().fold(0.0f32, |a, s| a.max(s.abs()))
+        };
+        let ending = |p: &Project| {
+            let mut engine = AudioEngine::new(44100);
+            engine.start_phrase(p, 0, 9);
+            let step = 60.0 / p.bpm / 4.0;
+            let held = peak(&mut engine, p, step * 3.9);
+            peak(&mut engine, p, step * 0.6);
+            (held, peak(&mut engine, p, step))
+        };
+        let (held, after) = ending(&p);
+        assert!(after > held * 0.5, "sustains: {held} then {after}");
+        let mut off = p.clone();
+        off.phrases[9].rows[4].note = NOTE_OFF;
+        let fading = ending(&off).1;
+        assert!(fading > 0.01 && fading < after, "{fading} against {after} while held");
+        let mut kill = p.clone();
+        kill.phrases[9].rows[4].fx[0] = FxSlot { cmd: FxCmd::Kil, val: 0 };
+        assert!(ending(&kill).1 < 0.001);
+
+        // An audition holds, then goes when let go
+        let mut engine = AudioEngine::new(44100);
+        engine.audition_note(&p, 0, 2, 60, None);
+        peak(&mut engine, &p, 3.0);
+        assert!(peak(&mut engine, &p, 1.0) > 0.01);
+        engine.release_audition(&p);
+        peak(&mut engine, &p, 5.0);
+        assert!(peak(&mut engine, &p, 0.5) < 0.001);
+        // ...unless the song has since played a note over it
+        engine.audition_note(&p, 0, 2, 60, None);
+        engine.start_phrase(&p, 0, 9);
+        engine.release_audition(&p);
+        peak(&mut engine, &p, 0.2);
+        assert!(peak(&mut engine, &p, 0.1) > 0.01);
     }
 }

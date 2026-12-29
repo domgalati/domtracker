@@ -319,7 +319,7 @@ impl Sounding {
         for ev in events {
             match *ev {
                 SeqEvent::NoteOn { .. } | SeqEvent::SampleResume { .. } => self.note_on = true,
-                SeqEvent::NoteOff { .. } => self.note_on = false,
+                SeqEvent::NoteOff { .. } | SeqEvent::NoteCut { .. } => self.note_on = false,
                 SeqEvent::RollerFx { cmd: FxCmd::Fxo, .. } => {
                     self.time = None;
                     self.colour = [0; Self::SLOTS];

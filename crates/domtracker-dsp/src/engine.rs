@@ -23,6 +23,8 @@ pub struct AudioEngine {
     beat_pos: f64,
     preview_buf: Option<SampleBuffer>,
     preview_pos: f64,
+    /// Track of an auditioned note that lasts until it's let go.
+    auditioned: Option<usize>,
     /// Smoothed 0..1 mute/solo gain per track, applied after the Roller racks.
     mute_gain: [f32; TRACK_COUNT],
     pub track_peaks: [f32; TRACK_COUNT],
@@ -53,6 +55,7 @@ impl AudioEngine {
             beat_pos: 0.0,
             preview_buf: None,
             preview_pos: 0.0,
+            auditioned: None,
             mute_gain: [1.0; TRACK_COUNT],
             track_peaks: [0.0; TRACK_COUNT],
             scope: [0.0; SCOPE_LEN],
@@ -126,6 +129,16 @@ impl AudioEngine {
     ) {
         let t = track.min(TRACK_COUNT - 1);
         self.voices[t].note_on(project, instrument, note as f32, 0.85, jump, None, None);
+        let sustains = project.instruments.get(instrument as usize).is_some_and(|i| i.env_sustain > 0);
+        self.auditioned = sustains.then_some(t);
+    }
+
+    /// Lets go of an auditioned note, which would otherwise sustain for ever. Without a sustain
+    /// level it plays out on its own, as does a note the song has since played over it.
+    pub fn release_audition(&mut self, project: &Project) {
+        if let Some(t) = self.auditioned.take() {
+            self.voices[t].note_off(project);
+        }
     }
 
     pub fn preview_sample(&mut self, buf: SampleBuffer) {
@@ -141,6 +154,9 @@ impl AudioEngine {
     fn dispatch_events(&mut self, project: &Project) {
         let bpm = self.sequencer.bpm.max(40.0);
         for ev in self.events.drain(..) {
+            if let SeqEvent::NoteOn { track, .. } | SeqEvent::SampleResume { track, .. } = ev {
+                self.auditioned = self.auditioned.filter(|&t| t != track);
+            }
             match ev {
                 SeqEvent::NoteOn {
                     track,
@@ -184,7 +200,8 @@ impl AudioEngine {
                 SeqEvent::SampleJump { track, jump } => {
                     self.voices[track].sample_jump(project, jump)
                 }
-                SeqEvent::NoteOff { track } => self.voices[track].note_off(),
+                SeqEvent::NoteOff { track } => self.voices[track].note_off(project),
+                SeqEvent::NoteCut { track } => self.voices[track].note_cut(),
                 SeqEvent::SetPitch { track, note } => self.voices[track].set_pitch(note),
                 SeqEvent::SetVolume { track, volume } => self.voices[track].set_volume(volume),
                 SeqEvent::SetPan { track, pan } => self.voices[track].set_pan(pan),

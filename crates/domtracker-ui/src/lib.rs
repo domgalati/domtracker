@@ -3,6 +3,8 @@ pub mod font;
 pub mod framebuffer;
 pub mod lab;
 pub mod map;
+mod mods;
+mod oscs;
 pub mod perform;
 pub mod render;
 pub mod settings;
@@ -18,7 +20,7 @@ mod tests {
 
     use crate::framebuffer::Framebuffer;
     use crate::lab::LabRow;
-    use crate::state::{Button, Screen, UiState};
+    use crate::state::{Button, InstPage, Screen, UiState};
 
     #[test]
     fn shift_dpad_navigates_entire_m8_screen_map_and_renders() {
@@ -373,7 +375,7 @@ mod tests {
         // Assign a table to an instrument, then open that table
         ui.screen = Screen::Instrument;
         ui.inst_id = 0;
-        for _ in 0..30 {
+        for _ in 0..18 {
             tap(&mut ui, &mut p, &[Button::Down]);
         }
         tap(&mut ui, &mut p, &[Button::Edit, Button::Up]);
@@ -481,8 +483,17 @@ mod tests {
                 ui.lab.row = row;
                 check(&mut ui);
             }
-            ui.inst_row = 17; // a sampler's TABLE row
+            ui.inst_row = 19; // a sampler's TABLE row
             check(&mut ui);
+            for row in 0..crate::mods::MOD_ROWS {
+                ui.inst_page = InstPage::Mod(row);
+                check(&mut ui);
+            }
+            for row in 0..crate::oscs::OSC_ROWS {
+                (ui.inst_id, ui.inst_page) = (5, InstPage::Osc(row));
+                check(&mut ui);
+            }
+            ui.inst_page = InstPage::Main;
         }
         (ui.screen, ui.live) = (Song, true);
         check(&mut ui);
@@ -757,5 +768,125 @@ mod tests {
         // Entering notes still plays them
         ui.screen = Screen::Phrase;
         assert!(!preview(&mut ui, &[Button::Edit, Button::Right]));
+    }
+
+    #[test]
+    fn modulators_are_edited_on_their_own_page() {
+        use domtracker_core::model::{ModDest, ModKind, Modulator, Project};
+        let mut p = create_demo_project(44100);
+        let mut ui = UiState { screen: Screen::Instrument, inst_id: 3, inst_row: 19, ..Default::default() };
+        let tap = |ui: &mut UiState, p: &mut Project, btns: &[Button]| {
+            for &b in btns {
+                ui.set_button(b, true, p);
+            }
+            for &b in btns {
+                ui.set_button(b, false, p);
+            }
+        };
+        // Past the last row, and back
+        tap(&mut ui, &mut p, &[Button::Down]);
+        assert_eq!(ui.inst_page, InstPage::Mod(0));
+        tap(&mut ui, &mut p, &[Button::Up]);
+        assert_eq!((ui.inst_page, ui.inst_row), (InstPage::Main, 19));
+        tap(&mut ui, &mut p, &[Button::Opt, Button::Down]);
+        assert_eq!(ui.inst_page, InstPage::Mod(0));
+
+        // Switched on, a modulator does something straight away
+        let before = p.instruments[3].clone();
+        tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
+        let m = p.instruments[3].mods[0];
+        assert_eq!((m.kind, m.dest), (ModKind::Envelope, ModDest::Cutoff));
+        assert!(m.amount > 0 && m.decay > 0);
+        // An untouched rate suits an LFO; one that was set is kept
+        tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
+        assert!(p.instruments[3].mods[0].rate > 0);
+        tap(&mut ui, &mut p, &[Button::Edit, Button::Left]);
+        assert_eq!(p.instruments[3].mods[0].rate, 0);
+
+        // Every row changes its own value and nothing on the main page; samplers have no timbre
+        for (row, get) in [
+            (2, (|m| m.amount as i32) as fn(&Modulator) -> i32),
+            (3, |m| m.rate as i32),
+            (4, |m| m.decay as i32),
+            (5, |m| m.sustain as i32),
+            (6, |m| m.release as i32),
+        ] {
+            ui.inst_page = InstPage::Mod(row);
+            let was = get(&p.instruments[3].mods[0]);
+            tap(&mut ui, &mut p, &[Button::Edit, Button::Up]);
+            assert_eq!(get(&p.instruments[3].mods[0]), was + 16, "row {row}");
+        }
+        ui.inst_page = InstPage::Mod(1);
+        for _ in 0..8 {
+            tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
+            assert!(!matches!(p.instruments[3].mods[0].dest, ModDest::Timbre | ModDest::Color));
+        }
+        ui.inst_page = InstPage::Mod(7);
+        tap(&mut ui, &mut p, &[Button::Edit, Button::Left]);
+        assert_eq!(p.instruments[3].mods[1].kind, ModKind::LfoSquare);
+        ui.inst_page = InstPage::Mod(11);
+        tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
+        assert_eq!(p.instruments[3].mods[1].decay, 0x60, "an LFO has no decay to change");
+
+        // Removing both puts the instrument back as it was
+        for row in [0, 7] {
+            ui.inst_page = InstPage::Mod(row);
+            tap(&mut ui, &mut p, &[Button::Opt, Button::Edit]);
+        }
+        assert_eq!(p.instruments[3], before);
+    }
+
+    #[test]
+    fn an_analog_instruments_oscillators_have_a_page_above() {
+        use domtracker_core::model::{Instrument, Osc, OscWave};
+        let mut p = create_demo_project(44100);
+        p.instruments[5].kind = InstrumentKind::Analog;
+        let mut ui = UiState { screen: Screen::Instrument, inst_id: 5, ..Default::default() };
+        let mut tap = |ui: &mut UiState, btns: &[Button]| {
+            for &b in btns {
+                ui.set_button(b, true, &mut p);
+            }
+            for &b in btns {
+                ui.set_button(b, false, &mut p);
+            }
+            p.instruments[5].oscs
+        };
+        // Up past TYPE, and back down
+        tap(&mut ui, &[Button::Up]);
+        assert_eq!(ui.inst_page, InstPage::Osc(11));
+        tap(&mut ui, &[Button::Down]);
+        assert_eq!((ui.inst_page, ui.inst_row), (InstPage::Main, 0));
+        // Edit on OSCS opens it too; Option moves between pages
+        tap(&mut ui, &[Button::Down]);
+        tap(&mut ui, &[Button::Edit]);
+        assert_eq!(ui.inst_page, InstPage::Osc(0));
+        for (dir, page) in [
+            (Button::Down, InstPage::Main),
+            (Button::Down, InstPage::Mod(0)),
+            (Button::Up, InstPage::Main),
+            (Button::Up, InstPage::Osc(0)),
+        ] {
+            tap(&mut ui, &[Button::Opt, dir]);
+            assert_eq!(ui.inst_page, page);
+        }
+
+        let was = Osc::DEFAULT;
+        assert_eq!(tap(&mut ui, &[Button::Edit, Button::Right])[0].wave, OscWave::Pulse);
+        ui.inst_page = InstPage::Osc(5);
+        assert_eq!(tap(&mut ui, &[Button::Edit, Button::Up])[1].level, was[1].level + 16);
+        ui.inst_page = InstPage::Osc(10);
+        assert_eq!(tap(&mut ui, &[Button::Edit, Button::Down])[2].tune, -12);
+        assert_eq!(tap(&mut ui, &[Button::Opt, Button::Edit])[2].tune, 0);
+        ui.inst_page = InstPage::Osc(11);
+        for _ in 0..80 {
+            tap(&mut ui, &[Button::Edit, Button::Right]);
+        }
+        assert_eq!(tap(&mut ui, &[])[2].fine, Osc::MAX_FINE);
+
+        // Other kinds don't have the page, even arriving from one that does
+        ui.inst_id = 4;
+        assert_eq!(ui.page(&Instrument::default()), InstPage::Main);
+        tap(&mut ui, &[Button::Down]);
+        assert_eq!(ui.inst_page, InstPage::Main);
     }
 }

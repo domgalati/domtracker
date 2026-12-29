@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- New ANALOG instrument for pads and basses in the style of the Juno and SH-101: three oscillators, each a saw, pulse, sine or noise, plus a square sub an octave down. The oscillators have their own page above INST's settings.
+- Every instrument's volume envelope now has `SUSTAIN` and `RELEASE`, so pads can hold and fade out. Existing songs sound the same.
+- New MOD page on INST, for filter envelopes, LFOs and more. Every instrument has two modulators, which used to have no controls. Press down past `TABLE`, or Option and down.
+- New `LP 24DB` filter for every instrument: a steeper, warmer lowpass in the style of the Juno and SH-101. Filters also use less CPU while the cutoff stays still.
+- Fixed: a table going back to `+00` left the note at the previous row's pitch, so looping chords never returned to their root.
+- Auditioning a sound that sustains lasts for as long as you hold the button.
 - New LAB screen, above INST: a large waveform you can zoom, labelled with slices and sample offsets and marked with the ones your phrase uses. Move the cursor and press Audition to hear it from there.
 - Slice a break at its drum hits in the LAB, with a sensitivity control. The detection comes from Roller.
 - Slices can have their own start times: cut one at the cursor, edit it digit by digit, split it in two or remove it. There can be up to 128, from 64.

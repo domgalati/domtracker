@@ -46,7 +46,12 @@ pub enum SeqEvent {
         track: usize,
         jump: Jump,
     },
+    /// Lets go of the note, which then takes its release time to fade.
     NoteOff {
+        track: usize,
+    },
+    /// Stops the note at once, whatever its release time.
+    NoteCut {
         track: usize,
     },
     SetPitch {
@@ -159,6 +164,8 @@ struct TrackRuntime {
     tmb_slide_per_tick: f32,
     clr_slide_per_tick: f32,
     kill_tick: Option<u8>,
+    /// A note-off held back by DEL.
+    off_tick: Option<u8>,
     delay_tick: Option<u8>,
     delayed_note: Option<(u8, u8, f32, Option<Jump>, Option<bool>, Option<u16>)>,
     delayed_jump: Option<Jump>,
@@ -170,6 +177,8 @@ struct TrackRuntime {
     table_divider: u8,
     table_tick_accum: u8,
     table_transpose: i8,
+    /// The table transpose in the pitch last sent to the voice.
+    table_heard: i8,
     /// Row to play next instead of the following one. Past the last row means the next phrase.
     hop_to: Option<u8>,
 }
@@ -206,6 +215,7 @@ impl Default for TrackRuntime {
             tmb_slide_per_tick: 0.0,
             clr_slide_per_tick: 0.0,
             kill_tick: None,
+            off_tick: None,
             delay_tick: None,
             delayed_note: None,
             delayed_jump: None,
@@ -216,6 +226,7 @@ impl Default for TrackRuntime {
             table_divider: 1,
             table_tick_accum: 0,
             table_transpose: 0,
+            table_heard: 0,
             hop_to: None,
         }
     }
@@ -758,7 +769,9 @@ impl Sequencer {
         out: &mut Vec<SeqEvent>,
     ) {
         const MAX_STEPS_BACK: usize = 64;
-        let triggers = |e: &SeqEvent| matches!(e, SeqEvent::NoteOn { .. } | SeqEvent::NoteOff { .. });
+        let triggers = |e: &SeqEvent| {
+            matches!(e, SeqEvent::NoteOn { .. } | SeqEvent::NoteOff { .. } | SeqEvent::NoteCut { .. })
+        };
         if out[from..].iter().any(triggers) {
             return;
         }
@@ -860,6 +873,7 @@ impl Sequencer {
             tr.tmb_slide_per_tick = 0.0;
             tr.clr_slide_per_tick = 0.0;
             tr.kill_tick = None;
+            tr.off_tick = None;
             tr.delay_tick = None;
             tr.delayed_note = None;
             tr.delayed_jump = None;
@@ -924,7 +938,7 @@ impl Sequencer {
         // Trigger or queue note
         if row.note == NOTE_OFF {
             if let Some(d) = delay.filter(|&v| v > 0) {
-                self.tracks[t].kill_tick = Some(d);
+                self.tracks[t].off_tick = Some(d);
             } else {
                 out.push(SeqEvent::NoteOff { track: t });
             }
@@ -999,7 +1013,7 @@ impl Sequencer {
             }
             FxCmd::Kil => {
                 if val == 0 {
-                    out.push(SeqEvent::NoteOff { track: t });
+                    out.push(SeqEvent::NoteCut { track: t });
                 } else {
                     self.tracks[t].kill_tick = Some(val);
                 }
@@ -1179,11 +1193,13 @@ impl Sequencer {
             }
         }
 
+        if self.tracks[t].off_tick == Some(tick) {
+            out.push(SeqEvent::NoteOff { track: t });
+        }
+
         // Kill / cut note
-        if let Some(kt) = self.tracks[t].kill_tick {
-            if tick == kt {
-                out.push(SeqEvent::NoteOff { track: t });
-            }
+        if self.tracks[t].kill_tick == Some(tick) {
+            out.push(SeqEvent::NoteCut { track: t });
         }
 
         // Retrigger (Renoise 0Rxy)
@@ -1283,11 +1299,13 @@ impl Sequencer {
             0.0
         };
 
-        if self.tracks[t].table_transpose != 0 {
+        // Back at zero, the note still has to be told to return
+        if self.tracks[t].table_transpose != 0 || self.tracks[t].table_heard != 0 {
             pitch_dirty = true;
         }
 
         if pitch_dirty {
+            self.tracks[t].table_heard = self.tracks[t].table_transpose;
             let note = (self.tracks[t].current_note
                 + arp_semi
                 + vib_semi

@@ -3,7 +3,7 @@
 use braids_sys::SHAPE_NAMES;
 use domtracker_core::fx::{FxCmd, FxSlot};
 use domtracker_core::model::{
-    format_note, Instrument, InstrumentKind, Project, CHAIN_STEPS, EMPTY_U8,
+    format_note, EnvShape, Instrument, InstrumentKind, Project, CHAIN_STEPS, EMPTY_U8,
     PHRASE_STEPS, SONG_ROWS, TABLE_STEPS, TRACK_COUNT,
 };
 use domtracker_core::sequencer::{PlayMode, TrackPlayhead};
@@ -13,7 +13,16 @@ use domtracker_dsp::wavsynth::WAVSYNTH_SHAPES;
 
 use crate::edit::{ConfirmKind, CONFIRM_HOLD_MS};
 use crate::framebuffer::{Color, Framebuffer, Theme, FB_H, FB_W};
-use crate::state::{BrowserMode, ProjectSubView, RenderMode, Screen, UiState};
+use crate::oscs::osc_summary;
+use crate::state::{BrowserMode, InstPage, ProjectSubView, RenderMode, Screen, UiState};
+
+/// The meter beside a setting.
+pub(crate) enum Bar {
+    None,
+    Level(u8),
+    /// Extends left or right from the middle, 0x80
+    Centred(u8),
+}
 
 /// Height of the side panes, which start at y = 25 and end just above the hint line.
 pub(crate) const PANE_H: usize = 199;
@@ -319,6 +328,19 @@ impl UiState {
             }
             Screen::Instrument => {
                 let inst = &project.instruments[self.inst_id as usize];
+                match self.page(inst) {
+                    InstPage::Mod(at) => return Self::mod_help(inst, at).to_string(),
+                    InstPage::Osc(at) => return Self::osc_help(at).to_string(),
+                    InstPage::Main => {}
+                }
+                if inst.kind == InstrumentKind::Analog && (1..4).contains(&self.inst_row) {
+                    return match self.inst_row {
+                        1 => "{E}:OPEN THE OSCILLATORS  {A}:AUDITION",
+                        2 => "PULSE WIDTH. AN LFO ON IT GIVES A RICH PAD",
+                        _ => "A SQUARE ONE OCTAVE BELOW OSC 1",
+                    }
+                    .to_string();
+                }
                 if self.inst_row == Self::inst_table_row(inst.kind) {
                     return "TABLE RUN BY EACH NOTE  {E}+{D}:SET  {S}+→:OPEN".to_string();
                 }
@@ -356,10 +378,10 @@ impl UiState {
         fb.draw_rect_outline(x, y, w, h, t.border);
     }
 
-    fn draw_env_curve(
+    pub(crate) fn draw_env_curve(
         &self,
         fb: &mut Framebuffer,
-        inst: &Instrument,
+        env: EnvShape,
         x: usize,
         y: usize,
         w: usize,
@@ -374,19 +396,65 @@ impl UiState {
         let y_top = (y + 4) as i32;
         let span = (x_end - x0).max(6) as f32;
 
-        let a_w = ((inst.env_attack as f32 / 255.0) * span * 0.35).round() as i32;
-        let h_w = ((inst.env_hold as f32 / 255.0) * span * 0.30).round() as i32;
+        let a_w = ((env.attack as f32 / 255.0) * span * 0.35).round() as i32;
+        let h_w = ((env.hold as f32 / 255.0) * span * 0.30).round() as i32;
         let x_a = (x0 + a_w.max(2)).min(x_end - 2);
         let x_h = (x_a + h_w).min(x_end - 1);
 
         fb.draw_line(x0, y_bot, x_a, y_top, t.accent);
         fb.draw_line(x_a, y_top, x_h, y_top, t.accent);
-        if inst.env_decay == 0xFF {
-            fb.draw_line(x_h, y_top, x_end, y_top, t.cyan);
-        } else {
-            let d_w = (((inst.env_decay as f32 / 255.0) * span * 0.65).max(4.0)) as i32;
-            let x_d = (x_h + d_w).min(x_end);
-            fb.draw_line(x_h, y_top, x_d, y_bot, t.accent);
+        let d_w = (((env.decay as f32 / 255.0) * span * 0.65).max(4.0)) as i32;
+        let level = if env.decay == 0xFF { 0xFF } else { env.sustain };
+        if level == 0 {
+            fb.draw_line(x_h, y_top, (x_h + d_w).min(x_end), y_bot, t.accent);
+            return;
+        }
+        // The held part is as long as the note, so give it whatever room is left
+        let r_w = ((env.release as f32 / 255.0) * span * 0.25).round() as i32;
+        let x_r = x_end - r_w;
+        let x_d = if env.decay == 0xFF { x_h } else { (x_h + d_w).min(x_r - 4).max(x_h) };
+        let y_s = y_bot - ((y_bot - y_top) as f32 * level as f32 / 255.0).round() as i32;
+        fb.draw_line(x_h, y_top, x_d, y_s, t.accent);
+        fb.draw_line(x_d, y_s, x_r, y_s, t.cyan);
+        fb.draw_line(x_r, y_s, x_end, y_bot, t.accent);
+    }
+
+    pub(crate) fn draw_inst_title(&self, fb: &mut Framebuffer, inst: &Instrument, t: &Theme) {
+        fb.draw_str_px(8, 26, &format!("I{:02X}  {}", self.inst_id, inst.name), t.dim, None);
+        fb.fill_rect(6, 35, 184, 1, t.border);
+    }
+
+    /// One setting on the INST screen, highlighted if the cursor is on it.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw_param_row(
+        &self,
+        fb: &mut Framebuffer,
+        py: usize,
+        label: &str,
+        val: &str,
+        val_fg: Color,
+        bar: Bar,
+        is_cur: bool,
+        t: &Theme,
+    ) {
+        if is_cur {
+            fb.blend_rect(6, py - 1, 184, 9, t.accent, 38);
+        }
+        fb.draw_str_px(8, py, label, if is_cur { t.fg } else { t.dim }, None);
+        let (fg, bg) = if is_cur { (t.on_accent, Some(t.accent)) } else { (val_fg, None) };
+        fb.draw_str_px(68, py, val, fg, bg);
+        match bar {
+            Bar::None => {}
+            Bar::Level(v) => {
+                fb.fill_rect(88, py + 2, 64, 3, t.border);
+                fb.fill_rect(88, py + 2, v as usize / 4 + (v > 0) as usize, 3, t.cyan);
+            }
+            Bar::Centred(v) => {
+                let (mid, pos) = (88 + 32, 88 + v as usize / 4);
+                fb.fill_rect(88, py + 2, 64, 3, t.border);
+                fb.fill_rect(mid.min(pos), py + 2, mid.abs_diff(pos) + 1, 3, t.cyan);
+                fb.fill_rect(mid, py + 1, 1, 5, t.border_hi);
+            }
         }
     }
 
@@ -521,10 +589,11 @@ impl UiState {
                             WAVSYNTH_SHAPES[(inst.shape as usize) % WAVSYNTH_SHAPES.len()]
                         }
                         InstrumentKind::Chiptune => CHIP_SHAPES[(inst.shape as usize) % CHIP_SHAPES.len()],
+                        InstrumentKind::Analog => "ANALOG",
                         _ => "--",
                     };
                     fb.draw_str_px(230, 139, sub, t.fg, None);
-                    self.draw_env_curve(fb, inst, 230, 150, 78, 44, t);
+                    self.draw_env_curve(fb, inst.env(), 230, 150, 78, 44, t);
                 }
             }
         }
@@ -711,7 +780,7 @@ impl UiState {
                     let sh = SHAPE_NAMES[(inst.shape as usize) % SHAPE_NAMES.len()];
                     fb.draw_str_px(230, 46, "BRAIDS", t.dim, None);
                     fb.draw_str_px(230, 56, sh, t.accent, None);
-                    self.draw_env_curve(fb, inst, 230, 68, 78, 30, t);
+                    self.draw_env_curve(fb, inst.env(), 230, 68, 78, 30, t);
                     fb.draw_str_px(230, 103, "TMB", t.dim, None);
                     fb.draw_blocks(252, 104, 9, inst.timbre as f32 / 255.0, 5, 5, t.accent, t.border);
                     fb.draw_str_px(230, 113, "CLR", t.dim, None);
@@ -721,13 +790,22 @@ impl UiState {
                     let sh = WAVSYNTH_SHAPES[(inst.shape as usize) % WAVSYNTH_SHAPES.len()];
                     fb.draw_str_px(230, 46, "WAVSYNTH", t.dim, None);
                     fb.draw_str_px(230, 56, sh, t.accent, None);
-                    self.draw_env_curve(fb, inst, 230, 68, 78, 36, t);
+                    self.draw_env_curve(fb, inst.env(), 230, 68, 78, 36, t);
+                }
+                InstrumentKind::Analog => {
+                    fb.draw_str_px(230, 46, "ANALOG", t.dim, None);
+                    fb.draw_str_px(230, 56, &osc_summary(&inst.oscs), t.accent, None);
+                    self.draw_env_curve(fb, inst.env(), 230, 68, 78, 30, t);
+                    fb.draw_str_px(230, 103, "WID", t.dim, None);
+                    fb.draw_blocks(252, 104, 9, inst.timbre as f32 / 255.0, 5, 5, t.accent, t.border);
+                    fb.draw_str_px(230, 113, "SUB", t.dim, None);
+                    fb.draw_blocks(252, 114, 9, inst.color as f32 / 255.0, 5, 5, t.cyan, t.border);
                 }
                 InstrumentKind::Chiptune => {
                     let sh = CHIP_SHAPES[(inst.shape as usize) % CHIP_SHAPES.len()];
                     fb.draw_str_px(230, 46, "CHIPTUNE", t.dim, None);
                     fb.draw_str_px(230, 56, sh, t.accent, None);
-                    self.draw_env_curve(fb, inst, 230, 68, 78, 30, t);
+                    self.draw_env_curve(fb, inst.env(), 230, 68, 78, 30, t);
                     let params = chip_params(inst.shape, inst.timbre, inst.color);
                     for (i, (_, val)) in params.iter().flatten().enumerate() {
                         fb.draw_str_px(230, 103 + i * 10, val, t.cyan, None);
@@ -784,7 +862,12 @@ impl UiState {
 
     fn render_instrument(&self, fb: &mut Framebuffer, project: &Project, t: &Theme) {
         let inst = &project.instruments[self.inst_id as usize];
-        let mut rows: Vec<(&str, String)> = Vec::with_capacity(17);
+        match self.page(inst) {
+            InstPage::Mod(at) => return self.render_mods(fb, project, at, t),
+            InstPage::Osc(at) => return self.render_oscs(fb, project, at, t),
+            InstPage::Main => {}
+        }
+        let mut rows: Vec<(&str, String)> = Vec::with_capacity(20);
         rows.push(("TYPE", inst.kind.name().to_string()));
         if inst.kind == InstrumentKind::Sampler {
             let sname = if inst.sample_name.is_empty() {
@@ -816,6 +899,7 @@ impl UiState {
                         WAVSYNTH_SHAPES[(inst.shape as usize) % WAVSYNTH_SHAPES.len()]
                     ),
                 ),
+                InstrumentKind::Analog => ("OSCS", self.hint(&format!("{} [{{E}}]", osc_summary(&inst.oscs)))),
                 InstrumentKind::Chiptune => {
                     let sh = inst.shape as usize % CHIP_SHAPES.len();
                     ("CHANNEL", format!("{:02X} {}", sh, CHIP_SHAPES[sh]))
@@ -831,6 +915,9 @@ impl UiState {
                         None => ("--", "--".to_string()),
                     });
                 }
+            } else if inst.kind == InstrumentKind::Analog {
+                rows.push(("WIDTH", format!("{:02X}", inst.timbre)));
+                rows.push(("SUB", format!("{:02X}", inst.color)));
             } else {
                 rows.push(("TIMBRE", format!("{:02X}", inst.timbre)));
                 rows.push(("COLOR", format!("{:02X}", inst.color)));
@@ -840,6 +927,8 @@ impl UiState {
         rows.push(("ATTACK", format!("{:02X}", inst.env_attack)));
         rows.push(("HOLD", format!("{:02X}", inst.env_hold)));
         rows.push(("DECAY", format!("{:02X}", inst.env_decay)));
+        rows.push(("SUSTAIN", format!("{:02X}", inst.env_sustain)));
+        rows.push(("RELEASE", format!("{:02X}", inst.env_release)));
         rows.push(("FILTER", inst.filter_mode.name().to_string()));
         rows.push(("CUTOFF", format!("{:02X}", inst.cutoff)));
         rows.push(("RES", format!("{:02X}", inst.resonance)));
@@ -857,16 +946,9 @@ impl UiState {
             },
         ));
 
-        fb.draw_str_px(
-            8,
-            26,
-            &format!("I{:02X}  {}", self.inst_id, inst.name),
-            t.dim,
-            None,
-        );
-        fb.fill_rect(6, 35, 184, 1, t.border);
+        self.draw_inst_title(fb, inst, t);
 
-        // Rows 10px apart, with a ruled gap and heading at the start of each group
+        // Rows 9px apart, with a ruled gap and heading at the start of each group
         let mut py = 38usize;
         for (i, (label, val)) in rows.iter().enumerate() {
             let group = match *label {
@@ -874,7 +956,7 @@ impl UiState {
                 "ATTACK" => "ENV",
                 "FILTER" => "FILTER",
                 "VOLUME" => "MIX",
-                "TABLE" => "MOD",
+                "TABLE" => "SEQ",
                 _ => "",
             };
             if i > 0 && !group.is_empty() {
@@ -884,48 +966,36 @@ impl UiState {
             fb.draw_str_px(190 - group.len() * 6, py, group, t.cyan, None);
 
             let is_cur = i == self.inst_row;
-            if is_cur {
-                fb.blend_rect(6, py - 1, 184, 9, t.accent, 38);
-            }
-            fb.draw_str_px(8, py, label, if is_cur { t.fg } else { t.dim }, None);
-            let val_fg = if is_cur {
-                t.on_accent
-            } else if inst.kind == InstrumentKind::Sampler && i == 1 {
-                t.green
-            } else {
-                t.fg
+            let bar = match *label {
+                "TIMBRE" | "WIDTH" => Bar::Level(inst.timbre),
+                "COLOR" | "SUB" => Bar::Level(inst.color),
+                "ATTACK" => Bar::Level(inst.env_attack),
+                "HOLD" => Bar::Level(inst.env_hold),
+                "DECAY" => Bar::Level(inst.env_decay),
+                "SUSTAIN" => Bar::Level(inst.env_sustain),
+                "RELEASE" => Bar::Level(inst.env_release),
+                "CUTOFF" => Bar::Level(inst.cutoff),
+                "RES" => Bar::Level(inst.resonance),
+                "VOLUME" => Bar::Level(inst.volume),
+                "CHORUS" => Bar::Level(inst.chorus_send),
+                "DELAY" => Bar::Level(inst.delay_send),
+                "REVERB" => Bar::Level(inst.reverb_send),
+                "PAN" => Bar::Centred(inst.pan),
+                _ => Bar::None,
             };
-            fb.draw_str_px(68, py, val, val_fg, if is_cur { Some(t.accent) } else { None });
-
-            let level = match *label {
-                "TIMBRE" => Some(inst.timbre),
-                "COLOR" => Some(inst.color),
-                "ATTACK" => Some(inst.env_attack),
-                "HOLD" => Some(inst.env_hold),
-                "DECAY" => Some(inst.env_decay),
-                "CUTOFF" => Some(inst.cutoff),
-                "RES" => Some(inst.resonance),
-                "VOLUME" => Some(inst.volume),
-                "CHORUS" => Some(inst.chorus_send),
-                "DELAY" => Some(inst.delay_send),
-                "REVERB" => Some(inst.reverb_send),
-                _ => None,
-            };
-            if let Some(v) = level {
-                fb.fill_rect(88, py + 2, 64, 3, t.border);
-                fb.fill_rect(88, py + 2, v as usize / 4 + (v > 0) as usize, 3, t.cyan);
-            } else if *label == "PAN" {
-                // Centre-origin bar: extends left or right from the middle
-                let (mid, pos) = (88 + 32, 88 + inst.pan as usize / 4);
-                fb.fill_rect(88, py + 2, 64, 3, t.border);
-                fb.fill_rect(mid.min(pos), py + 2, mid.abs_diff(pos) + 1, 3, t.cyan);
-                fb.fill_rect(mid, py + 1, 1, 5, t.border_hi);
-            }
-            py += 10;
+            let val_fg = if inst.kind == InstrumentKind::Sampler && i == 1 { t.green } else { t.fg };
+            self.draw_param_row(fb, py, label, val, val_fg, bar, is_cur, t);
+            py += 9;
         }
 
         // Wider Right Split Lookahead Pane (x=198..314, y=25..224): Waveform / Synth Visualizer!
         self.draw_split_pane(fb, 198, 25, 116, PANE_H, t);
+        if inst.kind != InstrumentKind::None {
+            fb.draw_str_px(205, 198, &self.hint("{O}+↓:MOD"), t.dim, None);
+        }
+        if inst.kind == InstrumentKind::Analog {
+            fb.draw_str_px(205, 207, &self.hint("{O}+↑:OSCS"), t.dim, None);
+        }
         match inst.kind {
             InstrumentKind::Sampler => {
                 fb.draw_str_px(205, 31, "SAMPLE WAVE", t.green, None);
@@ -950,28 +1020,26 @@ impl UiState {
                     fb.draw_str_px(205, 78, "SAMPLE ROW", t.accent, None);
                 }
                 fb.draw_str_px(205, 148, "ENVELOPE", t.dim, None);
-                self.draw_env_curve(fb, inst, 205, 158, 102, 38, t);
+                self.draw_env_curve(fb, inst.env(), 205, 158, 102, 38, t);
             }
-            InstrumentKind::Macrosynth | InstrumentKind::Wavsynth => {
-                let hdr = if inst.kind == InstrumentKind::Macrosynth {
-                    "BRAIDS MACRO"
-                } else {
-                    "WAVSYNTH"
+            InstrumentKind::Macrosynth | InstrumentKind::Wavsynth | InstrumentKind::Analog => {
+                let shape = inst.shape as usize;
+                let (hdr, sh, params) = match inst.kind {
+                    InstrumentKind::Macrosynth => {
+                        ("BRAIDS MACRO", SHAPE_NAMES[shape % SHAPE_NAMES.len()].to_string(), ["TIMBRE", "COLOR"])
+                    }
+                    InstrumentKind::Analog => ("ANALOG", osc_summary(&inst.oscs), ["WIDTH", "SUB"]),
+                    _ => ("WAVSYNTH", WAVSYNTH_SHAPES[shape % WAVSYNTH_SHAPES.len()].to_string(), ["TIMBRE", "COLOR"]),
                 };
                 fb.draw_str_px(205, 31, hdr, t.cyan, None);
                 fb.fill_rect(205, 41, 102, 1, t.border);
-                let sh = if inst.kind == InstrumentKind::Macrosynth {
-                    SHAPE_NAMES[(inst.shape as usize) % SHAPE_NAMES.len()]
-                } else {
-                    WAVSYNTH_SHAPES[(inst.shape as usize) % WAVSYNTH_SHAPES.len()]
-                };
-                fb.draw_str_px(205, 47, sh, t.accent, None);
+                fb.draw_str_px(205, 47, &sh, t.accent, None);
                 fb.draw_str_px(205, 62, "ENVELOPE", t.dim, None);
-                self.draw_env_curve(fb, inst, 205, 72, 102, 42, t);
+                self.draw_env_curve(fb, inst.env(), 205, 72, 102, 42, t);
 
-                fb.draw_str_px(205, 122, "TIMBRE", t.dim, None);
+                fb.draw_str_px(205, 122, params[0], t.dim, None);
                 fb.draw_blocks(205, 131, 16, inst.timbre as f32 / 255.0, 5, 5, t.accent, t.border);
-                fb.draw_str_px(205, 142, "COLOR", t.dim, None);
+                fb.draw_str_px(205, 142, params[1], t.dim, None);
                 fb.draw_blocks(205, 151, 16, inst.color as f32 / 255.0, 5, 5, t.cyan, t.border);
                 fb.draw_str_px(205, 162, "CUTOFF", t.dim, None);
                 fb.draw_blocks(205, 171, 16, inst.cutoff as f32 / 255.0, 5, 5, t.green, t.border);
@@ -987,7 +1055,7 @@ impl UiState {
                     fb.draw_str_px(205, 47 + i * 10, &format!("{i:02X} {name}"), fg, None);
                 }
                 fb.draw_str_px(205, 134, "ENVELOPE", t.dim, None);
-                self.draw_env_curve(fb, inst, 205, 144, 102, 34, t);
+                self.draw_env_curve(fb, inst.env(), 205, 144, 102, 34, t);
                 fb.draw_str_px(205, 184, &self.hint("{A}:AUDITION"), t.dim, None);
             }
             InstrumentKind::None => {
@@ -997,8 +1065,9 @@ impl UiState {
                 fb.draw_str_px(205, 60, "TYPE TO PICK", t.dim, None);
                 fb.draw_str_px(205, 74, "- MACROSYN", t.accent, None);
                 fb.draw_str_px(205, 84, "- WAVSYNTH", t.cyan, None);
-                fb.draw_str_px(205, 94, "- CHIPTUNE", t.cyan, None);
-                fb.draw_str_px(205, 104, "- SAMPLER", t.green, None);
+                fb.draw_str_px(205, 94, "- ANALOG", t.cyan, None);
+                fb.draw_str_px(205, 104, "- CHIPTUNE", t.cyan, None);
+                fb.draw_str_px(205, 114, "- SAMPLER", t.green, None);
             }
         }
     }

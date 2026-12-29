@@ -18,7 +18,7 @@ If you've used a Dirtywave M8, LSDJ or Renoise, you'll feel at home. If you have
 
 ## What it can do
 - **8 tracks, each with its own instruments and effects.** Any track can play any sound.
-- **Four kinds of instrument:**
+- **Five kinds of instrument:**
   - 48 synth models from Mutable Instruments Braids, the well-known Eurorack module
   - a wave synth for basses, leads and pads
   - the sound channels of the NES and Game Boy

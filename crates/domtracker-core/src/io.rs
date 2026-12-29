@@ -6,7 +6,7 @@ use std::path::Path;
 
 use crate::fx::{FxCmd, FxSlot};
 use crate::model::{
-    BeatSyncMode, FilterMode, Groove, Instrument, InstrumentKind, ModDest, ModKind, Modulator, Project,
+    BeatSyncMode, FilterMode, Groove, Instrument, InstrumentKind, ModDest, ModKind, Modulator, Osc, OscWave, Project,
     SampleBuffer, SamplePlayMode, EMPTY_U8, FX_COLS, GROOVE_STEPS, PHRASE_STEPS, SONG_ROWS,
     TABLE_STEPS, TRACK_COUNT,
 };
@@ -117,11 +117,12 @@ pub fn create_demo_project(sample_rate: u32) -> Project {
         delay_send: 0x18,
         mods: [
             Modulator {
-                kind: ModKind::AhdEnv,
+                kind: ModKind::Envelope,
                 dest: ModDest::Cutoff,
                 amount: 64,
                 rate: 0x01,
                 decay: 0x45,
+                ..Default::default()
             },
             Modulator::default(),
         ],
@@ -476,6 +477,7 @@ pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
             InstrumentKind::Wavsynth => 2,
             InstrumentKind::Sampler => 3,
             InstrumentKind::Chiptune => 4,
+            InstrumentKind::Analog => 5,
         };
         let sync_id = match inst.beat_sync {
             BeatSyncMode::Off => 0,
@@ -487,6 +489,7 @@ pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
             FilterMode::HighPass => 2,
             FilterMode::BandPass => 3,
             FilterMode::LpHp => 4,
+            FilterMode::LowPass24 => 5,
         };
         out.push_str(&format!(
             "IN {:02X} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
@@ -539,6 +542,23 @@ pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
             ));
         }
         out.push('\n');
+        // Sustain and release of the volume envelope, then of each modulator's
+        let [m1, m2] = &inst.mods;
+        let ev = [inst.env_sustain, inst.env_release, m1.sustain, m1.release, m2.sustain, m2.release];
+        if ev != [0; 6] {
+            out.push_str(&format!("EV {:02X}", ii));
+            for v in ev {
+                out.push_str(&format!(" {}", v));
+            }
+            out.push('\n');
+        }
+        if inst.oscs != Osc::DEFAULT {
+            out.push_str(&format!("OS {:02X}", ii));
+            for o in &inst.oscs {
+                out.push_str(&format!(" {} {} {} {}", o.wave as u8, o.level, o.tune, o.fine));
+            }
+            out.push('\n');
+        }
         if !inst.slice_starts.is_empty() {
             out.push_str(&format!("SL {:02X}", ii));
             for s in &inst.slice_starts {
@@ -736,6 +756,7 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
                             2 => InstrumentKind::Wavsynth,
                             3 => InstrumentKind::Sampler,
                             4 => InstrumentKind::Chiptune,
+                            5 => InstrumentKind::Analog,
                             _ => InstrumentKind::None,
                         };
                         inst.shape = parts[3].parse().unwrap_or(0);
@@ -756,6 +777,7 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
                             1 => FilterMode::LowPass,
                             2 => FilterMode::HighPass,
                             3 => FilterMode::BandPass,
+                            5 => FilterMode::LowPass24,
                             _ => FilterMode::LpHp,
                         };
                         inst.cutoff = parts[13].parse().unwrap_or(0xFF);
@@ -810,6 +832,34 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
                             m.amount = f[2].parse().unwrap_or(0);
                             m.rate = f[3].parse().unwrap_or(0);
                             m.decay = f[4].parse().unwrap_or(0);
+                        }
+                    }
+                }
+            }
+            // Older versions skip this, so their envelopes fade to silence and stop at once
+            "EV" if parts.len() >= 8 => {
+                if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
+                    if ii < p.instruments.len() {
+                        let v = |i: usize| parts[2 + i].parse().unwrap_or(0);
+                        let inst = &mut p.instruments[ii];
+                        (inst.env_sustain, inst.env_release) = (v(0), v(1));
+                        for (mi, m) in inst.mods.iter_mut().enumerate() {
+                            (m.sustain, m.release) = (v(2 + mi * 2), v(3 + mi * 2));
+                        }
+                    }
+                }
+            }
+            "OS" if parts.len() >= 14 => {
+                if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
+                    if ii < p.instruments.len() {
+                        for (o, f) in p.instruments[ii].oscs.iter_mut().zip(parts[2..].chunks(4)) {
+                            let signed = |s: &str, max: i8| s.parse().unwrap_or(0i8).clamp(-max, max);
+                            *o = Osc {
+                                wave: OscWave::from_index(f[0].parse().unwrap_or(0)),
+                                level: f[1].parse().unwrap_or(0),
+                                tune: signed(f[2], Osc::MAX_TUNE),
+                                fine: signed(f[3], Osc::MAX_FINE),
+                            };
                         }
                     }
                 }

@@ -18,14 +18,14 @@ use domtracker_core::fx::{FxCmd, FxSlot};
 use domtracker_core::io::{
     bundle_project, create_demo_project, load_project, load_wav, save_project, write_wav_stereo_i16,
 };
-use domtracker_core::model::{BeatSyncMode, InstrumentKind, Jump, Project, EMPTY_U8, TRACK_COUNT};
+use domtracker_core::model::{BeatSyncMode, InstrumentKind, Jump, OscWave, Project, EMPTY_U8, TRACK_COUNT};
 use domtracker_core::perform::{Bend, FxMove};
 use domtracker_core::sequencer::PlayMode;
 use domtracker_dsp::engine::AudioEngine;
 use domtracker_ui::edit::DpadRepeat;
 use domtracker_ui::framebuffer::{Framebuffer, FB_H, FB_W};
 use domtracker_ui::lab::{LabRow, LabState};
-use domtracker_ui::state::{Button, ProjectSubView, RenderMode, Screen, UiAction, UiState};
+use domtracker_ui::state::{Button, InstPage, ProjectSubView, RenderMode, Screen, UiAction, UiState};
 
 use crate::sdl2_dyn::*;
 use crate::session::{Autosave, ExportJob, SettingsFile, AUTOSAVE_FILE};
@@ -464,6 +464,10 @@ fn dispatch_button(
             g.engine.sequencer.bpm = snap.bpm;
         }
         g.project = snap;
+        if !down && matches!(btn, Button::Edit | Button::Alt) {
+            let SharedState { project, engine } = &mut *g;
+            engine.release_audition(project);
+        }
         if g.engine.sequencer.mode != PlayMode::Stopped && ui.is_edit_preview(btn, &action) {
             action = UiAction::None;
         }
@@ -576,7 +580,32 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
         (u.phrase_row, u.phrase_col, u.song_track) = (12, 6, 3);
         u.dirty = true;
     })?;
-    shot("inst_synth", &|u, _| (u.screen, u.inst_row) = (Screen::Instrument, 9))?;
+    shot("inst_synth", &|u, _| (u.screen, u.inst_row) = (Screen::Instrument, 11))?;
+    shot("inst_pad", &|u, p| {
+        (u.screen, u.inst_row) = (Screen::Instrument, 9);
+        let inst = &mut p.instruments[0];
+        (inst.env_attack, inst.env_decay, inst.env_sustain, inst.env_release) = (0x60, 0x70, 0xA0, 0xB0);
+    })?;
+    shot("inst_mod", &|u, p| {
+        (u.screen, u.inst_page) = (Screen::Instrument, InstPage::Mod(2));
+        p.instruments[0].cutoff = 0xFF;
+        (p.instruments[0].mods[0].sustain, p.instruments[0].mods[0].release) = (0x60, 0x80);
+        p.instruments[0].mods[1].step_kind(2);
+    })?;
+    shot("inst_analog", &|u, p| {
+        (u.screen, u.inst_row) = (Screen::Instrument, 2);
+        p.instruments[0].kind = InstrumentKind::Analog;
+    })?;
+    shot("inst_oscs", &|u, p| {
+        (u.screen, u.inst_page) = (Screen::Instrument, InstPage::Osc(5));
+        p.instruments[0].kind = InstrumentKind::Analog;
+        (p.instruments[0].oscs[2].wave, p.instruments[0].oscs[2].level) = (OscWave::Noise, 0x30);
+    })?;
+    shot("phrase_analog", &|u, p| {
+        u.screen = Screen::Phrase;
+        p.instruments[0].kind = InstrumentKind::Analog;
+        p.instruments[0].oscs[2].level = 0x30;
+    })?;
     shot("inst_chip", &|u, p| {
         (u.screen, u.inst_row) = (Screen::Instrument, 2);
         (p.instruments[0].kind, p.instruments[0].shape) = (InstrumentKind::Chiptune, 3);

@@ -325,7 +325,7 @@ impl FxCmd {
                         return Err("SAMPLER ONLY");
                     }
                 }
-                // Synth-only commands (Macrosynth, Wavsynth, Chiptune)
+                // Synth-only commands (every kind but the Sampler)
                 FxCmd::Shp | FxCmd::Tmb | FxCmd::Clr | FxCmd::Tsl | FxCmd::Csl => {
                     if kind == InstrumentKind::Sampler {
                         return Err("SYNTH ONLY");

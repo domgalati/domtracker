@@ -6,11 +6,11 @@ New here? Start with the [README](../README.md), which covers what DomTracker is
 * **Phrase**: 16 steps of notes. Each step has a note, a velocity, an instrument and three effect columns.
 * **Chain**: up to 16 phrases in a row, each with its own transpose.
 * **Song**: a grid of chains, 8 tracks wide and up to 256 rows long.
-* **Instrument**: a synth or a sample, with an envelope, filter, sends and two modulators.
-* **Table**: a small sequence of transposes and effects that runs on every note of an instrument.
+* **Instrument**: a synth or a sample, with its own envelope, filter, effect sends and two modulators.
+* **Table**: a small, fast sequence of transposes and effects that an instrument can run on its notes.
 * **Groove**: how many ticks each step lasts, for swing and shuffle.
 
-A song holds 255 chains, 255 phrases, 255 tables and 32 grooves. Numbers on screen are hexadecimal.
+A song holds 255 chains, 255 phrases, 128 instruments, 255 tables and 32 grooves. Numbers on screen are hexadecimal.
 
 ## Controls (D-Pad & Keyboard)
 
@@ -39,7 +39,7 @@ Going up or down and back returns you to the screen you came from. Moving right 
 * **`Edit + Left/Right`**: Fine adjust (`±1` / semitone)
 * **`Edit + Up/Down`**: Coarse adjust (`±16` / octave)
 * **`Opt + Edit`**: Clear/cut cell. Clearing a note also clears the volume, instrument and effects on its step (on an already empty note: enter a note-off)
-* **`Opt + D-Pad`**: Move without leaving the screen: previous/next track and phrase (`PHRASE`), track and song row (`CHAIN`), page (`SONG`), table (`TABLE`), ±16 (`INST`), sampler and zoom (`LAB`)
+* **`Opt + D-Pad`**: Move without leaving the screen: previous/next track and phrase (`PHRASE`), track and song row (`CHAIN`), page (`SONG`), table (`TABLE`), ±16 and the MOD page (`INST`), sampler and zoom (`LAB`)
 * **`Shift + Opt`**: Start a block selection; again for the whole screen, again to cancel. Then D-Pad resizes, `Opt` copies, `Edit` cuts (on `MIXER`: solo)
 * **`Audition + Opt`**: Paste
 * **`Audition + Edit`** (`Ctrl+Z`): Undo; add `Shift` to redo
@@ -88,18 +88,149 @@ A track can have one bend and one effect at a time: latch `LOOP 4`, then hold `L
 
 The solid block is what you hear; the outline is where the track will come home to. The effect's name and amount appear above the track. The header says `BENT` on every screen while any track has a bend or effect. Loops of odd lengths (`LOOP 3`) drift against the other tracks. Long samples are cut and looped too, even if they were only triggered once.
 
+### MIXER: levels, mutes and shared effects
+The D-Pad moves along the eight tracks and then the settings on the right. `Edit + D-Pad` changes a level.
+
+* **`Opt`**: Mute or unmute the track. **`Shift + Opt`**: Solo it, or end the solo.
+
+| Setting | What it does |
+| --- | --- |
+| `MASTER` | Volume of the whole song. It's the same setting as `OUT VOL` on `PROJECT` |
+| `CHO DP` | Depth of the chorus |
+| `DLY TM` | Delay time in 16th-note steps, `1` to `16`, so it follows the tempo |
+| `DLY FB` | Delay feedback: higher means more repeats |
+| `RVB SZ` | Size of the reverb |
+| `RVB DM` | Damping: higher makes the reverb darker |
+
+All tracks share one chorus, one delay and one reverb. How much goes to each is set by the instrument's sends, or by `CHO`, `DLY` and `RVB` in a phrase. Mutes and solos aren't saved with the song.
+
+## PROJECT: song settings, files and export
+`Edit + D-Pad` changes a value, and `Edit` opens or runs the other rows.
+
+| Row | What it does |
+| --- | --- |
+| `TEMPO` | 40 to 255 BPM |
+| `TRANSPOSE` | Shifts every instrument by up to 24 semitones either way, samples and drums included |
+| `OUT VOL` | Volume of the whole song |
+| `NAME` | Renames the song. `Up/Down` changes the letter, `Left/Right` moves, `Audition` deletes, `Edit` accepts and `Opt` cancels |
+| `LOAD` | Opens a `.dtr` song |
+| `SAVE` | Saves to a file named after the song |
+| `BUNDLE` | Saves a copy of the song together with its samples |
+| `NEW SONG` | Starts a blank song |
+| `THEME VIEW`, `FONT` | Changes how DomTracker looks |
+| `RENDER VIEW` | Exports WAV files |
+| `TIME STATS` | Shows the battery, time spent on the song and how much of it is used |
+| `QUIT` | Closes DomTracker |
+
+Songs, bundles and exports are saved in the folder DomTracker runs from. On the TrimUI Brick, that's the `domtracker` folder.
+
 ### Saving
 * A `*` after the song name means unsaved changes. `NEW SONG`, `LOAD` and `QUIT` then ask you to hold `Edit` to discard, or save first.
 * `SAVE` asks before replacing a file that belongs to a different song. Re-saving the open song never asks.
 * Unsaved work is autosaved every 20 seconds to `.domtracker-autosave.dtr` in the working directory and offered at the next launch.
-* `THEME VIEW` and `FONT` on the PROJECT screen change how DomTracker looks. Hold `Edit` and press left or right on `FONT` to try all 12.
-* The theme and font are stored in `~/.config/domtracker/settings.txt` (or under `$XDG_CONFIG_HOME`), and in `%APPDATA%\domtracker` on Windows.
+
+### Bundling a song with its samples
+**A song remembers where its WAV files are, but doesn't contain them.** If you move or delete a sample, or copy only the `.dtr` to another device, that instrument will be silent.
+
+`BUNDLE` makes a folder called `SONGNAME_bundle` with the song and a copy of every sample it uses. Move that whole folder to back the song up, share it, or take it from your PC to your handheld.
+
+### Exporting to WAV
+Open `RENDER VIEW`, set these with `Edit + D-Pad`, then go down to `ACTION` and press `Edit`:
+
+* **`MODE`**: `STEREO MIX` makes one file, `SONGNAME_mix.wav`. `INDIV STEMS` makes a file for each track used in the song, `trk1.wav` to `trk8.wav`, in a folder called `SONGNAME_stems`.
+* **`LENGTH`**: How much to export, from 1 to 64 bars of 4 beats.
+
+Exports always start from the top of the song. They stop exactly at the last bar, so add one if you want echoes and reverb to ring out. A stereo mix leaves out muted tracks; stems ignore mutes and solos. PERFORM moves aren't recorded.
+
+You can keep working while it exports. Press `Edit` again to cancel. Exporting again replaces the earlier files, so rename any you want to keep. For more than 64 bars, use `--render` from the [command line](#command-line).
+
+### Themes and fonts
+* Hold `Edit` and press left or right on `FONT` to try all 12.
+* In `THEME VIEW`, hold `Edit` and press left or right on `PRESET` to try the 6 themes.
+* To make your own, choose a colour with `Up/Down` and red, green or blue with `Left/Right`, then change it with `Edit + D-Pad`. The last row puts the preset's colours back.
+* Your theme and font are remembered in `~/.config/domtracker/settings.txt` (or under `$XDG_CONFIG_HOME`), and in `%APPDATA%\domtracker` on Windows.
 
 ## Instruments
+On `INST`, `Left/Right` chooses an instrument, `Up/Down` chooses a row and `Edit + D-Pad` changes it. `TYPE` sets what kind it is:
+
 * **MACROSYN**: the 48 models of Mutable Instruments Braids.
 * **WAVSYNTH**: `PULSE`, `SAW`, `TRI`, `SINE`, `NOISE`, `SUPRSAW`, `RING` and `FOLD`.
+* **ANALOG**: three oscillators and a sub, for pads and basses. See [below](#analog-pads-and-basses).
 * **CHIPTUNE**: the Game Boy and NES sound channels: `GBPULSE`, `GBWAVE`, `GBNOISE`, `NESPULSE`, `NESTRI`, `NESNOISE`, `NESDPCM` (built-in 1-bit drums) and `NESSAW` (the VRC6 cartridge chip; a stock NES has no saw). The two parameter rows are named for the channel, such as `DUTY` and `SWEEP`. `TMB` and `CLR` control them, and `SHP` switches channel.
 * **SAMPLER**: PCM or float `.wav` files. With `BEATSYNC` set to `REPITCH`, a loop of `SYNCLINE` steps follows the song's tempo. `SLICES` cuts it into equal parts for `SLC` to jump between; the LAB can cut it at the drum hits instead.
+
+### Shaping the sound
+Every kind of instrument has these:
+
+| Rows | What they do |
+| --- | --- |
+| `ATTACK`, `HOLD`, `DECAY` | The volume envelope: fade in, stay at full, then fade out. A `DECAY` of `FF` never fades, so the sound lasts until a note-off, the next note or the end of the sample |
+| `SUSTAIN` | The level `DECAY` settles at and holds until a note-off or the next note. `00` fades to silence |
+| `RELEASE` | How long the sound takes to fade after a note-off, up to about 8 seconds. `00` stops at once |
+| `FILTER` | `OFF`, `LOWPASS`, `LP 24DB` (steeper and warmer, like a Juno or SH-101; it starts to whistle by itself with `RES` near `FF`), `HIGHPASS`, `BANDPASS`, or `LP+HP`, which goes from lowpass to highpass as `CUTOFF` rises |
+| `CUTOFF`, `RES` | Where the filter works, and how much it rings there |
+| `VOLUME`, `PAN` | Level and stereo position. `80` is the centre |
+| `CHORUS`, `DELAY`, `REVERB` | How much goes to the shared effects on `MIXER` |
+| `TABLE` | The table its notes run, if any. `Edit` picks an unused one, `Opt + Edit` removes it |
+
+The synths also have a sound to choose (`SHAPE`, `WAVE` or `CHANNEL`), two controls for shaping it, and `TRANSPOS`, which shifts the instrument by up to 48 semitones either way.
+
+When you audition a sound with `SUSTAIN`, it lasts for as long as you hold the button. For a pad, try a slow `ATTACK`, some `SUSTAIN` and a long `RELEASE`, then end its notes with note-offs. `KIL` still cuts a note dead, whatever its `RELEASE`.
+
+### MOD: envelopes and LFOs for the filter and more
+Every instrument has two modulators, on a second page of `INST`. Press `Down` past `TABLE`, or `Opt + Down`, to open it, and `Opt + Up` to go back.
+
+| Rows | What they do |
+| --- | --- |
+| `TYPE` | `ENVELOPE`, which runs once per note, or an LFO, which repeats: `LFO SIN`, `LFO TRI`, `LFO RMP` or `LFO SQR`. `Opt + Edit` here removes the modulator |
+| `DEST` | What it moves: `PITCH`, `VOLUME`, `CUTOFF`, `RES`, `TIMBRE`, `COLOR` or `PAN`. On `ANALOG`, those two are `WIDTH` and `SUB`. Samplers have neither |
+| `AMOUNT` | How far, from `-7F` to `+7F`. Negative amounts move it the other way |
+| `ATTACK`, `DECAY`, `SUSTAIN`, `RELEASE` | An envelope's shape. They work like the volume envelope's |
+| `RATE` | An LFO's speed |
+
+**For a filter envelope, turn `CUTOFF` down first.** The envelope adds to it, so a filter that's already open has nowhere to go. A modulator's `RELEASE` is only heard while the sound is fading, so the instrument needs some `RELEASE` too.
+
+### ANALOG: pads and basses
+Three oscillators play together through one filter, in the style of a Juno or SH-101. Press `Edit` on `OSCS`, or `Opt + Up`, to open their page, and `Opt + Down` to go back.
+
+| Rows | What they do |
+| --- | --- |
+| `WAVE` | `SAW`, `PULSE`, `SINE` or `NOISE` |
+| `LEVEL` | How loud it is in the mix. `00` turns it off |
+| `TUNE`, `FINE` | Semitones and cents above or below the note |
+
+On the main page, `WIDTH` is the pulse width of every `PULSE` oscillator (`80` is a square), and `SUB` is the level of a square one octave below oscillator 1. In a phrase, `TMB` sets the width, `CLR` the sub, and `SHP 00` to `SHP 03` the wave of oscillator 1.
+
+* **Pad:** use two or three oscillators, a few cents apart. Give it a slow `ATTACK`, some `SUSTAIN` and a long `RELEASE`, then point a slow `LFO TRI` at `WIDTH` and turn up `CHORUS`.
+* **Chords from one track:** tune the oscillators to `+00`, `+04` and `+07` for major, or `+00`, `+03` and `+07` for minor. The shape is the same on every note, and a new note cuts off the last one's tail.
+* **Mono bass:** use one `SAW` with plenty of `SUB`, and `LP 24DB` with `CUTOFF` around `40` and `RES` around `A0`. Add a short envelope to `CUTOFF` on the MOD page. `PRT` on a step slides to its note without starting it again.
+
+### Loading a sample
+1. On `INST`, choose an instrument and set `TYPE` to `SAMPLER`.
+2. Go down to `SAMPLE` and press `Edit` to open the browser. It starts in a `samples` folder beside your songs, if there is one.
+3. Find a `.wav` file and press `Edit` to load it.
+
+| In the browser | |
+| --- | --- |
+| `Up/Down` | Move, or by 8 with `Shift` |
+| `Right` | Open a folder, or hear a file |
+| `Left` | Go up a folder |
+| `Audition` | Hear a file |
+| `Edit` | Load the file, or open the folder |
+| `Opt` | Close |
+
+WAV files can be 8, 16, 24 or 32-bit PCM, or 32-bit float, in mono or stereo. With `BEATSYNC` off, `C-4` plays a sample at its original speed.
+
+`PLAYMODE` sets what happens at the end:
+
+| Mode | |
+| --- | --- |
+| `FWD` | Play once |
+| `REV` | Play once, backwards |
+| `FWDLOOP` | Go back to the beginning and keep going |
+| `PINGPNG` | Play forwards, then backwards, and so on |
+
+The loops use the whole sample, not one slice.
 
 ### Playing slices and offsets
 Two commands choose where a sample plays from:
@@ -119,7 +250,11 @@ C   C-4  03  SLC 02    a new note, from slice 02
 A slice plays on into the next one until something moves or stops it. `RET` repeats from the last slice or offset.
 
 ### LAB: find offsets and slice samples
-`LAB` is above `INST` on the map and shows the same instrument's sample. Slices are red and labelled along the top; offsets are labelled along the bottom. Zoom in to see every one labelled.
+<p align="center">
+  <img src="images/lab.png" alt="The LAB screen: a drum break cut into 12 slices, numbered along the top, with offsets along the bottom and five rows of settings underneath">
+</p>
+
+`LAB` is above `INST` on the map and shows the same instrument's sample. If it has none yet, [load one](#loading-a-sample) first. Slices are red and labelled along the top; offsets are labelled along the bottom. Zoom in to see every one labelled.
 
 `Up/Down` chooses a row, and `Edit + D-Pad` changes it:
 
@@ -140,6 +275,37 @@ Slices stay in order, so one can't be moved past its neighbours. Adding or remov
 Bright lines are the jumps in the open phrase: blue for `SLC`, purple for `OFS`. The `OFFSET` or `SLICE` row says which steps use the one under the cursor. If the phrase row you came from has a jump, the cursor starts there.
 
 The small waveform on `PHRASE` has the same markers. The current row's is brighter and moves as you change its value.
+
+## Tables: a sequence inside a note
+A table has 16 rows, each with a transpose (`TRN`), a volume (`VL`) and three effects. It runs much faster than a phrase, one row every tick, and a normal step is 6 ticks long. That makes it good for quick runs of notes, pitch sweeps and tremolo.
+
+1. On `INST`, go to `TABLE` and press `Edit` to give the instrument an unused table.
+2. Hold `Shift` and press right to open it.
+3. Fill in rows the way you would in a phrase. `Opt + Left/Right` changes table, and `Opt + Up/Down` moves by `10`.
+
+After row `F` the table goes round again. To stop it, put `HOP` on a row with that row's own number, and it stays there. `HOP` to an earlier row loops just part of the table. `TIC XX` slows it to one row every `XX` ticks.
+
+```text
+     TRN  VL  FX1
+0    +00  --  ------    the note
+1    +04  --  ------    up 4 semitones
+2    +07  --  HOP 02    up 7, and stay there
+```
+
+The table starts over on every step that names an instrument. In a phrase, `TBL XX` starts any table on the track and `TBL FF` stops it. Some commands only work in phrases, so the picker leaves them out here.
+
+## Grooves: swing and shuffle
+A groove sets how many ticks each step lasts. The normal length is 6. On `GROOVE`, `Left/Right` chooses a groove, `Up/Down` a row, and `Edit + D-Pad` changes the ticks.
+
+The rows are used in turn and repeat, stopping at the first empty one (`--`). For swing, make the first step longer than the second:
+
+| Rows | Feel |
+| --- | --- |
+| `06` `06` | Straight |
+| `07` `05` | Swing |
+| `08` `04` | Heavy swing |
+
+Pairs that add up to 12 keep the song at the same speed. Every track starts on groove `00`, so changing that one swings the whole song. To swing just one track, set up another groove and put `GRV XX` in its phrase; it lasts until the next `GRV`.
 
 ## Effect commands
 Hold `Edit` on an effect column to open the picker beside it. `Left/Right` changes group, `Up/Down` chooses an effect, and letting go puts it in the slot. `Opt` clears the slot instead. The picker only offers effects that work with the step's instrument, and shows what each value means. A new effect starts as a copy of the last one you entered or cleared, value included. Choose a different effect and it starts at its own default value.

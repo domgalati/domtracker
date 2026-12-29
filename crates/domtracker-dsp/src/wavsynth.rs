@@ -25,27 +25,28 @@ impl Default for WavsynthOsc {
     }
 }
 
+/// Smooths the step at the start of a cycle, to tame aliasing.
+#[inline]
+pub(crate) fn poly_blep(t: f32, dt: f32) -> f32 {
+    if dt <= 0.0 {
+        return 0.0;
+    }
+    if t < dt {
+        let x = t / dt;
+        x + x - x * x - 1.0
+    } else if t > 1.0 - dt {
+        let x = (t - 1.0) / dt;
+        x * x + x + x + 1.0
+    } else {
+        0.0
+    }
+}
+
 impl WavsynthOsc {
     pub fn reset(&mut self) {
         self.phase = 0.0;
         self.phase2 = 0.33;
         self.phase3 = 0.67;
-    }
-
-    #[inline]
-    fn poly_blep(t: f32, dt: f32) -> f32 {
-        if dt <= 0.0 {
-            return 0.0;
-        }
-        if t < dt {
-            let x = t / dt;
-            x + x - x * x - 1.0
-        } else if t > 1.0 - dt {
-            let x = (t - 1.0) / dt;
-            x * x + x + x + 1.0
-        } else {
-            0.0
-        }
     }
 
     #[inline]
@@ -58,13 +59,13 @@ impl WavsynthOsc {
                 // Band-limited pulse with PWM via timbre
                 let pw = 0.06 + timbre.clamp(0.0, 1.0) * 0.88;
                 let mut v = if self.phase < pw { 1.0 } else { -1.0 };
-                v += Self::poly_blep(self.phase, dt);
-                v -= Self::poly_blep((self.phase + 1.0 - pw) % 1.0, dt);
+                v += poly_blep(self.phase, dt);
+                v -= poly_blep((self.phase + 1.0 - pw) % 1.0, dt);
                 v * 0.65
             }
             1 => {
                 // Band-limited saw + sub via color
-                let mut v = 2.0 * self.phase - 1.0 - Self::poly_blep(self.phase, dt);
+                let mut v = 2.0 * self.phase - 1.0 - poly_blep(self.phase, dt);
                 self.phase2 = (self.phase2 + dt * 0.5) % 1.0;
                 let sub = if self.phase2 < 0.5 { 1.0 } else { -1.0 };
                 v = v * 0.65 + sub * color * 0.35;
@@ -100,9 +101,9 @@ impl WavsynthOsc {
                 let dt3 = (dt * (1.0 - detune)).min(0.45);
                 self.phase2 = (self.phase2 + dt2) % 1.0;
                 self.phase3 = (self.phase3 + dt3) % 1.0;
-                let s1 = 2.0 * self.phase - 1.0 - Self::poly_blep(self.phase, dt);
-                let s2 = 2.0 * self.phase2 - 1.0 - Self::poly_blep(self.phase2, dt2);
-                let s3 = 2.0 * self.phase3 - 1.0 - Self::poly_blep(self.phase3, dt3);
+                let s1 = 2.0 * self.phase - 1.0 - poly_blep(self.phase, dt);
+                let s2 = 2.0 * self.phase2 - 1.0 - poly_blep(self.phase2, dt2);
+                let s3 = 2.0 * self.phase3 - 1.0 - poly_blep(self.phase3, dt3);
                 (s1 + s2 * 0.8 + s3 * 0.8) * 0.32
             }
             6 => {
