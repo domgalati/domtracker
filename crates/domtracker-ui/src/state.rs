@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use domtracker_core::fx::{FxCategory, FxCmd};
+use domtracker_core::fx::{FxCategory, FxCmd, FxSlot};
 use domtracker_core::model::{
     InstrumentKind, Jump, Project, CHAIN_STEPS, EMPTY_U8, INSTRUMENT_COUNT, NOTE_OFF, PHRASE_STEPS,
     TABLE_STEPS, TRACK_COUNT,
@@ -743,9 +743,23 @@ impl UiState {
         self.picker_remember();
     }
 
+    /// Remembers an effect that was entered or cleared, so the next new one starts out the same.
+    pub(crate) fn remember_fx(&mut self, slot: FxSlot) {
+        if !slot.is_empty() {
+            self.last_fx_cmd = slot.cmd;
+            self.last_fx_val = slot.val;
+        }
+    }
+
+    /// The value a command gets when it's put in a slot that held something else.
+    pub(crate) fn new_fx_val(&self, cmd: FxCmd) -> u8 {
+        if cmd == self.last_fx_cmd { self.last_fx_val } else { cmd.default_val() }
+    }
+
     fn commit_fx_picker(&mut self, project: &mut Project) {
         self.fx_picker.open = false;
         let chosen = self.fx_picker.selected;
+        let new_val = self.new_fx_val(chosen);
 
         let fi = self.fx_picker.fx_index;
         let slot = if self.fx_picker.in_table {
@@ -755,18 +769,18 @@ impl UiState {
         };
 
         let changed = slot.cmd != chosen;
-        slot.cmd = chosen;
         if chosen == FxCmd::None {
-            slot.val = 0;
+            let old = std::mem::take(slot);
+            self.remember_fx(old);
             self.set_status("CLEARED FX");
         } else {
             // A value left over from another command would mean something else entirely
             if changed {
-                slot.val = chosen.default_val();
+                *slot = FxSlot::new(chosen, new_val);
             }
-            self.last_fx_cmd = chosen;
-            self.last_fx_val = slot.val;
-            self.set_status(format!("SET {} {:02X}", chosen.code(), slot.val));
+            let slot = *slot;
+            self.remember_fx(slot);
+            self.set_status(format!("SET {} {:02X}", slot.cmd.code(), slot.val));
         }
     }
 
@@ -1059,8 +1073,8 @@ impl UiState {
                     } else {
                         &mut project.phrases[self.phrase_id as usize].rows[self.phrase_row].fx[fi]
                     };
-                    slot.cmd = FxCmd::None;
-                    slot.val = 0;
+                    let old = std::mem::take(slot);
+                    self.remember_fx(old);
                     self.fx_picker.open = false;
                     self.set_status("CLEARED FX");
                 }
@@ -1367,13 +1381,14 @@ impl UiState {
                             row.fx[fi].cmd = self.last_fx_cmd;
                             row.fx[fi].val = self.last_fx_val;
                         } else {
-                            self.last_fx_cmd = row.fx[fi].cmd;
-                            self.last_fx_val = row.fx[fi].val;
+                            let slot = row.fx[fi];
+                            self.remember_fx(slot);
                         }
                     }
                     4 | 6 | 8 => {
                         let fi = (self.phrase_col - 3) / 2;
-                        self.last_fx_val = row.fx[fi].val;
+                        let slot = row.fx[fi];
+                        self.remember_fx(slot);
                     }
                     _ => {}
                 }
@@ -1507,13 +1522,15 @@ impl UiState {
                         let fi = (self.phrase_col - 3) / 2;
                         let delta = if coarse { sign * 4 } else { sign };
                         row.fx[fi].cmd = row.fx[fi].cmd.step(delta);
-                        self.last_fx_cmd = row.fx[fi].cmd;
+                        let slot = row.fx[fi];
+                        self.remember_fx(slot);
                     }
                     4 | 6 | 8 => {
                         let fi = (self.phrase_col - 3) / 2;
                         let next = (row.fx[fi].val as i32 + step).clamp(0, 255) as u8;
                         row.fx[fi].val = next;
-                        self.last_fx_val = next;
+                        let slot = row.fx[fi];
+                        self.remember_fx(slot);
                     }
                     _ => {}
                 }
@@ -1623,10 +1640,14 @@ impl UiState {
                     2 | 4 | 6 => {
                         let fi = (self.table_col - 2) / 2;
                         row.fx[fi].cmd = row.fx[fi].cmd.step(sign);
+                        let slot = row.fx[fi];
+                        self.remember_fx(slot);
                     }
                     3 | 5 | 7 => {
                         let fi = (self.table_col - 2) / 2;
                         row.fx[fi].val = (row.fx[fi].val as i32 + step).clamp(0, 255) as u8;
+                        let slot = row.fx[fi];
+                        self.remember_fx(slot);
                     }
                     _ => {}
                 }
@@ -1714,13 +1735,20 @@ impl UiState {
                         row.note = NOTE_OFF;
                         self.set_status("NOTE OFF");
                     }
-                    0 => row.note = EMPTY_U8,
+                    0 if row.note == NOTE_OFF => row.note = EMPTY_U8,
+                    // The rest of the step belongs to the note, so it goes too.
+                    0 => {
+                        let old = std::mem::take(row);
+                        for slot in old.fx {
+                            self.remember_fx(slot);
+                        }
+                    }
                     1 => row.velocity = EMPTY_U8,
                     2 => row.instrument = EMPTY_U8,
                     3..=8 => {
                         let fi = (self.phrase_col - 3) / 2;
-                        row.fx[fi].cmd = FxCmd::None;
-                        row.fx[fi].val = 0;
+                        let old = std::mem::take(&mut row.fx[fi]);
+                        self.remember_fx(old);
                     }
                     _ => {}
                 }
@@ -1732,8 +1760,8 @@ impl UiState {
                     1 => row.velocity = EMPTY_U8,
                     2..=7 => {
                         let fi = (self.table_col - 2) / 2;
-                        row.fx[fi].cmd = FxCmd::None;
-                        row.fx[fi].val = 0;
+                        let old = std::mem::take(&mut row.fx[fi]);
+                        self.remember_fx(old);
                     }
                     _ => {}
                 }

@@ -18,6 +18,8 @@
 - On PERFORM, choose a track with Audition and up or down. Tapping Audition still groups tracks.
 - The effect picker now opens beside the step you're editing. It shows effects by name in seven clearer groups, explains their values, and leaves out ones the instrument can't use.
 - Fixed: switching a slot from one effect to another kept the old value, which could make the new effect sound wrong. It now starts at its own default.
+- A new effect starts as a copy of the last one you entered or cleared, with the same value.
+- Clearing a note also clears the volume, instrument and effects on its step.
 
 ## 0.9.0-beta.1
 

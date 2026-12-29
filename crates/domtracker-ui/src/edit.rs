@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 
-use domtracker_core::fx::FxCmd;
+use domtracker_core::fx::{FxCmd, FxSlot};
 use domtracker_core::model::{
     Project, CHAIN_STEPS, EMPTY_U8, PHRASE_STEPS, SONG_ROWS, TABLE_COUNT, TABLE_STEPS, TRACK_COUNT,
 };
@@ -284,7 +284,13 @@ impl UiState {
         if cut {
             for r in r0..=r1 {
                 for c in c0..=c1 {
-                    let cleared = self.read_cell(project, r, c).cleared();
+                    let cell = self.read_cell(project, r, c);
+                    if let Cell::FxCmd(cmd) = cell {
+                        if let Cell::FxVal(val) = self.read_cell(project, r, c + 1) {
+                            self.remember_fx(FxSlot::new(cmd, val));
+                        }
+                    }
+                    let cleared = cell.cleared();
                     self.write_cell(project, r, c, cleared);
                 }
             }

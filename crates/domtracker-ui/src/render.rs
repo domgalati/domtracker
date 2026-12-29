@@ -1704,7 +1704,7 @@ impl UiState {
         } else {
             project.phrases[self.phrase_id as usize].rows[self.phrase_row].fx[pick.fx_index]
         };
-        let val = if kept { slot.val } else { cmd.default_val() };
+        let val = if kept { slot.val } else { self.new_fx_val(cmd) };
         if cmd != FxCmd::None {
             let label = if kept { "SET TO" } else { "STARTS AT" };
             fb.draw_str_px(x + 8, 188, label, t.dim, None);

@@ -38,7 +38,7 @@ Going up or down and back returns you to the screen you came from. Moving right 
 * **Tap `Edit`**: Insert value / audition note. While the song plays, editing on `INST` and `LAB` doesn't audition; press `Audition` to hear the sound on its own
 * **`Edit + Left/Right`**: Fine adjust (`±1` / semitone)
 * **`Edit + Up/Down`**: Coarse adjust (`±16` / octave)
-* **`Opt + Edit`**: Clear/cut cell (on an already empty note: enter a note-off)
+* **`Opt + Edit`**: Clear/cut cell. Clearing a note also clears the volume, instrument and effects on its step (on an already empty note: enter a note-off)
 * **`Opt + D-Pad`**: Move without leaving the screen: previous/next track and phrase (`PHRASE`), track and song row (`CHAIN`), page (`SONG`), table (`TABLE`), ±16 (`INST`), sampler and zoom (`LAB`)
 * **`Shift + Opt`**: Start a block selection; again for the whole screen, again to cancel. Then D-Pad resizes, `Opt` copies, `Edit` cuts (on `MIXER`: solo)
 * **`Audition + Opt`**: Paste
@@ -142,7 +142,7 @@ Bright lines are the jumps in the open phrase: blue for `SLC`, purple for `OFS`.
 The small waveform on `PHRASE` has the same markers. The current row's is brighter and moves as you change its value.
 
 ## Effect commands
-Hold `Edit` on an effect column to open the picker beside it. `Left/Right` changes group, `Up/Down` chooses an effect, and letting go puts it in the slot. `Opt` clears the slot instead. The picker only offers effects that work with the step's instrument, and shows what each value means. A new effect starts at its own default value.
+Hold `Edit` on an effect column to open the picker beside it. `Left/Right` changes group, `Up/Down` chooses an effect, and letting go puts it in the slot. `Opt` clears the slot instead. The picker only offers effects that work with the step's instrument, and shows what each value means. A new effect starts as a copy of the last one you entered or cleared, value included. Choose a different effect and it starts at its own default value.
 
 | Group | What's in it |
 | --- | --- |

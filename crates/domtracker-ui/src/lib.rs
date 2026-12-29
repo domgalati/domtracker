@@ -152,6 +152,74 @@ mod tests {
     }
 
     #[test]
+    fn new_effects_repeat_the_last_one_entered_or_cleared() {
+        let mut p = create_demo_project(44100);
+        let cut = FxSlot::new(FxCmd::Cut, 0x35);
+        let vol = FxSlot::new(FxCmd::Vol, 0x21);
+        p.phrases[9].rows[0].fx = [cut, vol, FxSlot::EMPTY];
+        let mut ui = phrase_ui(9, 0, 4);
+
+        // Changing a value remembers its command as well
+        tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
+        (ui.phrase_row, ui.phrase_col) = (1, 3);
+        tap(&mut ui, &mut p, &[Button::Edit]);
+        assert_eq!(p.phrases[9].rows[1].fx[0], FxSlot::new(FxCmd::Cut, 0x36));
+
+        // Looking at an empty value doesn't disturb it
+        (ui.phrase_row, ui.phrase_col) = (2, 4);
+        tap(&mut ui, &mut p, &[Button::Edit]);
+        assert_eq!((ui.last_fx_cmd, ui.last_fx_val), (FxCmd::Cut, 0x36));
+
+        // Clearing counts too, whichever button goes down first and from either column
+        for (btns, col) in [
+            ([Button::Opt, Button::Edit], 5),
+            ([Button::Edit, Button::Opt], 5),
+            ([Button::Opt, Button::Edit], 6),
+        ] {
+            p.phrases[9].rows[0].fx[1] = vol;
+            ui.remember_fx(cut);
+            (ui.phrase_row, ui.phrase_col) = (0, col);
+            tap(&mut ui, &mut p, &btns);
+            assert_eq!(p.phrases[9].rows[0].fx[1], FxSlot::EMPTY);
+            p.phrases[9].rows[3].fx[0] = FxSlot::EMPTY;
+            (ui.phrase_row, ui.phrase_col) = (3, 3);
+            tap(&mut ui, &mut p, &[Button::Edit]);
+            assert_eq!(p.phrases[9].rows[3].fx[0], vol);
+        }
+
+        // So does cutting a block, and tables share the memory
+        ui.remember_fx(cut);
+        tap(&mut ui, &mut p, &[Button::Shift, Button::Opt]);
+        tap(&mut ui, &mut p, &[Button::Right]);
+        tap(&mut ui, &mut p, &[Button::Edit]);
+        assert_eq!(p.phrases[9].rows[3].fx[0], FxSlot::EMPTY);
+        (ui.screen, ui.table_id, ui.table_row, ui.table_col) = (Screen::Table, 9, 0, 2);
+        tap(&mut ui, &mut p, &[Button::Edit]);
+        assert_eq!(p.tables[9].rows[0].fx[0], vol);
+    }
+
+    #[test]
+    fn removing_a_note_clears_its_whole_step() {
+        use domtracker_core::model::{PhraseRow, NOTE_OFF};
+        let mut p = create_demo_project(44100);
+        let fx = FxSlot::new(FxCmd::Cut, 0x35);
+        let step = PhraseRow { note: 60, velocity: 0x40, instrument: 0, fx: [fx, FxSlot::EMPTY, FxSlot::EMPTY] };
+        p.phrases[9].rows[0] = step;
+        let mut ui = phrase_ui(9, 0, 0);
+        tap(&mut ui, &mut p, &[Button::Opt, Button::Edit]);
+        assert_eq!(p.phrases[9].rows[0], PhraseRow::default());
+        assert_eq!((ui.last_fx_cmd, ui.last_fx_val), (fx.cmd, fx.val));
+        tap(&mut ui, &mut p, &[Button::Alt, Button::Edit]);
+        assert_eq!(p.phrases[9].rows[0], step, "one undo brings the step back");
+
+        // Taking a note-off away leaves an effect on its own step alone
+        p.phrases[9].rows[1] = PhraseRow { note: NOTE_OFF, fx: step.fx, ..Default::default() };
+        ui.phrase_row = 1;
+        tap(&mut ui, &mut p, &[Button::Opt, Button::Edit]);
+        assert_eq!(p.phrases[9].rows[1], PhraseRow { fx: step.fx, ..Default::default() });
+    }
+
+    #[test]
     fn sample_browser_opens_from_sampler_row_previews_and_loads_wav() {
         use crate::state::UiAction;
         let tmp_dir = std::env::temp_dir().join("domtracker_sb_test");
