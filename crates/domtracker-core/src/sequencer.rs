@@ -240,6 +240,8 @@ struct PerformTrack {
     bend_request: Request<Bend>,
     fx_request: Request<LiveFx>,
     fx: Option<LiveFx>,
+    /// The tick `fx` started on, for effects that repeat.
+    fx_start: u64,
     /// Everything PERFORM has on top of the song's own effects. `sounding` never includes it.
     over: Overlay,
     trail: [StepPos; TRAIL_LEN],
@@ -534,6 +536,7 @@ impl Sequencer {
                 self.advance_bend(project, t, out);
                 self.advance_fx(t, out);
             }
+            self.repeat_fx(t, out);
         }
         self.process_tick(project, out);
     }
@@ -580,13 +583,27 @@ impl Sequencer {
     /// Starts, changes or ends the effects on top of a track. Runs after its bend is settled.
     fn advance_fx(&mut self, t: usize, out: &mut Vec<SeqEvent>) {
         let perf = &mut self.perform[t];
-        perf.fx = perf.fx_request.take(self.tracks[t].head.active, self.global_tick);
+        let fx = perf.fx_request.take(self.tracks[t].head.active, self.global_tick);
+        if fx != perf.fx {
+            perf.fx = fx;
+            perf.fx_start = self.global_tick;
+        }
         let roll = perf.bent.as_ref().and_then(|b| b.bend.stutter());
         let over = [roll, perf.fx.map(|f| (f.cmd, f.val))];
         if over != perf.over {
             let under = perf.bent.as_ref().map_or(perf.sounding, |b| b.sounding);
             under.with(perf.over).morph_fx(&under.with(over), t, out);
             perf.over = over;
+        }
+    }
+
+    /// Starts a repeating live effect over when its time is up, in step with the song.
+    fn repeat_fx(&self, t: usize, out: &mut Vec<SeqEvent>) {
+        let perf = &self.perform[t];
+        let Some(fx) = perf.fx else { return };
+        let held = self.global_tick - perf.fx_start;
+        if held > 0 && fx.repeat_ticks().is_some_and(|every| held.is_multiple_of(every)) {
+            out.push(SeqEvent::RollerFx { track: t, cmd: fx.cmd, val: fx.val });
         }
     }
 

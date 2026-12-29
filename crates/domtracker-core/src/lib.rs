@@ -320,6 +320,30 @@ mod tests {
     }
 
     #[test]
+    fn a_live_lowpass_sweep_restarts_at_its_own_length_until_released() {
+        let sweep = FxMove::ALL.iter().find(|f| f.cmd == FxCmd::Lps).unwrap();
+        for (amount, steps) in [2, 4, 8, 16].into_iter().enumerate() {
+            for bend in [None, Some(Bend::Loop(3))] {
+                let (p, mut seq) = perform_song();
+                seq.start_song(&p, 0, &mut Vec::new());
+                let fx = sweep.at(amount);
+                seq.set_bend(0, bend);
+                seq.set_fx(0, Some(fx));
+                let starts: Vec<usize> = (0..33)
+                    .filter(|_| roller(&mut seq, &p, 1).contains(&(FxCmd::Lps, fx.val)))
+                    .collect();
+                let expected: Vec<usize> = (0..33).step_by(steps).collect();
+                assert_eq!(starts, expected, "{} {bend:?}", fx.amount);
+
+                seq.set_fx(0, None);
+                let after = roller(&mut seq, &p, 33);
+                let sweeps: Vec<_> = after.iter().filter(|e| e.0 == FxCmd::Lps).collect();
+                assert_eq!(sweeps, [&(FxCmd::Lps, 0)], "{} {bend:?}", fx.amount);
+            }
+        }
+    }
+
+    #[test]
     fn releasing_a_live_effect_restores_the_phrases_own() {
         // Track 1's phrase has STU 30 and CRU 66 on row 5, and FXO on row 7
         let (p, mut seq) = perform_song();

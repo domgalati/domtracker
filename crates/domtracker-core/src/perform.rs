@@ -72,6 +72,16 @@ pub struct LiveFx {
     pub val: u8,
 }
 
+impl LiveFx {
+    /// How often the effect starts over while it's held, in ticks. Only the lowpass sweep does,
+    /// so the track doesn't stay muffled once the filter has closed. Its time nibble is only close
+    /// to a musical length, so this rounds to the 1/2, 1, 2 or 4 beats PERFORM shows.
+    pub(crate) fn repeat_ticks(self) -> Option<u64> {
+        let time = u64::from(self.val & 0x0F);
+        (self.cmd == FxCmd::Lps).then(|| (TICKS_PER_BAR / 16) << ((time * 4 + 7) / 15))
+    }
+}
+
 /// An effect offered on PERFORM: a Roller command and the values worth reaching for live.
 #[derive(Debug)]
 pub struct FxMove {

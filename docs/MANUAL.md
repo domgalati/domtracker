@@ -71,7 +71,7 @@ Every track has its own playhead that you can bend while the song plays, and eff
 * **Tap `Audition`**: Add the track to a group, or remove it. Moves are then played on the whole group.
 * **`Shift + Edit`**: Regroup. Every bend and effect ends together on the next bar.
 
-The effects are ordinary Roller commands, so you can write the same sound into a phrase:
+The effects are ordinary Roller commands, so you can write the same sound into a phrase. `LP SWEEP` repeats only on PERFORM: in a phrase, each `LPS` closes the filter once and leaves it closed.
 
 | Effect | What it does | Amounts and their commands |
 | --- | --- | --- |
@@ -80,7 +80,7 @@ The effects are ordinary Roller commands, so you can write the same sound into a
 | `FREEZE` | Hold the sound as a cloud of grains | `SMALL` `FRZ 44`, `MID` `FRZ 84`, `LARGE` `FRZ F4` |
 | `GATE` | Chop into pulses | `1/8` `GAT 28`, `1/16` `GAT 48`, `1/32` `GAT 88`, `1/64` `GAT C8` |
 | `CRUSH` | Bitcrush | `LOW` `CRU 64`, `MID` `CRU A8`, `HIGH` `CRU DC` |
-| `LP SWEEP` | Close a lowpass filter over about this many beats | `1/2BT` `LPS C4`, `1 BT` `LPS C7`, `2 BT` `LPS CB`, `4 BT` `LPS CF` |
+| `LP SWEEP` | Close a lowpass filter over this many beats, then open it and start again | `1/2BT` `LPS C4`, `1 BT` `LPS C7`, `2 BT` `LPS CB`, `4 BT` `LPS CF` |
 | `ECHO` | Throw the track into the echo; the tail rings on | `LOW` `EHT 60`, `MID` `EHT C0`, `HIGH` `EHT FF` |
 | `REVERB` | Throw the track into the reverb; the tail rings on | `LOW` `RVT 60`, `MID` `RVT C0`, `HIGH` `RVT FF` |
 

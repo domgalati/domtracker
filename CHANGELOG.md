@@ -13,7 +13,7 @@
 - Changing an instrument or slice while the song plays no longer plays a preview over it. Audition still does.
 - Fixed: waveforms left out or misplaced slice lines with more than 16 slices.
 - Choose from 12 fonts with the new FONT setting on the PROJECT screen. It's remembered for next time, like the theme.
-- Play effects live on PERFORM: shuffle, tape stop, freeze, gate, crush, lowpass sweep, echo and reverb. Hold or latch them like loops, on their own or on top of one. Letting go brings back the phrase's own effects.
+- Play effects live on PERFORM: shuffle, tape stop, freeze, gate, crush, lowpass sweep, echo and reverb. Hold or latch them like loops, on their own or on top of one. Letting go brings back the phrase's own effects. The lowpass sweep starts over each time it closes, in time with the song.
 - PERFORM has one LOOP move instead of six. Press left or right to change its length, from 8 steps down to a quarter of one, before or while you play it. Effects have amounts that work the same way.
 - On PERFORM, choose a track with Audition and up or down. Tapping Audition still groups tracks.
 - The effect picker now opens beside the step you're editing. It shows effects by name in seven clearer groups, explains their values, and leaves out ones the instrument can't use.
