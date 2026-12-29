@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/domgalati/domtracker?include_prereleases)](https://github.com/domgalati/domtracker/releases)
 [![Licence: GPL v3](https://img.shields.io/badge/licence-GPLv3-blue)](LICENSE)
 
-**A free, open-source music studio that fits in a Game Boy-sized handheld.** Write whole songs with a D-pad and a few buttons, on a TrimUI Brick or on your PC. It has synths, a sampler, effects and live performance tools built in, with no account, no paywall and no plugins to install.
+**A free, open-source music studio for handhelds.** It has synths, a sampler, effects and live performance tools built in.
 
 <p align="center">
   <img src="docs/images/phrase.png" width="48%" alt="The phrase screen: 16 steps of notes and effects beside a sliced drum break">
@@ -14,9 +14,7 @@
 > **This is a beta, and DomTracker is a working title.** It's ready to make music with, but save often and keep copies of songs you care about.
 
 ## What's a tracker?
-A tracker is a way of writing music as a list. Instead of drawing notes on a piano roll, you type them into steps that play from top to bottom, with effects such as slides, stutters and echoes written next to the notes. It's quick, precise, and works very well without a mouse.
-
-If you've used a Dirtywave M8, LSDJ or Renoise, you'll feel at home. If you haven't, the [first five minutes](#your-first-five-minutes) below will get you going.
+If you've used a Dirtywave M8, LSDJ or Renoise, you'll feel at home. If you haven't, the [first five minutes](#your-first-five-minutes) section below will get you going.
 
 ## What it can do
 - **8 tracks, each with its own instruments and effects.** Any track can play any sound.
@@ -24,12 +22,12 @@ If you've used a Dirtywave M8, LSDJ or Renoise, you'll feel at home. If you have
   - 48 synth models from Mutable Instruments Braids, the well-known Eurorack module
   - a wave synth for basses, leads and pads
   - the sound channels of the NES and Game Boy
+  - a low-ram juno emulator
   - a sampler that keeps drum loops in time with your song and slices them up
-- **66 effect commands**, from vibrato and arpeggios to tape stops, stutters, time-stretching and bitcrushing.
+- **Mad effect commands**, from vibrato and arpeggios to tape stops, stutters, time-stretching and bitcrushing.
 - **LIVE mode.** Launch parts of your song like clips, always in time with the bar.
-- **PERFORM.** Loop, roll, reverse, shuffle or tape-stop any track on the fly. The song keeps its place underneath, so letting go always lands in time.
+- **PERFORM.** Loop, roll, reverse, shuffle or tape-stop any track on the fly.
 - **WAV export**, as one stereo mix or a file per track, to finish in other software.
-- **Hard to lose work in.** There's undo, autosave and recovery after a crash.
 
 <p align="center">
   <img src="docs/images/instrument.png" width="48%" alt="The instrument screen, set to an NES pulse channel">
