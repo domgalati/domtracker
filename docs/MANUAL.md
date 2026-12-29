@@ -74,7 +74,8 @@ The solid block is what you hear; the outline is where the track will come home 
 * A `*` after the song name means unsaved changes. `NEW SONG`, `LOAD` and `QUIT` then ask you to hold `Edit` to discard, or save first.
 * `SAVE` asks before replacing a file that belongs to a different song. Re-saving the open song never asks.
 * Unsaved work is autosaved every 20 seconds to `.domtracker-autosave.dtr` in the working directory and offered at the next launch.
-* The theme is stored in `~/.config/domtracker/settings.txt` (or under `$XDG_CONFIG_HOME`), and in `%APPDATA%\domtracker` on Windows.
+* `THEME VIEW` and `FONT` on the PROJECT screen change how DomTracker looks. Hold `Edit` and press left or right on `FONT` to try all 12.
+* The theme and font are stored in `~/.config/domtracker/settings.txt` (or under `$XDG_CONFIG_HOME`), and in `%APPDATA%\domtracker` on Windows.
 
 ## Instruments
 * **MACROSYN**: the 48 models of Mutable Instruments Braids.

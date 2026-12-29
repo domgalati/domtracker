@@ -1,5 +1,6 @@
-//! Per-user settings (theme) as small readable text. File access lives in the app.
+//! Per-user settings (theme and font) as small readable text. File access lives in the app.
 
+use crate::font::FontId;
 use crate::framebuffer::{Color, Theme, ThemeId};
 use crate::state::UiState;
 
@@ -18,7 +19,7 @@ fn editable(t: &mut Theme) -> [(&'static str, &mut Color); 7] {
 
 impl UiState {
     pub fn settings_text(&self) -> String {
-        let mut out = format!("THEME {}\n", self.theme_id.name());
+        let mut out = format!("THEME {}\nFONT {}\n", self.theme_id.name(), self.font.name());
         let mut theme = self.custom_theme;
         for (name, c) in editable(&mut theme) {
             out.push_str(&format!("COLOR {name} {:02X}{:02X}{:02X}\n", c.0, c.1, c.2));
@@ -29,6 +30,13 @@ impl UiState {
     /// Applies saved settings, ignoring anything unrecognised.
     pub fn apply_settings(&mut self, text: &str) {
         for line in text.lines() {
+            // Font names can have spaces
+            if let Some(name) = line.strip_prefix("FONT ") {
+                if let Some(&id) = FontId::ALL.iter().find(|f| f.name() == name.trim()) {
+                    self.font = id;
+                }
+                continue;
+            }
             let parts: Vec<&str> = line.split_whitespace().collect();
             match parts[..] {
                 ["THEME", name] => {

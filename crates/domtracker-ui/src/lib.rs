@@ -1,4 +1,5 @@
 pub mod edit;
+pub mod font;
 pub mod framebuffer;
 pub mod map;
 pub mod perform;
@@ -325,14 +326,46 @@ mod tests {
         let mut a = UiState::default();
         a.set_theme_preset(ThemeId::Reef);
         a.custom_theme.accent = Color(1, 2, 0xFE);
+        a.font = crate::font::FontId::CutCorner; // a name with a space in it
         let mut b = UiState::default();
         b.apply_settings(&a.settings_text());
         b.apply_settings("garbage\nCOLOR BG zzzzzz\nCOLOR BG \n");
-        assert_eq!((b.theme_id, b.custom_theme), (a.theme_id, a.custom_theme));
+        b.apply_settings("FONT NOPE\nFONT \n");
+        assert_eq!((b.theme_id, b.custom_theme, b.font), (a.theme_id, a.custom_theme, a.font));
 
         assert_eq!(a.hint("{E}+{A}"), "Z+CTRL");
         a.pad_hints = true;
         assert_eq!(a.hint("{E}+{A}"), "A+R1");
+    }
+
+    #[test]
+    fn every_font_is_complete_and_keeps_hex_digits_apart() {
+        use crate::font::FontId;
+        for font in FontId::ALL {
+            for ch in ('A'..='Z').chain('0'..='9') {
+                let g = font.glyph(ch);
+                assert!(g.iter().any(|&r| r != 0), "{} has no {ch}", font.name());
+                assert!(g.iter().all(|&r| r < 32), "{} {ch} is too wide", font.name());
+                assert_eq!(g, font.glyph(ch.to_ascii_lowercase()));
+            }
+            let hex: Vec<_> = "0123456789ABCDEF".chars().map(|c| font.glyph(c)).collect();
+            for (i, a) in hex.iter().enumerate() {
+                assert!(!hex[..i].contains(a), "{} repeats hex digit {i:X}", font.name());
+            }
+        }
+    }
+
+    #[test]
+    fn font_row_steps_through_fonts_without_touching_the_song() {
+        use crate::font::FontId;
+        let mut p = create_demo_project(44100);
+        let mut ui = UiState { screen: Screen::Project, project_row: 9, ..Default::default() };
+        tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
+        assert_eq!(ui.font, FontId::Square);
+        tap(&mut ui, &mut p, &[Button::Edit, Button::Left]);
+        tap(&mut ui, &mut p, &[Button::Edit, Button::Left]);
+        assert_eq!(ui.font, FontId::Mainframe);
+        assert!(!ui.dirty);
     }
 
     #[test]

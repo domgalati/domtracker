@@ -648,6 +648,15 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
     ui_prj.render(&mut fb, project, engine.sequencer.mode, &heads, &engine.track_peaks, &engine.scope);
     write_ppm(&dir.join("project_main.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
 
+    ui_prj.project_row = 9;
+    for font in domtracker_ui::font::FontId::ALL {
+        let name = font.name().to_lowercase().replace(' ', "_");
+        ui_prj.font = font;
+        ui_prj.render(&mut fb, project, engine.sequencer.mode, &heads, &engine.track_peaks, &engine.scope);
+        write_ppm(&dir.join(format!("font_{name}.ppm")), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
+    }
+    (ui_prj.project_row, ui_prj.font) = Default::default();
+
     ui_prj.project_sub = ProjectSubView::ThemeView;
     ui_prj.theme_editor.cursor = 4; // Accent color
     ui_prj.render(&mut fb, project, engine.sequencer.mode, &heads, &engine.track_peaks, &engine.scope);

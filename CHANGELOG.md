@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Choose from 12 fonts with the new FONT setting on the PROJECT screen. It's remembered for next time, like the theme.
+
 ## 0.9.0-beta.1
 
 The first public beta, for the TrimUI Brick, Linux and Windows. It's ready to make music with, but save often and keep copies of songs you care about.

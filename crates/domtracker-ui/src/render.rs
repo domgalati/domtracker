@@ -74,6 +74,7 @@ impl UiState {
         peaks: &[f32; TRACK_COUNT],
         scope: &[f32; SCOPE_LEN],
     ) {
+        fb.font = self.font;
         self.render_screen(fb, project, play_mode, playheads, peaks, scope);
         self.render_confirm(fb, &self.custom_theme);
     }
@@ -1288,17 +1289,18 @@ impl UiState {
         }
 
         // Section 3: Sub-Views & Utilities
-        fb.draw_str_px(8, 160, "UTILITIES", t.cyan, None);
-        fb.fill_rect(6, 169, 190, 1, t.border);
+        fb.draw_str_px(8, 155, "UTILITIES", t.cyan, None);
+        fb.fill_rect(6, 164, 190, 1, t.border);
 
-        let util_rows: [(usize, &str, String); 4] = [
+        let util_rows: [(usize, &str, String); 5] = [
             (8, "THEME VIEW", format!("{} >", self.theme_id.name())),
-            (9, "RENDER VIEW", format!("{} >", self.render_cfg.mode.name())),
-            (10, "TIME STATS", format_hms(project.playtime_secs + self.sys_stats.session_secs)),
-            (11, "QUIT", "EXIT TRACKER".to_string()),
+            (9, "FONT", format!("< {} >", self.font.name())),
+            (10, "RENDER VIEW", format!("{} >", self.render_cfg.mode.name())),
+            (11, "TIME STATS", format_hms(project.playtime_secs + self.sys_stats.session_secs)),
+            (12, "QUIT", "EXIT TRACKER".to_string()),
         ];
         for (i, (idx, lbl, val)) in util_rows.iter().enumerate() {
-            let py = 173 + i * 11;
+            let py = 168 + i * 11;
             let is_cur = self.project_row == *idx;
             fb.draw_str_px(10, py, lbl, t.dim, None);
             fb.draw_str_px(
@@ -1307,7 +1309,7 @@ impl UiState {
                 val,
                 if is_cur {
                     t.on_accent
-                } else if *idx == 11 {
+                } else if *idx == 12 {
                     t.red
                 } else {
                     t.accent
@@ -1367,6 +1369,15 @@ impl UiState {
                 fb.draw_str_px(208, 106, "OR PRESETS", t.cyan, None);
             }
             9 => {
+                fb.draw_str_px(208, 31, "FONT PREVIEW", t.accent, None);
+                fb.fill_rect(208, 41, 100, 1, t.border);
+                let lines = ["ABCDEFGHIJKLM", "NOPQRSTUVWXYZ", "0123456789", "C-4 7F 0A OFS"];
+                for (i, line) in lines.iter().enumerate() {
+                    fb.draw_str_px(208, 48 + i * 12, line, t.fg, None);
+                }
+                fb.draw_str_px(208, 104, &self.hint("{E}+←→:CHANGE"), t.cyan, None);
+            }
+            10 => {
                 fb.draw_str_px(208, 31, "WAV EXPORT", t.accent, None);
                 fb.fill_rect(208, 41, 100, 1, t.border);
                 fb.draw_str_px(208, 48, self.render_cfg.mode.name(), t.green, None);

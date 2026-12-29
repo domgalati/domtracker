@@ -11,6 +11,7 @@ use domtracker_core::perform::Bend;
 use domtracker_dsp::chip::chip_params;
 
 use crate::edit::{Clipboard, Confirm, History, Selection};
+use crate::font::FontId;
 use crate::framebuffer::{Color, Theme, ThemeId};
 use crate::perform::PerformState;
 
@@ -261,6 +262,7 @@ pub struct UiState {
     pub map_peek: Option<u32>,
     pub theme_id: ThemeId,
     pub custom_theme: Theme,
+    pub font: FontId,
     pub held: ButtonState,
     // Song view cursors
     pub song_track: usize,
@@ -463,6 +465,7 @@ impl Default for UiState {
             map_peek: None,
             theme_id: ThemeId::Wave,
             custom_theme: ThemeId::Wave.palette(),
+            font: FontId::default(),
             held: ButtonState::default(),
             song_track: 0,
             song_row: 0,
@@ -1238,7 +1241,7 @@ impl UiState {
                 self.mixer_col = (self.mixer_col as i32 + dx + dy).clamp(0, 13) as usize;
             }
             Screen::Project => {
-                self.project_row = (self.project_row as i32 + dy).clamp(0, 11) as usize;
+                self.project_row = (self.project_row as i32 + dy).clamp(0, 12) as usize;
             }
             Screen::Perform => {} // see perform_press
         }
@@ -1372,13 +1375,13 @@ impl UiState {
                 8 => {
                     self.project_sub = ProjectSubView::ThemeView;
                 }
-                9 => {
+                10 => {
                     self.project_sub = ProjectSubView::RenderView;
                 }
-                10 => {
+                11 => {
                     self.project_sub = ProjectSubView::TimeStats;
                 }
-                11 => {
+                12 => {
                     return self.guard_unsaved("QUIT", UiAction::Quit);
                 }
                 _ => {}
@@ -1631,6 +1634,7 @@ impl UiState {
                     project.mixer.master_volume =
                         (project.mixer.master_volume as i32 + step).clamp(0, 255) as u8;
                 }
+                9 => self.font = self.font.step(sign),
                 _ => {}
             },
         }
