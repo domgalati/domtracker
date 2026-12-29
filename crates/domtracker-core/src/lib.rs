@@ -137,13 +137,16 @@ mod tests {
     }
 
     #[test]
-    fn every_fx_has_a_readable_summary() {
+    fn every_fx_is_named_and_its_value_explained() {
         for &c in FxCmd::ALL {
-            assert!(!c.summary().is_empty(), "{}", c.code());
+            assert!((1..=17).contains(&c.name().len()), "{}", c.code());
+            assert!(c.xy_labels().is_none_or(|(x, y)| x.len() <= 9 && y.len() <= 9), "{}", c.code());
+            assert_eq!(c.value_note().is_empty(), c.xy_labels().is_some(), "{}", c.code());
+            assert!(c.value_note().lines().all(|l| l.len() <= 22), "{}", c.code());
             assert_eq!(c.xy_labels().is_some(), c.help().contains(" XY:"), "{}", c.code());
         }
-        assert_eq!(FxCmd::Aka.summary(), "AKAI STRETCH");
-        assert_eq!(FxCmd::Aka.xy_labels(), Some(("CYC", "SPD")));
+        // The picker has room for 13 rows
+        assert!(super::fx::FxCategory::ALL.iter().all(|&g| FxCmd::in_category(g).len() <= 13));
     }
 
     use super::model::TRACK_COUNT;

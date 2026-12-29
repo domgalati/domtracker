@@ -513,11 +513,16 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
     ui.render(&mut fb, project, engine.sequencer.mode, &heads, &engine.track_peaks, &engine.scope);
     write_ppm(&dir.join("phrase.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
 
-    // 3. Hold-Z FX Picker on Phrase 05 (Sampler -> Synth commands greyed out!)
+    // 3. Hold-Z FX Picker on Phrase 05 (on a sampler, so without the synth commands)
     let mut proj_copy = project.clone();
     ui.set_button(Button::Edit, true, &mut proj_copy);
     ui.render(&mut fb, &proj_copy, engine.sequencer.mode, &heads, &engine.track_peaks, &engine.scope);
     write_ppm(&dir.join("fx_picker.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
+    // ...and on FX3, where it opens on the other side
+    let mut ui_fx3 = UiState { screen: Screen::Phrase, phrase_id: 5, phrase_row: 14, phrase_col: 7, ..Default::default() };
+    ui_fx3.set_button(Button::Edit, true, &mut proj_copy);
+    ui_fx3.render(&mut fb, &proj_copy, engine.sequencer.mode, &heads, &engine.track_peaks, &engine.scope);
+    write_ppm(&dir.join("fx_picker_fx3.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
 
     // 4. Sample Browser screen (using a temp showcase dir or current dir)
     let mut ui_sb = UiState::default();

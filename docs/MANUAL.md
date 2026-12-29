@@ -102,7 +102,19 @@ The solid block is what you hear; the outline is where the track will come home 
 * **SAMPLER**: PCM or float `.wav` files. With `BEATSYNC` set to `REPITCH`, a loop of `SYNCLINE` steps follows the song's tempo. `SLICES` cuts it into equal parts for `OFS` to jump between.
 
 ## Effect commands
-Hold `Edit` on an effect column to open the picker. Values are hexadecimal. `XX` is one value; `XY` is two, one per digit. Effects marked `00=OFF` stay on until you switch them off, and `FXO` clears them all.
+Hold `Edit` on an effect column to open the picker beside it. `Left/Right` changes group, `Up/Down` chooses an effect, and letting go puts it in the slot. `Opt` clears the slot instead. The picker only offers effects that work with the step's instrument, and shows what each value means. A new effect starts at its own default value.
+
+| Group | What's in it |
+| --- | --- |
+| `SEQ` | Timing, chance, jumps, tempo and tables |
+| `PITCH` | Slides, vibrato and offsets |
+| `MIX` | Volume, pan, filter and sends |
+| `SOUND` | The instrument's own controls: slices and direction for a sampler, shape and timbre for a synth |
+| `GLITCH` | Stutters, stretches and tape effects. One at a time per track |
+| `COLOR` | Distortion, flangers, pitch and filter sweeps |
+| `MOVE` | Gates, pan chops, echo and reverb throws, and `FXO` |
+
+Values are hexadecimal. `XX` is one value; `XY` is two, one per digit. Effects marked `00=OFF` stay on until you switch them off, and `FXO` clears them all.
 
 | Command | Value | What it does |
 | --- | --- | --- |

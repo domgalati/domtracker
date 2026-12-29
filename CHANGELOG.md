@@ -6,6 +6,8 @@
 - Play effects live on PERFORM: shuffle, tape stop, freeze, gate, crush, lowpass sweep, echo and reverb. Hold or latch them like loops, on their own or on top of one. Letting go brings back the phrase's own effects.
 - PERFORM has one LOOP move instead of six. Press left or right to change its length, from 8 steps down to a quarter of one, before or while you play it. Effects have amounts that work the same way.
 - On PERFORM, choose a track with Audition and up or down. Tapping Audition still groups tracks.
+- The effect picker now opens beside the step you're editing. It shows effects by name in seven clearer groups, explains their values, and leaves out ones the instrument can't use.
+- Fixed: switching a slot from one effect to another kept the old value, which could make the new effect sound wrong. It now starts at its own default.
 
 ## 0.9.0-beta.1
 

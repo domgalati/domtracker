@@ -2,45 +2,42 @@
 
 use crate::model::InstrumentKind;
 
+/// The groups the effect picker shows, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FxCategory {
     Seq,
-    PitchSample,
+    Pitch,
     Mix,
-    Synth,
-    RollerTime,
-    RollerColour,
+    /// Controls that belong to one kind of instrument, plus its envelope.
+    Sound,
+    /// Roller effects that replay what the track just played. Only one runs at a time.
+    Glitch,
+    /// Roller effects that change the tone.
+    Color,
+    /// Roller effects that chop, pan or throw the sound.
+    Move,
 }
 
 impl FxCategory {
-    pub const ALL: [FxCategory; 6] = [
+    pub const ALL: [FxCategory; 7] = [
         FxCategory::Seq,
-        FxCategory::PitchSample,
+        FxCategory::Pitch,
         FxCategory::Mix,
-        FxCategory::Synth,
-        FxCategory::RollerTime,
-        FxCategory::RollerColour,
+        FxCategory::Sound,
+        FxCategory::Glitch,
+        FxCategory::Color,
+        FxCategory::Move,
     ];
 
-    pub fn short_title(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             FxCategory::Seq => "SEQ",
-            FxCategory::PitchSample => "PT/SM",
+            FxCategory::Pitch => "PITCH",
             FxCategory::Mix => "MIX",
-            FxCategory::Synth => "SYNTH",
-            FxCategory::RollerTime => "RL:TM",
-            FxCategory::RollerColour => "RL:CL",
-        }
-    }
-
-    pub fn full_title(self) -> &'static str {
-        match self {
-            FxCategory::Seq => "SEQUENCER",
-            FxCategory::PitchSample => "PITCH & SAMPLER",
-            FxCategory::Mix => "MIX & FILTER",
-            FxCategory::Synth => "SYNTH / BRAIDS",
-            FxCategory::RollerTime => "ROLLER TIME",
-            FxCategory::RollerColour => "ROLLER COLOUR",
+            FxCategory::Sound => "SOUND",
+            FxCategory::Glitch => "GLITCH",
+            FxCategory::Color => "COLOR",
+            FxCategory::Move => "MOVE",
         }
     }
 }
@@ -219,10 +216,7 @@ impl FxCmd {
             | FxCmd::Sld
             | FxCmd::Prt
             | FxCmd::Vib
-            | FxCmd::Pit
-            | FxCmd::Ofs
-            | FxCmd::Rev
-            | FxCmd::Bsy => FxCategory::PitchSample,
+            | FxCmd::Pit => FxCategory::Pitch,
 
             FxCmd::Vol
             | FxCmd::Vsl
@@ -234,14 +228,17 @@ impl FxCmd {
             | FxCmd::Dly
             | FxCmd::Rvb => FxCategory::Mix,
 
-            FxCmd::Shp
+            FxCmd::Ofs
+            | FxCmd::Rev
+            | FxCmd::Bsy
+            | FxCmd::Shp
             | FxCmd::Tmb
             | FxCmd::Clr
             | FxCmd::Tsl
             | FxCmd::Csl
             | FxCmd::Atk
             | FxCmd::Dec
-            | FxCmd::Trg => FxCategory::Synth,
+            | FxCmd::Trg => FxCategory::Sound,
 
             FxCmd::Stu
             | FxCmd::Rpd
@@ -255,7 +252,7 @@ impl FxCmd {
             | FxCmd::Hlf
             | FxCmd::Dbl
             | FxCmd::Aka
-            | FxCmd::Slk => FxCategory::RollerTime,
+            | FxCmd::Slk => FxCategory::Glitch,
 
             FxCmd::Pre
             | FxCmd::Cru
@@ -266,14 +263,15 @@ impl FxCmd {
             | FxCmd::Det
             | FxCmd::Shf
             | FxCmd::Wob
-            | FxCmd::Gat
+            | FxCmd::Lps
+            | FxCmd::Hps => FxCategory::Color,
+
+            FxCmd::Gat
             | FxCmd::Pch
             | FxCmd::Skp
-            | FxCmd::Lps
-            | FxCmd::Hps
             | FxCmd::Eht
             | FxCmd::Rvt
-            | FxCmd::Fxo => FxCategory::RollerColour,
+            | FxCmd::Fxo => FxCategory::Move,
         }
     }
 
@@ -285,8 +283,8 @@ impl FxCmd {
             .collect()
     }
 
-    /// Context-aware availability check used by the FX Picker to grey out disqualified commands.
-    /// Returns `Ok(())` when valid, or `Err(reason)` explaining why it is greyed out.
+    /// Context-aware availability check used by the effect picker to leave out commands that can't work.
+    /// Returns `Ok(())` when valid, or `Err(reason)` explaining why not.
     pub fn check_available(
         self,
         inst_kind: Option<InstrumentKind>,
@@ -579,37 +577,152 @@ impl FxCmd {
         }
     }
 
-    /// What the command does, without its code, X/Y legend or "(00=OFF)" suffix.
-    pub fn summary(self) -> &'static str {
+    /// What the command is called. At most 17 characters.
+    pub fn name(self) -> &'static str {
         match self {
-            FxCmd::Arp => return "ARPEGGIO",
-            FxCmd::Ret => return "RETRIGGER",
-            FxCmd::Vib => return "VIBRATO",
-            FxCmd::Vsl => return "VOLUME SLIDE",
-            _ => {}
+            FxCmd::None => "NO EFFECT",
+            FxCmd::Arp => "ARPEGGIO",
+            FxCmd::Del => "DELAY NOTE",
+            FxCmd::Kil => "CUT NOTE",
+            FxCmd::Ret => "RETRIGGER",
+            FxCmd::Prb => "PROBABILITY",
+            FxCmd::Hop => "JUMP TO STEP",
+            FxCmd::Grv => "GROOVE",
+            FxCmd::Tmp => "TEMPO",
+            FxCmd::Tbl => "START TABLE",
+            FxCmd::Tic => "TABLE SPEED",
+            FxCmd::Slu => "SLIDE UP",
+            FxCmd::Sld => "SLIDE DOWN",
+            FxCmd::Prt => "PORTAMENTO",
+            FxCmd::Vib => "VIBRATO",
+            FxCmd::Pit => "PITCH OFFSET",
+            FxCmd::Ofs => "SAMPLE OFFSET",
+            FxCmd::Rev => "REVERSE",
+            FxCmd::Bsy => "BEAT SYNC",
+            FxCmd::Vol => "VOLUME",
+            FxCmd::Vsl => "VOLUME SLIDE",
+            FxCmd::Pan => "PAN",
+            FxCmd::Cut => "CUTOFF",
+            FxCmd::Res => "RESONANCE",
+            FxCmd::Flt => "CUTOFF SLIDE",
+            FxCmd::Cho => "CHORUS",
+            FxCmd::Dly => "DELAY",
+            FxCmd::Rvb => "REVERB",
+            FxCmd::Shp => "SHAPE",
+            FxCmd::Tmb => "TIMBRE",
+            FxCmd::Clr => "COLOR",
+            FxCmd::Tsl => "TIMBRE SLIDE",
+            FxCmd::Csl => "COLOR SLIDE",
+            FxCmd::Atk => "ATTACK",
+            FxCmd::Dec => "DECAY",
+            FxCmd::Trg => "STRIKE AGAIN",
+            FxCmd::Stu => "STUTTER",
+            FxCmd::Rpd => "REPEAT PITCH DOWN",
+            FxCmd::Rpu => "REPEAT PITCH UP",
+            FxCmd::Rls => "ROLL SLOWER",
+            FxCmd::Frz => "FREEZE",
+            FxCmd::Rnd => "SHUFFLE",
+            FxCmd::Tps => "TAPE STOP",
+            FxCmd::Tpu => "TAPE START",
+            FxCmd::Spn => "SPIN BACK",
+            FxCmd::Hlf => "HALF SPEED",
+            FxCmd::Dbl => "DOUBLE SPEED LOOP",
+            FxCmd::Aka => "AKAI STRETCH",
+            FxCmd::Slk => "SILK STRETCH",
+            FxCmd::Pre => "PREAMP",
+            FxCmd::Cru => "BITCRUSH",
+            FxCmd::Drv => "DISTORTION",
+            FxCmd::Jet => "JET FLANGER",
+            FxCmd::Cmb => "COMB FILTER",
+            FxCmd::Rng => "RING MOD",
+            FxCmd::Det => "DETUNE",
+            FxCmd::Shf => "PITCH SHIFT",
+            FxCmd::Wob => "WOBBLE",
+            FxCmd::Gat => "GATE",
+            FxCmd::Pch => "PAN CHOP",
+            FxCmd::Skp => "SKIP",
+            FxCmd::Lps => "LOWPASS SWEEP",
+            FxCmd::Hps => "HIGHPASS SWEEP",
+            FxCmd::Eht => "ECHO THROW",
+            FxCmd::Rvt => "REVERB THROW",
+            FxCmd::Fxo => "ALL OFF",
         }
-        let h = self.help();
-        let body = h.split_once(": ").map_or(h, |(_, b)| b);
-        let end = [" X:", " Y:", " ("].iter().filter_map(|p| body.find(p)).min();
-        &body[..end.unwrap_or(body.len())]
     }
 
     /// Meaning of the high and low digit for commands that take two separate values.
+    /// At most 9 characters each.
     pub fn xy_labels(self) -> Option<(&'static str, &'static str)> {
+        Some(match self {
+            FxCmd::Arp => ("2ND NOTE", "3RD NOTE"),
+            FxCmd::Ret => ("VOLUME", "TICKS"),
+            FxCmd::Vib => ("SPEED", "DEPTH"),
+            FxCmd::Vsl => ("UP", "DOWN"),
+            FxCmd::Stu => ("RATE", "GATE"),
+            FxCmd::Rpd => ("SEMITONES", "LENGTH"),
+            FxCmd::Rpu => ("SEMITONES", "LENGTH"),
+            FxCmd::Rls => ("SLOWDOWN", "LENGTH"),
+            FxCmd::Frz => ("GRAIN", "SCATTER"),
+            FxCmd::Rnd => ("SLICE", "RANGE"),
+            FxCmd::Spn => ("SPEED", "FADE"),
+            FxCmd::Hlf => ("SPEED", "TONE"),
+            FxCmd::Dbl => ("SPEED", "LENGTH"),
+            FxCmd::Aka => ("GRAIN", "STRETCH"),
+            FxCmd::Slk => ("STRETCH", "FLANGE"),
+            FxCmd::Cru => ("BITS", "RATE"),
+            FxCmd::Drv => ("GAIN", "TONE"),
+            FxCmd::Jet => ("RATE", "FEEDBACK"),
+            FxCmd::Cmb => ("PITCH", "FEEDBACK"),
+            FxCmd::Rng => ("FREQUENCY", "DRIFT"),
+            FxCmd::Det => ("CENTS", "WIDTH"),
+            FxCmd::Shf => ("INTERVAL", "MIX"),
+            FxCmd::Wob => ("RATE", "RESONANCE"),
+            FxCmd::Gat => ("RATE", "GAP"),
+            FxCmd::Pch => ("RATE", "WIDTH"),
+            FxCmd::Skp => ("STEP", "EVERY"),
+            FxCmd::Lps => ("CUTOFF", "TIME"),
+            FxCmd::Hps => ("CUTOFF", "TIME"),
+            _ => return None,
+        })
+    }
+
+    /// How to read the value of a command that takes a single one: up to two lines of 22 characters.
+    pub fn value_note(self) -> &'static str {
         match self {
-            FxCmd::Arp => return Some(("SEMI", "SEMI")),
-            FxCmd::Ret => return Some(("VOL", "TICKS")),
-            FxCmd::Vib => return Some(("SPEED", "DEPTH")),
-            FxCmd::Vsl => return Some(("UP", "DOWN")),
-            FxCmd::Stu => return Some(("RATE", "GATE")),
-            _ => {}
+            FxCmd::Del => "TICKS TO WAIT",
+            FxCmd::Kil => "TICKS UNTIL IT STOPS",
+            FxCmd::Prb => "00 IS NEVER\nFF IS ALWAYS",
+            FxCmd::Hop => "THE STEP TO JUMP TO",
+            FxCmd::Grv => "GROOVE NUMBER",
+            FxCmd::Tmp => "BPM, WRITTEN IN HEX\n80 IS 128 BPM",
+            FxCmd::Tbl => "TABLE NUMBER\nFF STOPS THE TABLE",
+            FxCmd::Tic => "TICKS PER TABLE STEP",
+            FxCmd::Slu | FxCmd::Sld | FxCmd::Prt => "HIGHER IS FASTER",
+            FxCmd::Pit => "80 IS NO CHANGE\n4 PER SEMITONE",
+            FxCmd::Ofs => "SLICE NUMBER, OR HOW\nFAR IN WITHOUT SLICES",
+            FxCmd::Rev => "00 BACK, 01 FORWARD\n02 SWITCH DIRECTION",
+            FxCmd::Bsy => "STEPS THE SAMPLE LASTS",
+            FxCmd::Vol => "FF IS LOUDEST",
+            FxCmd::Pan => "00 LEFT, FF RIGHT\n80 CENTER",
+            FxCmd::Cut => "FF IS FULLY OPEN",
+            FxCmd::Res => "FF IS STRONGEST",
+            FxCmd::Flt | FxCmd::Tsl | FxCmd::Csl => "80 IS NO CHANGE\nUP ABOVE, DOWN BELOW",
+            FxCmd::Cho | FxCmd::Dly | FxCmd::Rvb => "HOW MUCH TO SEND",
+            FxCmd::Shp => "MODEL OR WAVE NUMBER",
+            FxCmd::Tmb | FxCmd::Clr => "FROM 00 TO FF",
+            FxCmd::Atk | FxCmd::Dec => "HIGHER IS LONGER",
+            FxCmd::Trg => "ANY VALUE WORKS",
+            FxCmd::Tps | FxCmd::Tpu => "LENGTH IN 1/16 NOTES",
+            FxCmd::Pre => "HIGHER IS DIRTIER",
+            FxCmd::Eht | FxCmd::Rvt => "HOW MUCH TO SEND\n00 STOPS THE SEND",
+            FxCmd::Fxo => "STOPS ALL GLITCH,\nCOLOR AND MOVE EFFECTS",
+            FxCmd::None => "LEAVES THIS STEP EMPTY",
+            _ => "",
         }
-        let h = self.help();
-        let word = |tag: &str| {
-            let rest = &h[h.find(tag)? + tag.len()..];
-            Some(rest.split(' ').next().unwrap_or(rest))
-        };
-        Some((word(" X:")?, word(" Y:")?))
+    }
+
+    /// Whether the effect stays on until a value of 00 switches it off.
+    pub fn stays_on(self) -> bool {
+        self.help().contains("(00=OFF)")
     }
 
     pub fn from_code(s: &str) -> Self {

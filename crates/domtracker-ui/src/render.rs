@@ -1,7 +1,7 @@
 //! Direction B Renderer — Split Lookahead + Switchable Hardware Themes.
 
 use braids_sys::SHAPE_NAMES;
-use domtracker_core::fx::{FxCategory, FxCmd, FxSlot};
+use domtracker_core::fx::{FxCmd, FxSlot};
 use domtracker_core::model::{
     format_note, Instrument, InstrumentKind, Project, SampleBuffer, CHAIN_STEPS, EMPTY_U8,
     PHRASE_STEPS, SONG_ROWS, TABLE_STEPS, TRACK_COUNT,
@@ -147,11 +147,6 @@ impl UiState {
             self.render_sample_browser(fb, &t);
             return;
         }
-        if self.fx_picker.open {
-            self.render_fx_picker(fb, project, &t);
-            return;
-        }
-
         fb.clear(t.bg);
 
         // 1. Full-width Header Bar (y = 0..20) with Background Waveform
@@ -174,7 +169,10 @@ impl UiState {
         // 3. Crisp Single-Line Context / Status Strip (y = 227..239)
         fb.fill_rect(0, 227, FB_W, 1, t.border);
         fb.fill_rect(0, 228, FB_W, 12, t.bg);
-        if self.status_ttl > 0 {
+        if self.fx_picker.open {
+            let keys = "←→:GROUP  ↑↓:EFFECT  RELEASE {E}:APPLY  {O}:CLEAR";
+            fb.draw_str_px(7, 230, &self.hint(keys), t.dim, None);
+        } else if self.status_ttl > 0 {
             fb.draw_str_px(7, 230, &self.hint(&self.status_msg), t.accent, None);
         } else if let Some(p) = self.render_cfg.progress {
             fb.draw_str_px(7, 230, &format!("RENDERING {:3.0}%", p * 100.0), t.green, None);
@@ -184,7 +182,13 @@ impl UiState {
             fb.draw_str_px(7, 230, &help, t.dim, None);
         }
 
-        // 4. Screen map while Select (or Shift on a keyboard) is held
+        // 4. The effect picker, beside the slot being edited
+        if self.fx_picker.open {
+            self.render_fx_picker(fb, project, &t);
+            return;
+        }
+
+        // 5. Screen map while Select (or Shift on a keyboard) is held
         if self.map_visible() {
             self.render_map(fb, any_bent, &t);
         }
@@ -302,7 +306,7 @@ impl UiState {
                 if self.phrase_col >= 3 {
                     let fi = (self.phrase_col - 3) / 2;
                     if row.fx[fi].cmd == FxCmd::None && matches!(self.phrase_col, 3 | 5 | 7) {
-                        return "HOLD {E}:OPEN FX PICKER".to_string();
+                        return "HOLD {E}:CHOOSE AN EFFECT".to_string();
                     }
                     return row.fx[fi].cmd.help().to_string();
                 }
@@ -808,12 +812,12 @@ impl UiState {
         }
         fb.draw_str_px(x, y, &format!("{} {:02X}", fx.cmd.code(), fx.val), t.pink, None);
         let mut ly = y + 12;
-        for line in wrap(fx.cmd.summary(), 13).iter().take(3) {
+        for line in wrap(fx.cmd.name(), 13).iter().take(3) {
             fb.draw_str_px(x, ly, line, t.fg, None);
             ly += 9;
         }
         ly += 3;
-        if fx.val == 0 && fx.cmd.help().contains("(00=OFF)") {
+        if fx.val == 0 && fx.cmd.stays_on() {
             fb.draw_str_px(x, ly, "00 = OFF", t.dim, None);
         } else if let Some((xl, yl)) = fx.cmd.xy_labels() {
             fb.draw_str_px(x, ly, &format!("X:{:X} {}", fx.val >> 4, xl), t.cyan, None);
@@ -1669,140 +1673,99 @@ impl UiState {
 
     // --- Full-Screen Themed Modals ---
 
+    /// The effect picker: one group of named effects at a time, over the side of the screen that
+    /// doesn't hold the slot being edited.
     fn render_fx_picker(&self, fb: &mut Framebuffer, project: &Project, t: &Theme) {
-        fb.clear(t.bg);
+        const W: usize = 150;
+        const Y: usize = 24;
+        const H: usize = 200;
+        let pick = &self.fx_picker;
+        let on_left = pick.fx_index == 2;
+        let x = if on_left { 1 } else { 168 };
+        if on_left {
+            // Up to the FX3 column, so no half-covered FX2 values are left beside the panel
+            let edge = if pick.in_table { W + 1 } else { 168 };
+            fb.fill_rect(0, 21, edge, 206, t.bg);
+        } else {
+            fb.fill_rect(x - 2, 21, FB_W - x + 2, 206, t.bg);
+        }
+        fb.fill_rect(x, Y, W, H, t.panel);
+        fb.draw_rect_outline(x, Y, W, H, t.accent);
 
-        fb.fill_rect(0, 0, FB_W, 19, t.panel);
-        fb.fill_rect(0, 19, FB_W, 1, t.border);
-        fb.draw_str_px(7, 6, "FX PICKER", t.on_accent, Some(t.accent));
-        fb.fill_rect(68, 6, 1, 8, t.border_hi);
-
-        let inst_kind = self.picker_inst_kind(project);
-        let ctx_label = match (self.fx_picker.in_table, self.fx_picker.resolved_inst, inst_kind) {
-            (true, Some(id), Some(kind)) => format!(
-                "TBL {:02X} FX{} | I{:02X} {}",
-                self.table_id,
-                self.fx_picker.fx_index + 1,
-                id,
-                kind.name()
-            ),
-            (true, _, _) => format!("TBL {:02X} FX{} | ANY INST", self.table_id, self.fx_picker.fx_index + 1),
-            (false, Some(id), Some(kind)) => format!(
-                "PHR {:02X} FX{} | I{:02X} {}",
-                self.phrase_id,
-                self.fx_picker.fx_index + 1,
-                id,
-                kind.name()
-            ),
-            (false, _, _) => format!("PHR {:02X} FX{} | ANY INST", self.phrase_id, self.fx_picker.fx_index + 1),
-        };
-        let ctx_color = match inst_kind {
-            Some(InstrumentKind::Sampler) => t.green,
-            Some(
-                InstrumentKind::Macrosynth | InstrumentKind::Wavsynth | InstrumentKind::Chiptune,
-            ) => t.accent,
-            Some(InstrumentKind::None) => t.red,
-            None => t.dim,
-        };
-        fb.draw_str_px(76, 6, &ctx_label, ctx_color, None);
-
-        const COL_X: [usize; 6] = [1, 10, 19, 28, 37, 45];
-        let cat_colors = [t.cyan, t.green, t.accent, t.pink, t.orange, t.red];
-
-        for (ci, &cat) in FxCategory::ALL.iter().enumerate() {
-            let cx = COL_X[ci];
-            let px_col = cx * 6;
-            let is_active_col = ci == self.fx_picker.cat_idx;
-
-            if is_active_col {
-                let col_px = px_col.saturating_sub(5);
-                fb.fill_rect(col_px, 20, 48, 178, t.row_alt);
-                fb.fill_rect(col_px, 32, 48, 1, cat_colors[ci]);
-            }
-
-            fb.draw_str_px(
-                px_col,
-                23,
-                cat.short_title(),
-                if is_active_col { cat_colors[ci] } else { t.dim },
-                None,
-            );
-
-            let cmds = FxCmd::in_category(cat);
-            for (ri, &cmd) in cmds.iter().enumerate() {
-                let py = 36 + ri * 9;
-                if py + 8 > 196 {
-                    break;
-                }
-                let avail = cmd.check_available(inst_kind, self.fx_picker.in_table).is_ok();
-                let is_cur = is_active_col && ri == self.fx_picker.row_idx;
-                let is_orig = cmd == self.fx_picker.original_cmd && cmd != FxCmd::None;
-
-                let (fg, bg) = if is_cur {
-                    if avail {
-                        (t.on_accent, Some(t.accent))
-                    } else {
-                        (t.disq_fg, Some(t.disq_bg))
-                    }
-                } else if !avail {
-                    (t.faint, None)
-                } else if is_orig {
-                    (t.green, None)
-                } else {
-                    (t.fg, None)
-                };
-
-                if is_cur {
-                    let marker = if avail { ">" } else { "X" };
-                    fb.draw_str_px(
-                        px_col.saturating_sub(6),
-                        py,
-                        marker,
-                        if avail { cat_colors[ci] } else { t.red },
-                        None,
-                    );
-                } else if is_orig {
-                    fb.draw_str_px(px_col.saturating_sub(6), py, "*", t.green, None);
-                }
-                fb.draw_str_px(px_col, py, cmd.code(), fg, bg);
-            }
+        // Group names: the open one between the two that Left and Right lead to
+        let group = pick.selected.category();
+        let groups = self.picker_groups(project);
+        let n = groups.len();
+        let gi = groups.iter().position(|&g| g == group).unwrap_or(0);
+        let mid = x + W / 2;
+        fb.draw_str_px(mid - group.name().len() * 3, 30, group.name(), t.accent, None);
+        if n > 1 {
+            let prev = groups[(gi + n - 1) % n].name();
+            let next = groups[(gi + 1) % n].name();
+            fb.draw_str_px(x + 4, 30, "←", t.fg, None);
+            fb.draw_str_px(x + 12, 30, prev, t.dim, None);
+            fb.draw_str_px(x + W - 12 - next.len() * 6, 30, next, t.dim, None);
+            fb.draw_str_px(x + W - 10, 30, "→", t.fg, None);
+        }
+        for i in 0..n {
+            let col = if i == gi { t.accent } else { t.border_hi };
+            fb.fill_rect(mid - (n * 9 - 3) / 2 + i * 9, 41, 6, 2, col);
         }
 
-        fb.fill_rect(0, 198, FB_W, 1, t.border);
-        fb.fill_rect(0, 199, FB_W, 41, t.panel);
-
-        let selected = self.picker_selected_cmd();
-        let cat = selected.category();
-        let avail = selected.check_available(inst_kind, self.fx_picker.in_table);
-
-        fb.draw_str_px(
-            7,
-            204,
-            selected.code(),
-            if avail.is_ok() { cat_colors[self.fx_picker.cat_idx] } else { t.red },
-            None,
-        );
-        fb.draw_str_px(34, 204, cat.full_title(), t.dim, None);
-
-        match avail {
-            Ok(()) => {
-                let tag = if selected == FxCmd::None {
-                    "[CLEAR SLOT]".to_string()
-                } else {
-                    format!("[OK  DEF:{:02X}]", selected.default_val())
-                };
-                let tx = FB_W.saturating_sub(7 + tag.len() * 6);
-                fb.draw_str_px(tx, 204, &tag, t.green, None);
-            }
-            Err(reason) => {
-                let tag = format!("[DISABLED: {}]", reason);
-                let tx = FB_W.saturating_sub(7 + tag.len() * 6);
-                fb.draw_str_px(tx, 204, &tag, t.red, None);
-            }
+        for (i, cmd) in self.picker_cmds(project, group).into_iter().enumerate() {
+            let y = 49 + i * 10;
+            let (code_col, name_col) = if cmd == pick.selected {
+                fb.fill_rect(x + 3, y - 1, W - 6, 9, t.accent);
+                (t.on_accent, t.on_accent)
+            } else if cmd == pick.original_cmd {
+                (t.green, t.green)
+            } else {
+                (t.cyan, t.fg)
+            };
+            fb.draw_str_px(x + 8, y, cmd.code(), code_col, None);
+            fb.draw_str_px(x + 32, y, cmd.name(), name_col, None);
         }
 
-        fb.draw_str_px(7, 216, selected.help(), if avail.is_ok() { t.fg } else { t.dim }, None);
-        fb.draw_str_px(7, 229, &self.hint("HOLD {E}+{D}:SELECT  RELEASE {E}:APPLY  {O}:CLEAR"), t.dim, None);
+        let kind = self.picker_inst_kind(project);
+        if let (Some(id), Some(InstrumentKind::None)) = (pick.resolved_inst, kind) {
+            fb.draw_str_px(x + 8, 156, &format!("INSTRUMENT {id:02X} IS EMPTY."), t.dim, None);
+            fb.draw_str_px(x + 8, 167, "MOST EFFECTS NEED ONE.", t.dim, None);
+        }
+
+        // What the value will be, and what it means
+        fb.fill_rect(x + 8, 182, W - 16, 1, t.border);
+        let cmd = pick.selected;
+        if let Err(reason) = cmd.check_available(kind, pick.in_table) {
+            fb.draw_str_px(x + 8, 188, "DOES NOTHING HERE:", t.red, None);
+            fb.draw_str_px(x + 8, 200, reason, t.red, None);
+            return;
+        }
+        let kept = cmd == pick.original_cmd;
+        let slot = if pick.in_table {
+            project.tables[self.table_id as usize].rows[self.table_row].fx[pick.fx_index]
+        } else {
+            project.phrases[self.phrase_id as usize].rows[self.phrase_row].fx[pick.fx_index]
+        };
+        let val = if kept { slot.val } else { cmd.default_val() };
+        if cmd != FxCmd::None {
+            let label = if kept { "SET TO" } else { "STARTS AT" };
+            fb.draw_str_px(x + 8, 188, label, t.dim, None);
+            fb.draw_str_px(x + 14 + label.len() * 6, 188, &format!("{val:02X}"), t.accent, None);
+            if cmd.stays_on() {
+                fb.draw_str_px(x + W - 8 - 36, 188, "00=OFF", t.dim, None);
+            }
+        }
+        if let Some((hi, lo)) = cmd.xy_labels() {
+            for (y, digit, what, v) in [(200, "X", hi, val >> 4), (211, "Y", lo, val & 15)] {
+                fb.draw_str_px(x + 8, y, digit, t.cyan, None);
+                fb.draw_str_px(x + 20, y, what, t.fg, None);
+                fb.draw_str_px(x + W - 14, y, &format!("{v:X}"), t.accent, None);
+            }
+        } else {
+            for (i, line) in cmd.value_note().lines().enumerate() {
+                fb.draw_str_px(x + 8, 200 + i * 11, line, t.fg, None);
+            }
+        }
     }
 
     fn render_sample_browser(&self, fb: &mut Framebuffer, t: &Theme) {

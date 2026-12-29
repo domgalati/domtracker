@@ -455,8 +455,9 @@ pub struct FxPickerState {
     pub open: bool,
     pub in_table: bool,
     pub fx_index: usize,
-    pub cat_idx: usize,
-    pub row_idx: usize,
+    pub selected: FxCmd,
+    /// The last command looked at in each group, kept between uses.
+    pub places: [FxCmd; FxCategory::ALL.len()],
     pub resolved_inst: Option<u8>,
     pub original_cmd: FxCmd,
 }
@@ -650,10 +651,44 @@ impl UiState {
             .map(|inst| inst.kind)
     }
 
-    pub(crate) fn picker_selected_cmd(&self) -> FxCmd {
-        let cat = FxCategory::ALL[self.fx_picker.cat_idx % FxCategory::ALL.len()];
-        let cmds = FxCmd::in_category(cat);
-        cmds[self.fx_picker.row_idx.min(cmds.len().saturating_sub(1))]
+    /// The commands in a group that work here. What the slot already holds is always included.
+    pub(crate) fn picker_cmds(&self, project: &Project, group: FxCategory) -> Vec<FxCmd> {
+        let kind = self.picker_inst_kind(project);
+        let mut cmds = FxCmd::in_category(group);
+        cmds.retain(|c| {
+            *c == self.fx_picker.original_cmd || c.check_available(kind, self.fx_picker.in_table).is_ok()
+        });
+        cmds
+    }
+
+    /// The groups that have anything to offer here.
+    pub(crate) fn picker_groups(&self, project: &Project) -> Vec<FxCategory> {
+        let mut groups = FxCategory::ALL.to_vec();
+        groups.retain(|&g| !self.picker_cmds(project, g).is_empty());
+        groups
+    }
+
+    /// Up/Down goes through the group's commands, Left/Right through the groups. Both wrap round.
+    fn picker_step(&mut self, project: &Project, btn: Button) {
+        fn step<T: Copy + PartialEq>(list: &[T], from: T, forwards: bool) -> T {
+            let i = list.iter().position(|&x| x == from).unwrap_or(0);
+            list[(i + if forwards { 1 } else { list.len() - 1 }) % list.len()]
+        }
+        let from = self.fx_picker.selected;
+        self.fx_picker.selected = if matches!(btn, Button::Up | Button::Down) {
+            step(&self.picker_cmds(project, from.category()), from, btn == Button::Down)
+        } else {
+            let group = step(&self.picker_groups(project), from.category(), btn == Button::Right);
+            let cmds = self.picker_cmds(project, group);
+            let place = self.fx_picker.places[group as usize];
+            if cmds.contains(&place) { place } else { cmds[0] }
+        };
+        self.picker_remember();
+    }
+
+    fn picker_remember(&mut self) {
+        let cmd = self.fx_picker.selected;
+        self.fx_picker.places[cmd.category() as usize] = cmd;
     }
 
     fn open_fx_picker(&mut self, project: &Project, in_table: bool, fx_index: usize) {
@@ -680,33 +715,21 @@ impl UiState {
             FxCmd::None
         };
 
-        let cat = start_cmd.category();
-        let cat_idx = FxCategory::ALL
-            .iter()
-            .position(|&c| c == cat)
-            .unwrap_or(0);
-        let cmds = FxCmd::in_category(cat);
-        let row_idx = cmds.iter().position(|&c| c == start_cmd).unwrap_or(0);
-
         self.fx_picker = FxPickerState {
             open: true,
             in_table,
             fx_index,
-            cat_idx,
-            row_idx,
+            selected: start_cmd,
+            places: self.fx_picker.places,
             resolved_inst,
             original_cmd,
         };
+        self.picker_remember();
     }
 
     fn commit_fx_picker(&mut self, project: &mut Project) {
         self.fx_picker.open = false;
-        let chosen = self.picker_selected_cmd();
-        let inst_kind = self.picker_inst_kind(project);
-        if let Err(reason) = chosen.check_available(inst_kind, self.fx_picker.in_table) {
-            self.set_status(format!("{} BLOCKED: {}", chosen.code(), reason));
-            return;
-        }
+        let chosen = self.fx_picker.selected;
 
         let fi = self.fx_picker.fx_index;
         let slot = if self.fx_picker.in_table {
@@ -721,7 +744,8 @@ impl UiState {
             slot.val = 0;
             self.set_status("CLEARED FX");
         } else {
-            if changed && (self.fx_picker.original_cmd == FxCmd::None || slot.val == 0) {
+            // A value left over from another command would mean something else entirely
+            if changed {
                 slot.val = chosen.default_val();
             }
             self.last_fx_cmd = chosen;
@@ -1005,27 +1029,11 @@ impl UiState {
             return self.handle_project_subview(btn, project);
         }
 
-        // While the hold-Z FX Picker is open, D-pad browses the 6-column categorized grid & Opt clears!
+        // While the hold-Edit effect picker is open, the D-pad browses it and Opt clears the slot
         if self.fx_picker.open {
             match btn {
-                Button::Left => {
-                    self.fx_picker.cat_idx =
-                        (self.fx_picker.cat_idx + FxCategory::ALL.len() - 1) % FxCategory::ALL.len();
-                    let len = FxCmd::in_category(FxCategory::ALL[self.fx_picker.cat_idx]).len();
-                    self.fx_picker.row_idx = self.fx_picker.row_idx.min(len.saturating_sub(1));
-                }
-                Button::Right => {
-                    self.fx_picker.cat_idx = (self.fx_picker.cat_idx + 1) % FxCategory::ALL.len();
-                    let len = FxCmd::in_category(FxCategory::ALL[self.fx_picker.cat_idx]).len();
-                    self.fx_picker.row_idx = self.fx_picker.row_idx.min(len.saturating_sub(1));
-                }
-                Button::Up => {
-                    let len = FxCmd::in_category(FxCategory::ALL[self.fx_picker.cat_idx]).len();
-                    self.fx_picker.row_idx = (self.fx_picker.row_idx + len - 1) % len;
-                }
-                Button::Down => {
-                    let len = FxCmd::in_category(FxCategory::ALL[self.fx_picker.cat_idx]).len();
-                    self.fx_picker.row_idx = (self.fx_picker.row_idx + 1) % len;
+                Button::Left | Button::Right | Button::Up | Button::Down => {
+                    self.picker_step(project, btn);
                 }
                 Button::Opt => {
                     // Opt while holding Edit clears the FX slot cleanly

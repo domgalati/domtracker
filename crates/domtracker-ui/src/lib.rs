@@ -9,7 +9,7 @@ pub mod state;
 
 #[cfg(test)]
 mod tests {
-    use domtracker_core::fx::{FxCategory, FxCmd};
+    use domtracker_core::fx::{FxCategory, FxCmd, FxSlot};
     use domtracker_core::io::create_demo_project;
     use domtracker_core::model::InstrumentKind;
     use domtracker_core::sequencer::{PlayMode, TrackPlayhead};
@@ -63,7 +63,7 @@ mod tests {
     }
 
     #[test]
-    fn hold_z_opens_fx_picker_blocks_disqualified_and_applies_valid_with_default() {
+    fn hold_edit_opens_fx_picker_with_only_what_works_and_applies_defaults() {
         let mut proj = create_demo_project(44100);
         let mut ui = UiState::default();
         let mut fb = Framebuffer::new();
@@ -94,33 +94,51 @@ mod tests {
         // Render picker while open
         ui.render(&mut fb, &proj, PlayMode::Stopped, &heads, &peaks, &scope);
 
-        // Move cursor onto OFS (in PitchSample col = 1, index 5) — disqualified on Macrosynth!
-        let ofs_idx = FxCmd::in_category(FxCategory::PitchSample)
-            .iter()
-            .position(|&c| c == FxCmd::Ofs)
-            .unwrap();
-        ui.fx_picker.cat_idx = 1;
-        ui.fx_picker.row_idx = ofs_idx;
-        ui.render(&mut fb, &proj, PlayMode::Stopped, &heads, &peaks, &scope);
+        // Only what works on a Macrosynth is offered: no sampler controls
+        let sound = ui.picker_cmds(&proj, FxCategory::Sound);
+        assert!(sound.contains(&FxCmd::Tmb) && !sound.contains(&FxCmd::Ofs));
+        assert_eq!(ui.picker_groups(&proj), FxCategory::ALL);
 
-        // Release Z on disqualified OFS -> cell must remain unchanged!
+        // It opens on the last effect used; walk one group right and down to AKA
+        assert_eq!(ui.fx_picker.selected, FxCmd::Tmb);
+        ui.set_button(Button::Right, true, &mut proj);
+        assert_eq!(ui.fx_picker.selected, FxCmd::Stu);
+        while ui.fx_picker.selected != FxCmd::Aka {
+            ui.set_button(Button::Down, true, &mut proj);
+        }
+        // Each group remembers where you were
+        ui.set_button(Button::Right, true, &mut proj);
+        ui.set_button(Button::Left, true, &mut proj);
+        assert_eq!(ui.fx_picker.selected, FxCmd::Aka);
         ui.set_button(Button::Edit, false, &mut proj);
-        assert!(!ui.fx_picker.open);
-        assert_eq!(proj.phrases[0].rows[1].fx[0].cmd, FxCmd::None);
-        assert!(ui.status_msg.contains("BLOCKED"));
+        assert_eq!(proj.phrases[0].rows[1].fx[0], FxSlot::new(FxCmd::Aka, FxCmd::Aka.default_val()));
 
-        // Hold Z again, pick AKA (Roller Time col = 4) -> valid on Macrosynth!
+        // Reopening and letting go changes nothing, but another effect gets its own default
+        proj.phrases[0].rows[1].fx[0].val = 0xC0;
         ui.set_button(Button::Edit, true, &mut proj);
-        let aka_idx = FxCmd::in_category(FxCategory::RollerTime)
-            .iter()
-            .position(|&c| c == FxCmd::Aka)
-            .unwrap();
-        ui.fx_picker.cat_idx = 4;
-        ui.fx_picker.row_idx = aka_idx;
         ui.set_button(Button::Edit, false, &mut proj);
+        assert_eq!(proj.phrases[0].rows[1].fx[0], FxSlot::new(FxCmd::Aka, 0xC0));
+        ui.set_button(Button::Edit, true, &mut proj);
+        ui.set_button(Button::Down, true, &mut proj);
+        ui.set_button(Button::Edit, false, &mut proj);
+        assert_eq!(proj.phrases[0].rows[1].fx[0], FxSlot::new(FxCmd::Slk, FxCmd::Slk.default_val()));
 
-        assert_eq!(proj.phrases[0].rows[1].fx[0].cmd, FxCmd::Aka);
-        assert_eq!(proj.phrases[0].rows[1].fx[0].val, FxCmd::Aka.default_val());
+        // An effect that can't work here is still shown, and kept, if the slot already has it
+        proj.phrases[0].rows[1].fx[0] = FxSlot::new(FxCmd::Ofs, 0x07);
+        ui.set_button(Button::Edit, true, &mut proj);
+        assert_eq!(ui.fx_picker.selected, FxCmd::Ofs);
+        ui.render(&mut fb, &proj, PlayMode::Stopped, &heads, &peaks, &scope);
+        ui.set_button(Button::Edit, false, &mut proj);
+        assert_eq!(proj.phrases[0].rows[1].fx[0], FxSlot::new(FxCmd::Ofs, 0x07));
+
+        // An empty instrument slot leaves only the groups that need no sound
+        proj.phrases[0].rows[1].fx[0] = FxSlot::EMPTY;
+        let kind = std::mem::replace(&mut proj.instruments[0].kind, InstrumentKind::None);
+        ui.set_button(Button::Edit, true, &mut proj);
+        assert_eq!(ui.picker_groups(&proj), [FxCategory::Seq, FxCategory::Move]);
+        ui.render(&mut fb, &proj, PlayMode::Stopped, &heads, &peaks, &scope);
+        ui.set_button(Button::Edit, false, &mut proj);
+        proj.instruments[0].kind = kind;
 
         // Hold Z + press Opt (X) -> clears the FX slot!
         ui.set_button(Button::Edit, true, &mut proj);
