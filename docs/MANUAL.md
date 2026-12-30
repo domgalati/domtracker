@@ -40,16 +40,28 @@ Going up or down and back returns you to the screen you came from. Moving right 
 * **`Edit + Up/Down`**: Coarse adjust (`±16` / octave)
 * **`Opt + Edit`**: Clear/cut cell. Clearing a note also clears the volume, instrument and effects on its step (on an already empty note: enter a note-off)
 * **`Opt + D-Pad`**: Move without leaving the screen: previous/next track and phrase (`PHRASE`), track and song row (`CHAIN`), page (`SONG`), table (`TABLE`), ±16 and the MOD page (`INST`), sampler and zoom (`LAB`)
-* **`Shift + Opt`**: Start a block selection; again for the whole screen, again to cancel. Then D-Pad resizes, `Opt` copies, `Edit` cuts (on `MIXER`: solo)
+* **`Shift + Opt`**: Start a block selection (on `MIXER`: solo). See [Working with blocks](#working-with-blocks)
 * **`Audition + Opt`**: Paste
 * **`Audition + Edit`** (`Ctrl+Z`): Undo; add `Shift` to redo
 * **`Shift + Edit`**: Clone Chain or Phrase into next unused slot
 * **`Play`**: Play the song, or loop the current phrase on the `PHRASE` screen. `Shift + Play` does the other one
 
-On-screen hints show gamepad or keyboard names, following whichever you used last.
+The bottom row always shows the controls for where you are, with gamepad or keyboard names, following whichever you used last. Messages appear at the top, in place of the song name for a moment.
+
+### Working with blocks
+Blocks work on `SONG`, `CHAIN`, `PHRASE` and `TABLE`. Press `Shift + Opt` to select the cell under the cursor. Press it again for the whole column, again for everything, and once more to cancel. The D-Pad resizes the block, and an effect's name always brings its value along.
+
+* **`Edit + Left/Right`**: Move every value in the block by 1, or notes by a semitone
+* **`Edit + Up/Down`**: Move every value by 16, or notes by an octave
+* **`Opt`**: Copy
+* **`Opt + Edit`**: Cut
+* **`Audition + Opt`**: Paste. With a block selected, it pastes from the block's top left corner
+* **`Audition + Edit`**: Undo. Everything you change while holding `Edit` once is a single undo, and the block stays selected
+
+Adjusting everything changes instrument numbers too, so select just the note column to transpose. Empty cells, note-offs and effect names don't change. Notes stop together when one reaches the end of the range, so a tune keeps its shape; other values each stop at their own limit.
 
 ### LIVE mode: launch chains like clips
-On the `SONG` screen, `Shift + Left` switches between SONG and LIVE. In LIVE mode every cell is a clip and every row is a scene. Editing works as usual, and only what `Play` does here changes:
+On the `SONG` screen, `Select + Left` (keyboard: `Shift + Left`) switches between SONG and LIVE. In LIVE mode every cell is a clip and every row is a scene. Editing works as usual, and only what `Play` does here changes:
 
 * **`Play`**: Launch the chain under the cursor. It takes over its track on the next bar and loops until you launch something else there. On an empty cell, stop the track.
 * **`Shift + Play`**: Launch the whole row. Empty cells stop their tracks.

@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Controls
+- The bottom row now always shows the controls for where you are. Messages like `COPIED` appear at the top instead, in place of the song name for a moment.
+- What an effect's value means is now in the panel beside the phrase.
+
+### Editing
+- Adjust everything in a block at once: select it, then hold Edit and use the D-pad. Each hold is one undo, and the block stays selected.
+- Selecting an effect's name now takes its value too, so copying an effect needs no resizing. Effects paste into the slot under the cursor, from its name or its value.
+- Shift and Option selects one cell, then its whole column, then everything.
+- Cutting a block is now Option and Edit together, like clearing a cell. Edit alone used to cut it.
+
+### Performing
+- On a gamepad, switch between SONG and LIVE with Select and left. L1 and left no longer does it.
+
+### Fixes
+- A and B were swapped on the TrimUI Brick.
+
 ## 0.9.0-beta.2
 
 A new synth, a sample lab, live effects on PERFORM and a much easier effect picker.

@@ -59,13 +59,7 @@ impl UiState {
         }
     }
 
-    pub(crate) fn osc_help(at: usize) -> &'static str {
-        match at % ROWS_EACH {
-            2 => "TRY +00 +04 +07 FOR A CHORD FROM EACH NOTE",
-            3 => "A FEW CENTS APART SOUNDS WIDER AND THICKER",
-            _ => "{E}+{D}:EDIT  {O}+{E}:CLEAR  {O}+↓:BACK",
-        }
-    }
+    pub(crate) const OSC_HELP: &'static str = "{E}+{D}:EDIT  {O}+{E}:CLEAR  {O}+↓:BACK";
 
     pub(crate) fn render_oscs(&self, fb: &mut Framebuffer, project: &Project, at: usize, t: &Theme) {
         let inst = &project.instruments[self.inst_id as usize];
@@ -90,6 +84,15 @@ impl UiState {
             draw_wave(fb, (205, y + 10, 102, 25), t, |x| {
                 shape(o.wave, x * 2.0 % 1.0, width) * o.level as f32 / 255.0
             });
+        }
+
+        let tip = match at % ROWS_EACH {
+            2 => ["TRY +00 +04 +07 FOR A CHORD", "FROM EACH NOTE"],
+            3 => ["A FEW CENTS APART SOUNDS", "WIDER AND THICKER"],
+            _ => ["", ""],
+        };
+        for (i, line) in tip.iter().enumerate() {
+            fb.draw_str_px(8, 186 + i * 9, line, t.dim, None);
         }
 
         // All three at their own pitches, with the sub

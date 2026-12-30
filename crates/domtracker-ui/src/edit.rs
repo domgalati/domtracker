@@ -5,7 +5,8 @@ use std::collections::VecDeque;
 
 use domtracker_core::fx::{FxCmd, FxSlot};
 use domtracker_core::model::{
-    InstrumentKind, Project, CHAIN_STEPS, EMPTY_U8, PHRASE_STEPS, SONG_ROWS, TABLE_COUNT, TABLE_STEPS, TRACK_COUNT,
+    InstrumentKind, Project, CHAIN_STEPS, EMPTY_U8, INSTRUMENT_COUNT, PHRASE_STEPS, SONG_ROWS, TABLE_COUNT,
+    TABLE_STEPS, TRACK_COUNT,
 };
 
 use crate::state::{Button, InstPage, Screen, UiAction, UiState};
@@ -115,6 +116,25 @@ impl Cell {
         }
     }
 
+    /// Moves a filled cell's value. Empty cells, note-offs and effect names stay as they are.
+    fn adjusted(self, sign: i32, coarse: bool) -> Self {
+        let step = if coarse { sign * 16 } else { sign };
+        let semis = if coarse { sign * 12 } else { sign };
+        let add = |v: u8, by: i32, max: i32| (v as i32 + by).clamp(0, max) as u8;
+        match self {
+            Cell::Chain(v) if v != EMPTY_U8 => Cell::Chain(add(v, step, 0xFE)),
+            Cell::Phrase(v) if v != EMPTY_U8 => Cell::Phrase(add(v, step, 0xFE)),
+            Cell::Transpose(v) => Cell::Transpose((v as i32 + semis).clamp(-48, 48) as i8),
+            Cell::Note(v) if v < 128 => Cell::Note(add(v, semis, 127)),
+            Cell::Velocity(v) if v != EMPTY_U8 => Cell::Velocity(add(v, step, 0x7F)),
+            Cell::Instrument(v) if v != EMPTY_U8 => {
+                Cell::Instrument(add(v, step, INSTRUMENT_COUNT as i32 - 1))
+            }
+            Cell::FxVal(v) => Cell::FxVal(add(v, step, 0xFF)),
+            other => other,
+        }
+    }
+
     fn same_kind(self, o: Cell) -> bool {
         std::mem::discriminant(&self) == std::mem::discriminant(&o)
     }
@@ -219,11 +239,40 @@ impl UiState {
         }
     }
 
-    /// Inclusive (top, left, bottom, right) of the active block.
+    fn is_fx_name(&self, col: usize) -> bool {
+        match self.screen {
+            Screen::Phrase => col >= 3 && col % 2 == 1,
+            Screen::Table => col >= 2 && col % 2 == 0,
+            _ => false,
+        }
+    }
+
+    /// Inclusive (top, left, bottom, right) of the active block. An effect's name always brings its
+    /// value along; a column of values can still be picked out alone.
     fn selection_rect(&self) -> Option<(usize, usize, usize, usize)> {
         let s = self.selection?;
         let (r, c) = self.grid_cursor();
-        Some((s.row.min(r), s.col.min(c), s.row.max(r), s.col.max(c)))
+        let (mut left, mut right) = (s.col.min(c), s.col.max(c));
+        if left < right && left > 0 && self.is_fx_name(left - 1) {
+            left -= 1;
+        }
+        if self.is_fx_name(right) {
+            right += 1;
+        }
+        Some((s.row.min(r), left, s.row.max(r), right))
+    }
+
+    /// Moves the block's corner sideways, passing over columns that make no difference to it.
+    fn resize_sideways(&mut self, dx: isize, cols: usize) {
+        let before = self.selection_rect();
+        let (r, mut c) = self.grid_cursor();
+        while let Some(next) = c.checked_add_signed(dx).filter(|&n| n < cols) {
+            c = next;
+            self.set_grid_cursor(r, c);
+            if self.selection_rect() != before {
+                break;
+            }
+        }
     }
 
     pub(crate) fn is_selected(&self, row: usize, col: usize) -> bool {
@@ -231,14 +280,18 @@ impl UiState {
             .is_some_and(|(r0, c0, r1, c1)| (r0..=r1).contains(&row) && (c0..=c1).contains(&col))
     }
 
-    /// Shift+Opt cycles: start a block at the cursor -> select everything -> cancel.
+    /// Shift+Opt cycles: start a block at the cursor -> its whole columns -> everything -> cancel.
     pub(crate) fn cycle_selection(&mut self) {
         let Some((rows, cols)) = self.grid_dims() else { return };
-        let all = (0, 0, rows - 1, cols - 1);
-        if self.selection.is_none() {
+        let Some((top, left, bottom, right)) = self.selection_rect() else {
             let (row, col) = self.grid_cursor();
             self.selection = Some(Selection { row, col });
-        } else if self.selection_rect() != Some(all) {
+            return;
+        };
+        if (top, bottom) != (0, rows - 1) {
+            self.selection = Some(Selection { row: 0, col: left });
+            self.set_grid_cursor(rows - 1, right);
+        } else if (left, right) != (0, cols - 1) {
             self.selection = Some(Selection { row: 0, col: 0 });
             self.set_grid_cursor(rows - 1, cols - 1);
         } else {
@@ -254,22 +307,74 @@ impl UiState {
             return false;
         };
         let (r, c) = self.grid_cursor();
+        // Opt copies when it's let go, so that Opt+Edit can cut whichever goes down first
+        self.block_copy = btn == Button::Opt && !self.held.shift && !self.held.edit && !self.held.alt;
         match btn {
             Button::Play => return false,
             Button::Up | Button::Down | Button::Left | Button::Right if self.held.shift => {
                 self.selection = None;
                 return false;
             }
+            Button::Up if self.held.edit => self.adjust_selection(project, 1, true),
+            Button::Down if self.held.edit => self.adjust_selection(project, -1, true),
+            Button::Left if self.held.edit => self.adjust_selection(project, -1, false),
+            Button::Right if self.held.edit => self.adjust_selection(project, 1, false),
             Button::Up => self.set_grid_cursor(r.saturating_sub(1), c),
             Button::Down => self.set_grid_cursor((r + 1).min(rows - 1), c),
-            Button::Left => self.set_grid_cursor(r, c.saturating_sub(1)),
-            Button::Right => self.set_grid_cursor(r, (c + 1).min(cols - 1)),
+            Button::Left => self.resize_sideways(-1, cols),
+            Button::Right => self.resize_sideways(1, cols),
             Button::Opt if self.held.shift => self.cycle_selection(),
-            Button::Opt => self.copy_selection(project, false),
-            Button::Edit => self.copy_selection(project, true),
-            Button::Alt | Button::Shift | Button::Select => {}
+            Button::Opt if self.held.alt => {
+                // Paste over the block, from its top left corner
+                if let Some((top, left, _, _)) = self.selection_rect() {
+                    self.selection = None;
+                    self.set_grid_cursor(top, left);
+                    self.paste(project);
+                }
+            }
+            Button::Opt if self.held.edit => self.copy_selection(project, true),
+            Button::Edit if self.held.opt && !self.held.shift => self.copy_selection(project, true),
+            Button::Opt | Button::Edit | Button::Alt | Button::Shift | Button::Select => {}
         }
         true
+    }
+
+    /// Letting go of Opt copies the block, unless it was part of a chord.
+    pub(crate) fn selection_release_opt(&mut self, project: &mut Project) {
+        if std::mem::take(&mut self.block_copy) && self.selection.is_some() {
+            self.copy_selection(project, false);
+        }
+    }
+
+    /// Edit + D-pad on a block moves every value in it. The block stays, ready for more.
+    fn adjust_selection(&mut self, project: &mut Project, sign: i32, coarse: bool) {
+        let Some((r0, c0, r1, c1)) = self.selection_rect() else { return };
+        let mut changes = Vec::new();
+        let mut notes_at_end = false;
+        for r in r0..=r1 {
+            for c in c0..=c1 {
+                let cell = self.read_cell(project, r, c);
+                // The value of an empty effect slot isn't one
+                if matches!(cell, Cell::FxVal(_))
+                    && self.read_cell(project, r, c - 1) == Cell::FxCmd(FxCmd::None)
+                {
+                    continue;
+                }
+                if let Cell::Note(n) = cell {
+                    let next = n as i32 + sign * if coarse { 12 } else { 1 };
+                    notes_at_end |= n < 128 && !(0..128).contains(&next);
+                }
+                changes.push((r, c, cell.adjusted(sign, coarse)));
+            }
+        }
+        if notes_at_end {
+            // Moving only some of the notes would change the tune
+            changes.retain(|(_, _, cell)| !matches!(cell, Cell::Note(_)));
+            self.set_status("NOTES CAN'T GO ANY FURTHER");
+        }
+        for (r, c, cell) in changes {
+            self.write_cell(project, r, c, cell);
+        }
     }
 
     fn copy_selection(&mut self, project: &mut Project, cut: bool) {
@@ -316,8 +421,11 @@ impl UiState {
             return;
         };
         let (row, mut col) = self.grid_cursor();
-        // On a column of another type, fall back to the column the block came from.
-        if !self.read_cell(project, row, col).same_kind(first) && clip.screen == Some(self.screen) {
+        let here = self.read_cell(project, row, col);
+        if matches!((here, first), (Cell::FxVal(_), Cell::FxCmd(_))) {
+            col -= 1; // whole effects go in the slot under the cursor
+        } else if !here.same_kind(first) && clip.screen == Some(self.screen) {
+            // On a column of another type, fall back to the column the block came from
             col = clip.col;
         }
         let mut pasted = 0usize;

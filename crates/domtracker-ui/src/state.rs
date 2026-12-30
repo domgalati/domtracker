@@ -344,6 +344,8 @@ pub struct UiState {
     pub history: History,
     pub selection: Option<Selection>,
     pub clipboard: Clipboard,
+    /// Opt went down on a block, and copies it when let go
+    pub block_copy: bool,
     pub confirm: Option<Confirm>,
     /// Edits since the last save, and a counter so autosave can tell when there are new ones.
     pub dirty: bool,
@@ -536,12 +538,13 @@ impl Default for UiState {
             last_fx_val: 0x80,
             history: History::default(),
             selection: None,
+            block_copy: false,
             clipboard: Clipboard::default(),
             confirm: None,
             dirty: false,
             edit_rev: 0,
             pad_hints: false,
-            status_msg: "{P}:PLAY  HOLD {M}:MAP  {E}:EDIT".to_string(),
+            status_msg: "HOLD {M}:MAP  {P}:PLAY".to_string(),
             status_ttl: 300,
             fx_picker: FxPickerState::default(),
             sample_browser: SampleBrowserState::default(),
@@ -577,6 +580,17 @@ impl UiState {
         self.tick_confirm(dt_ms)
     }
 
+    /// Nothing lies left of SONG on the map, so that move switches LIVE mode.
+    fn toggle_live(&mut self) -> UiAction {
+        self.live = !self.live;
+        self.set_status(if self.live {
+            "LIVE: {P} LAUNCHES THE CELL UNDER THE CURSOR"
+        } else {
+            "SONG: TRACKS PLAY ON DOWN THE SONG"
+        });
+        UiAction::SetLive(self.live)
+    }
+
     pub fn set_button(&mut self, btn: Button, down: bool, project: &mut Project) -> UiAction {
         match btn {
             Button::Up => self.held.up = down,
@@ -602,6 +616,12 @@ impl UiState {
         if self.confirm.is_some() {
             return self.confirm_button(btn, down);
         }
+        if btn == Button::Opt && !down {
+            self.selection_release_opt(project);
+        }
+        if down && btn == Button::Left && self.screen == Screen::Song && self.map_open() {
+            return self.toggle_live();
+        }
         // Undo / redo swap whole snapshots, so they must not be recorded as edits themselves.
         if down && self.map_press(btn, project) {
             return UiAction::None;
@@ -614,7 +634,7 @@ impl UiState {
         let modal = self.sample_browser.open
             || self.fx_picker.open
             || (self.screen == Screen::Project && self.project_sub != ProjectSubView::Main);
-        if down && btn == Button::Edit && self.held.alt && !modal && self.selection.is_none() {
+        if down && btn == Button::Edit && self.held.alt && !modal {
             self.undo(project, self.held.shift);
             return UiAction::None;
         }
@@ -1167,16 +1187,10 @@ impl UiState {
         // M8 / LSDJ Screen Navigation Map: SHIFT + D-PAD
         if self.held.shift {
             match btn {
-                // Nothing lies left of SONG on the map, so that move switches LIVE mode
-                Button::Left if self.screen == Screen::Song => {
-                    self.live = !self.live;
+                // Shift also stands in for Select on a keyboard; a gamepad has the real one
+                Button::Left if self.screen == Screen::Song && !self.pad_hints => {
                     self.map_peek = None; // don't cover up what just changed
-                    self.set_status(if self.live {
-                        "LIVE: {P} LAUNCHES THE CELL UNDER THE CURSOR"
-                    } else {
-                        "SONG: TRACKS PLAY ON DOWN THE SONG"
-                    });
-                    return UiAction::SetLive(self.live);
+                    return self.toggle_live();
                 }
                 Button::Left | Button::Right | Button::Up | Button::Down => {
                     self.navigate_screen(btn, project);

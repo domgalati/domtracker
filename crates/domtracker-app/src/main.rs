@@ -105,6 +105,20 @@ fn map_controller_button(btn: u8) -> Option<Button> {
     }
 }
 
+/// TrimUI handhelds identify as an Xbox 360 pad, so SDL names their face buttons by Xbox position.
+/// Theirs are the other way around: A is on the right and B at the bottom.
+fn has_swapped_ab(name: &str) -> bool {
+    name.to_ascii_lowercase().contains("trimui")
+}
+
+fn swap_ab(btn: u8) -> u8 {
+    match btn {
+        CTRL_A => CTRL_B,
+        CTRL_B => CTRL_A,
+        _ => btn,
+    }
+}
+
 /// Raw joystick fallback tuned for TrimUI Brick (Knulli) and standard Linux handheld pads
 /// when SDL's built-in GameControllerDB doesn't recognize the controller name.
 fn map_raw_joy_button(btn: u8) -> Option<Button> {
@@ -705,6 +719,15 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
     })?;
     shot("overwrite", &|u, _| u.ask_overwrite("DEMO01.dtr".to_string(), Box::new(UiAction::None)))?;
     shot("recover", &|u, _| u.offer_recovery())?;
+    shot("message", &|u, _| {
+        u.screen = Screen::Perform;
+        u.set_status("LATCHED - {O}:RELEASE  {S}+{E}:REGROUP ALL");
+    })?;
+    shot("message_short", &|u, p| {
+        (u.screen, u.phrase_id) = (Screen::Phrase, 5);
+        tap(u, p, &[Button::Shift, Button::Opt]);
+        tap(u, p, &[Button::Opt]);
+    })?;
     shot("rendering", &|u, _| {
         u.screen = Screen::Project;
         u.project_sub = ProjectSubView::RenderView;
@@ -965,6 +988,7 @@ fn main() {
     let mut opened_controllers: Vec<*mut c_void> = Vec::new();
     let mut opened_joysticks: Vec<*mut c_void> = Vec::new();
     let mut controller_ids: HashSet<i32> = HashSet::new();
+    let mut swapped_ab_ids: HashSet<i32> = HashSet::new();
     unsafe {
         let count = (sdl.num_joysticks)();
         for idx in 0..count {
@@ -987,6 +1011,9 @@ fn main() {
                     CStr::from_ptr(name_ptr).to_string_lossy().into_owned()
                 };
                 eprintln!("[input] opened joystick #{idx} (id={id}): {jname}");
+                if has_swapped_ab(&jname) {
+                    swapped_ab_ids.insert(id);
+                }
                 opened_joysticks.push(joy);
             }
         }
@@ -1089,7 +1116,9 @@ fn main() {
                 }
                 SDL_CONTROLLERBUTTONDOWN | SDL_CONTROLLERBUTTONUP => {
                     let down = ev.event_type() == SDL_CONTROLLERBUTTONDOWN;
-                    if let Some(btn) = map_controller_button(ev.joy_button()) {
+                    let raw = ev.joy_button();
+                    let raw = if swapped_ab_ids.contains(&ev.joy_which()) { swap_ab(raw) } else { raw };
+                    if let Some(btn) = map_controller_button(raw) {
                         ui.pad_hints = true;
                         repeat.on_button(btn, down, now_ms(session_start));
                         dispatch_button(btn, down, &mut ui, &mut ui_project, &shared, &mut project_path, &mut export, &mut running);
@@ -1231,5 +1260,21 @@ fn main() {
         (sdl.destroy_renderer)(renderer);
         (sdl.destroy_window)(window);
         (sdl.quit)();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trimui_face_buttons_follow_their_labels() {
+        assert!(has_swapped_ab("TRIMUI Brick Controller"));
+        assert!(!has_swapped_ab("Xbox 360 Controller"));
+
+        // The Brick's A is where an Xbox pad has B
+        assert!(matches!(map_controller_button(swap_ab(CTRL_B)), Some(Button::Edit)));
+        assert!(matches!(map_controller_button(swap_ab(CTRL_A)), Some(Button::Opt)));
+        assert_eq!(swap_ab(CTRL_START), CTRL_START);
     }
 }

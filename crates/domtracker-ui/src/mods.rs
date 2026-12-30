@@ -78,14 +78,24 @@ impl UiState {
         }
     }
 
-    pub(crate) fn mod_help(inst: &Instrument, at: usize) -> &'static str {
-        let m = &inst.mods[at / ROWS_EACH];
-        let on_cutoff = m.kind != ModKind::Off && m.dest == ModDest::Cutoff;
+    pub(crate) fn mod_help(at: usize) -> &'static str {
         match at % ROWS_EACH {
             0 => "{E}+←→:ENVELOPE OR LFO  {O}+{E}:REMOVE",
-            1 | 2 if on_cutoff && inst.filter_mode == FilterMode::Off => "THE FILTER IS OFF, SO THIS DOES NOTHING",
-            1 | 2 if on_cutoff && m.amount > 0 && inst.cutoff >= 0xE0 => "LOWER THE CUTOFF SO THIS CAN OPEN IT",
             _ => "{E}+{D}:EDIT  {A}:AUDITION  {O}+↑:BACK",
+        }
+    }
+
+    /// Why a modulator on the cutoff can't be heard, as two lines of up to 17 characters.
+    fn mod_tip(inst: &Instrument, at: usize) -> Option<[&'static str; 2]> {
+        let m = &inst.mods[at / ROWS_EACH];
+        if m.kind == ModKind::Off || m.dest != ModDest::Cutoff {
+            None
+        } else if inst.filter_mode == FilterMode::Off {
+            Some(["FILTER IS OFF, SO", "THIS DOES NOTHING"])
+        } else if m.amount > 0 && inst.cutoff >= 0xE0 {
+            Some(["LOWER THE CUTOFF", "SO THIS OPENS IT"])
+        } else {
+            None
         }
     }
 
@@ -121,6 +131,9 @@ impl UiState {
             } else {
                 self.draw_env_curve(fb, m.env(), 205, y + 27, 102, 38, t);
             }
+        }
+        for (i, line) in Self::mod_tip(inst, at).into_iter().flatten().enumerate() {
+            fb.draw_str_px(205, 178 + i * 9, line, t.accent, None);
         }
         fb.draw_str_px(205, 197, &self.hint("{A}:AUDITION"), t.dim, None);
         fb.draw_str_px(205, 207, &self.hint("{O}+↑:SOUND"), t.dim, None);

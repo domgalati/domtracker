@@ -176,21 +176,15 @@ impl UiState {
             Screen::Lab => self.render_lab(fb, project, &t),
         }
 
-        // 3. Crisp Single-Line Context / Status Strip (y = 227..239)
+        // 3. Controls (y = 227..239). Nothing else goes here: messages show in the header
         fb.fill_rect(0, 227, FB_W, 1, t.border);
         fb.fill_rect(0, 228, FB_W, 12, t.bg);
-        if self.fx_picker.open {
-            let keys = "←→:GROUP  ↑↓:EFFECT  RELEASE {E}:APPLY  {O}:CLEAR";
-            fb.draw_str_px(7, 230, &self.hint(keys), t.dim, None);
-        } else if self.status_ttl > 0 {
-            fb.draw_str_px(7, 230, &self.hint(&self.status_msg), t.accent, None);
-        } else if let Some(p) = self.render_cfg.progress {
-            fb.draw_str_px(7, 230, &format!("RENDERING {:3.0}%", p * 100.0), t.green, None);
-            fb.draw_blocks(100, 231, 35, p, 5, 5, t.green, t.border);
+        let help = if self.fx_picker.open {
+            "←→:GROUP  ↑↓:EFFECT  RELEASE {E}:APPLY  {O}:CLEAR".to_string()
         } else {
-            let help = self.hint(&self.context_help(project));
-            fb.draw_str_px(7, 230, &help, t.dim, None);
-        }
+            self.context_help(project)
+        };
+        fb.draw_str_px(7, 230, &self.hint(&help), t.dim, None);
 
         // 4. The effect picker, beside the slot being edited
         if self.fx_picker.open {
@@ -255,6 +249,24 @@ impl UiState {
 
         fb.fill_rect(x_cur, 6, 1, 8, t.border_hi);
         x_cur += 6;
+        self.render_transport(fb, project, play_mode, any_bent, t);
+
+        // A message takes the place of the song name and oscilloscope for a moment
+        if self.status_ttl > 0 {
+            let lines = wrap(&self.hint(&self.status_msg), (224 - x_cur) / 6);
+            let top = if lines.len() > 1 { 2 } else { 6 };
+            for (i, line) in lines.iter().take(2).enumerate() {
+                let line: String = line.chars().take((224 - x_cur) / 6).collect();
+                fb.draw_str_px(x_cur, top + i * 9, &line, t.accent, None);
+            }
+            return;
+        }
+        if let Some(p) = self.render_cfg.progress {
+            fb.draw_str_px(x_cur, 2, &format!("RENDERING {:3.0}%", p * 100.0), t.green, None);
+            fb.draw_blocks(x_cur, 12, 20, p, 5, 5, t.green, t.border);
+            return;
+        }
+
         let name: String = project.name.chars().take(12).collect();
         fb.draw_str_px(x_cur, 6, &name, t.fg, None);
         x_cur += name.chars().count() * 6;
@@ -279,8 +291,17 @@ impl UiState {
             fb.blend_line_v(x, if i == 0 { y } else { prev_y }, y, t.wave_trace, 220);
             prev_y = y;
         }
+    }
 
-        // Right: symmetric 7px margin transport + BPM cluster
+    /// Right end of the header: symmetric 7px margin transport + BPM cluster
+    fn render_transport(
+        &self,
+        fb: &mut Framebuffer,
+        project: &Project,
+        play_mode: PlayMode,
+        any_bent: bool,
+        t: &Theme,
+    ) {
         let (play_tag, play_col, is_playing) = match play_mode {
             PlayMode::Stopped => ("STOP", t.dim, false),
             // Latched moves carry on under other screens, so keep a reminder in view
@@ -306,20 +327,19 @@ impl UiState {
         fb.draw_str_px(295, 6, "BPM", t.dim, None);
     }
 
-    /// One-line help for the cursor position. At most 52 characters fit.
+    /// The controls for the cursor position, and only those. At most 52 characters fit.
     pub(crate) fn context_help(&self, project: &Project) -> String {
         if self.selection.is_some() {
-            return "{D}:SIZE  {O}:COPY  {E}:CUT  {S}+{O}:ALL/CANCEL".to_string();
+            return "{E}+{D}:ADJUST  {O}:COPY  {O}+{E}:CUT  {S}+{O}:MORE".to_string();
         }
         match self.screen {
             Screen::Phrase => {
                 let row = project.phrases[self.phrase_id as usize].rows[self.phrase_row];
-                if self.phrase_col >= 3 {
-                    let fi = (self.phrase_col - 3) / 2;
-                    if row.fx[fi].cmd == FxCmd::None && matches!(self.phrase_col, 3 | 5 | 7) {
-                        return "HOLD {E}:CHOOSE AN EFFECT".to_string();
+                if matches!(self.phrase_col, 3 | 5 | 7) {
+                    if row.fx[(self.phrase_col - 3) / 2].cmd == FxCmd::None {
+                        return "HOLD {E}:CHOOSE EFFECT  {S}+{O}:BLOCK".to_string();
                     }
-                    return row.fx[fi].cmd.help().to_string();
+                    return "HOLD {E}:CHANGE EFFECT  {O}+{E}:CLEAR  {S}+{O}:BLOCK".to_string();
                 }
                 if self.phrase_col == 0 {
                     return "{E}+{D}:NOTE  {O}+{E}:CLEAR/OFF  {S}+{O}:BLOCK".to_string();
@@ -329,20 +349,15 @@ impl UiState {
             Screen::Instrument => {
                 let inst = &project.instruments[self.inst_id as usize];
                 match self.page(inst) {
-                    InstPage::Mod(at) => return Self::mod_help(inst, at).to_string(),
-                    InstPage::Osc(at) => return Self::osc_help(at).to_string(),
+                    InstPage::Mod(at) => return Self::mod_help(at).to_string(),
+                    InstPage::Osc(_) => return Self::OSC_HELP.to_string(),
                     InstPage::Main => {}
                 }
-                if inst.kind == InstrumentKind::Analog && (1..4).contains(&self.inst_row) {
-                    return match self.inst_row {
-                        1 => "{E}:OPEN THE OSCILLATORS  {A}:AUDITION",
-                        2 => "PULSE WIDTH. AN LFO ON IT GIVES A RICH PAD",
-                        _ => "A SQUARE ONE OCTAVE BELOW OSC 1",
-                    }
-                    .to_string();
+                if inst.kind == InstrumentKind::Analog && self.inst_row == 1 {
+                    return "{E}:OPEN THE OSCILLATORS  {A}:AUDITION".to_string();
                 }
                 if self.inst_row == Self::inst_table_row(inst.kind) {
-                    return "TABLE RUN BY EACH NOTE  {E}+{D}:SET  {S}+→:OPEN".to_string();
+                    return "{E}+{D}:SET TABLE  {S}+→:OPEN IT  {A}:AUDITION".to_string();
                 }
                 if inst.kind == InstrumentKind::Sampler && self.inst_row == 1 {
                     return "{E}:BROWSE .WAV SAMPLES  {A}:AUDITION".to_string();
@@ -359,13 +374,13 @@ impl UiState {
             Screen::Groove => "←→:GROOVE  {E}+{D}:TICKS".to_string(),
             Screen::Chain => "{O}+{D}:TRACK/ROW  {E}+{D}:EDIT  {S}+{O}:BLOCK".to_string(),
             Screen::Song if self.live => "{P}:LAUNCH  {S}+{P}:ROW  {A}+{P}:STOP ALL".to_string(),
-            Screen::Song => "{E}+{D}:EDIT  {S}+{O}:BLOCK  {S}+←:LIVE MODE".to_string(),
+            Screen::Song => "{E}+{D}:EDIT  {S}+{O}:BLOCK  {M}+←:LIVE MODE".to_string(),
             Screen::Project => match self.project_sub {
                 ProjectSubView::Main => "{E}+{D}:EDIT  {E}:OPEN/RUN  HOLD {M}:MAP",
                 ProjectSubView::NameEdit => "↑↓:CHAR  ←→:POS  {A}:DEL  {E}:OK  {O}:BACK",
                 ProjectSubView::ThemeView => "↑↓:COLOR  ←→:R/G/B  {E}+{D}:TUNE  {O}:BACK",
                 ProjectSubView::RenderView => "{E}+←→:CHANGE  {E} ON START:EXPORT  {O}:BACK",
-                ProjectSubView::TimeStats => "LIVE BATTERY & PROJECT PLAYTIME  {O}:BACK",
+                ProjectSubView::TimeStats => "{O}:BACK",
             }
             .to_string(),
         }
@@ -857,6 +872,14 @@ impl UiState {
             fb.draw_str_px(x, ly + 10, &format!("Y:{:X} {}", fx.val & 15, yl), t.cyan, None);
         } else {
             fb.draw_blocks(x, ly + 1, 13, fx.val as f32 / 255.0, 5, 5, t.cyan, t.border);
+            // What the value means, where the name alone doesn't say
+            let about = fx.cmd.help().split_once(": ").map_or("", |(_, about)| about);
+            let lines = wrap(about, 13);
+            if about != fx.cmd.name() && ly + 12 + lines.len() * 9 <= 222 {
+                for (i, line) in lines.iter().enumerate() {
+                    fb.draw_str_px(x, ly + 12 + i * 9, line, t.dim, None);
+                }
+            }
         }
     }
 

@@ -192,8 +192,7 @@ mod tests {
         // So does cutting a block, and tables share the memory
         ui.remember_fx(cut);
         tap(&mut ui, &mut p, &[Button::Shift, Button::Opt]);
-        tap(&mut ui, &mut p, &[Button::Right]);
-        tap(&mut ui, &mut p, &[Button::Edit]);
+        tap(&mut ui, &mut p, &[Button::Opt, Button::Edit]);
         assert_eq!(p.phrases[9].rows[3].fx[0], FxSlot::EMPTY);
         (ui.screen, ui.table_id, ui.table_row, ui.table_col) = (Screen::Table, 9, 0, 2);
         tap(&mut ui, &mut p, &[Button::Edit]);
@@ -308,8 +307,9 @@ mod tests {
         let src = p.phrases[0].clone();
         let mut ui = phrase_ui(0, 0, 0);
         tap(&mut ui, &mut p, &[Button::Shift, Button::Opt]);
+        tap(&mut ui, &mut p, &[Button::Shift, Button::Opt]); // whole column
         tap(&mut ui, &mut p, &[Button::Shift, Button::Opt]); // whole phrase
-        tap(&mut ui, &mut p, &[Button::Edit]); // cut
+        tap(&mut ui, &mut p, &[Button::Edit, Button::Opt]); // cut
         assert!(p.phrases[0].is_empty());
 
         ui.phrase_id = 9;
@@ -327,6 +327,80 @@ mod tests {
         ui.screen = Screen::Song;
         tap(&mut ui, &mut p, &[Button::Alt, Button::Opt]);
         assert_eq!(p.song, song);
+    }
+
+    #[test]
+    fn one_press_selects_a_whole_effect_to_copy() {
+        let mut p = create_demo_project(44100);
+        let fx = FxSlot::new(FxCmd::Cut, 0x35);
+        p.phrases[9].rows[0].fx[0] = fx;
+        let mut ui = phrase_ui(9, 0, 3);
+        tap(&mut ui, &mut p, &[Button::Shift, Button::Opt]);
+        assert!(ui.selection.is_some(), "letting go of the chord doesn't copy");
+        assert!(ui.is_selected(0, 4) && !ui.is_selected(0, 5));
+        tap(&mut ui, &mut p, &[Button::Right]);
+        assert!(ui.is_selected(0, 6), "one press takes in the next effect");
+        tap(&mut ui, &mut p, &[Button::Left]);
+        tap(&mut ui, &mut p, &[Button::Opt]);
+        assert!(ui.selection.is_none());
+        assert_eq!(p.phrases[9].rows[0].fx[0], fx);
+
+        // Pasting works from either half of a slot
+        for (row, col, slot) in [(1, 5, 1), (2, 8, 2)] {
+            (ui.phrase_row, ui.phrase_col) = (row, col);
+            tap(&mut ui, &mut p, &[Button::Alt, Button::Opt]);
+            assert_eq!(p.phrases[9].rows[row].fx[slot], fx);
+        }
+    }
+
+    #[test]
+    fn adjusting_a_block_moves_every_value_and_undoes_in_one_step() {
+        use domtracker_core::model::{PhraseRow, EMPTY_U8, NOTE_OFF};
+        let mut p = create_demo_project(44100);
+        let fx = |val| [FxSlot::new(FxCmd::Cut, val), FxSlot::EMPTY, FxSlot::EMPTY];
+        let row = |note, velocity, instrument, val| PhraseRow { note, velocity, instrument, fx: fx(val) };
+        p.phrases[9].rows[0] = row(60, 0x40, 2, 0x10);
+        p.phrases[9].rows[1] = row(64, 0x7F, 2, 0xFF);
+        p.phrases[9].rows[2].note = NOTE_OFF;
+        let before = p.phrases[9].clone();
+
+        let mut ui = phrase_ui(9, 0, 0);
+        for _ in 0..3 {
+            tap(&mut ui, &mut p, &[Button::Shift, Button::Opt]);
+        }
+        ui.set_button(Button::Edit, true, &mut p);
+        for _ in 0..2 {
+            tap(&mut ui, &mut p, &[Button::Right]);
+        }
+        ui.set_button(Button::Edit, false, &mut p);
+        assert_eq!(p.phrases[9].rows[0], row(62, 0x42, 4, 0x12));
+        assert_eq!(p.phrases[9].rows[1], row(66, 0x7F, 4, 0xFF));
+        assert_eq!(p.phrases[9].rows[2..], before.rows[2..], "nothing appears on empty steps");
+        assert!(ui.selection.is_some());
+
+        tap(&mut ui, &mut p, &[Button::Alt, Button::Edit]);
+        assert_eq!(p.phrases[9], before, "the whole hold is one undo");
+        assert!(ui.selection.is_some());
+        tap(&mut ui, &mut p, &[Button::Shift, Button::Alt, Button::Edit]);
+        assert_eq!(p.phrases[9].rows[0].note, 62);
+        tap(&mut ui, &mut p, &[Button::Alt, Button::Edit]);
+
+        // Two presses select one column, so the rest stays put
+        tap(&mut ui, &mut p, &[Button::Shift, Button::Opt]); // cancel
+        assert!(ui.selection.is_none());
+        (ui.phrase_row, ui.phrase_col) = (1, 0);
+        tap(&mut ui, &mut p, &[Button::Shift, Button::Opt]);
+        tap(&mut ui, &mut p, &[Button::Shift, Button::Opt]);
+        tap(&mut ui, &mut p, &[Button::Edit, Button::Up]);
+        assert_eq!(p.phrases[9].rows[0], row(72, 0x40, 2, 0x10));
+
+        // At the top of the range the tune stays in shape
+        for _ in 0..9 {
+            tap(&mut ui, &mut p, &[Button::Edit, Button::Up]);
+        }
+        let notes = [p.phrases[9].rows[0].note, p.phrases[9].rows[1].note];
+        assert_eq!(notes, [120, 124]);
+        assert_eq!(p.phrases[9].rows[3].note, EMPTY_U8);
     }
 
     #[test]
@@ -497,10 +571,36 @@ mod tests {
         }
         (ui.screen, ui.live) = (Song, true);
         check(&mut ui);
+        ui.selection = Some(crate::edit::Selection { row: 0, col: 0 });
+        check(&mut ui);
+        ui.selection = None;
         ui.screen = Project;
         for sub in [Sub::Main, Sub::NameEdit, Sub::ThemeView, Sub::RenderView, Sub::TimeStats] {
             ui.project_sub = sub;
             check(&mut ui);
+        }
+    }
+
+    #[test]
+    fn messages_leave_the_controls_in_view() {
+        let p = create_demo_project(44100);
+        let shot = |ui: &UiState| {
+            let mut fb = Framebuffer::new();
+            let heads = [TrackPlayhead::default(); 8];
+            ui.render(&mut fb, &p, PlayMode::Stopped, &heads, &[0.0; 8], &[0.0; SCOPE_LEN]);
+            fb.pixels
+        };
+        let bottom = crate::framebuffer::FB_W * 4 * 21; // everything below the header
+        for screen in [Screen::Song, Screen::Phrase, Screen::Instrument, Screen::Perform] {
+            let mut ui = UiState { screen, status_ttl: 0, ..Default::default() };
+            let quiet = shot(&ui);
+            ui.set_status("LATCHED - {O}:RELEASE  {S}+{E}:REGROUP ALL");
+            let message = shot(&ui);
+            assert!(message[..bottom] != quiet[..bottom], "the message shows in the header");
+            assert!(message[bottom..] == quiet[bottom..], "and covers nothing else");
+            ui.status_ttl = 0;
+            ui.render_cfg.progress = Some(0.5);
+            assert!(shot(&ui)[bottom..] == quiet[bottom..]);
         }
     }
 
@@ -664,6 +764,16 @@ mod tests {
         assert!(matches!(press(&mut ui, &[], Button::Play), UiAction::TogglePlayPhrase { .. }));
         ui.screen = Screen::Song;
         assert!(matches!(press(&mut ui, &[Button::Shift], Button::Left), UiAction::SetLive(false)));
+        // A gamepad uses Select instead, whose other moves still follow the map
+        ui.pad_hints = true;
+        assert!(matches!(press(&mut ui, &[Button::Shift], Button::Left), UiAction::None));
+        assert!(matches!(press(&mut ui, &[Button::Select], Button::Left), UiAction::SetLive(true)));
+        assert!(matches!(press(&mut ui, &[Button::Select], Button::Left), UiAction::SetLive(false)));
+        assert_eq!(ui.screen, Screen::Song);
+        press(&mut ui, &[Button::Select], Button::Right);
+        assert_eq!(ui.screen, Screen::Chain);
+        press(&mut ui, &[Button::Select], Button::Left);
+        assert_eq!((ui.screen, ui.live), (Screen::Song, false));
         assert_eq!((p.song == before, ui.dirty), (true, false));
     }
 

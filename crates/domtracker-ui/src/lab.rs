@@ -401,7 +401,7 @@ impl UiState {
         let sliced = project.instruments[self.inst_id as usize].slices > 0;
         match self.lab.row {
             LabRow::Offset => "{S}+{E}:CUT  {E}+{D}:JUMP  {A}:HEAR  {O}+↑↓:ZOOM",
-            LabRow::Slice | LabRow::Start if !sliced => "CUT AT AN OFFSET, OR FIND HITS, TO MAKE SLICES",
+            LabRow::Slice | LabRow::Start if !sliced => "↑:CUT AT AN OFFSET  ↓:FIND HITS  {A}:HEAR",
             LabRow::Slice => "{S}+{E}:SPLIT  {O}+{E}:REMOVE  {A}:HEAR  {O}+↑↓:ZOOM",
             LabRow::Start => "←→:DIGIT  {E}+↑↓:CHANGE  {O}+←→:SLICE  {A}:HEAR",
             LabRow::Slices => "{E}+{D}:EQUAL SLICES  {O}+{E}:OFF",
