@@ -1,6 +1,6 @@
 # Plan: importing .mod
 
-Status: step 1 is built. Steps 2 and 3 are not started.
+Status: steps 1 and 2 are built. Step 3 is not started, so the app can't open `.mod` files yet.
 
 ## Goal
 Open a ProTracker `.mod` file from the file browser and get a normal, editable DomTracker song. It should be in time, in tune and clearly recognisable, with a report of anything that was dropped or approximated.
@@ -43,10 +43,10 @@ New code goes in `crates/domtracker-core/src/import/`:
 | `protracker.rs` | Reads `.mod` into it |
 | `convert.rs` | Turns it into a `Project` and a report |
 
-- [ ] Write the parser by hand, with no new dependencies. Keep it separate from the converter, so other formats can be added later.
-- [ ] Treat every file as possibly damaged: check all lengths and offsets, cap allocations, and return errors instead of panicking.
-- [ ] Recognise files by their contents, not only their extension.
-- [ ] Write the part of the converter that splits patterns into phrases and chains and merges duplicates.
+- [x] Write the parser by hand, with no new dependencies. Keep it separate from the converter, so other formats can be added later.
+- [x] Treat every file as possibly damaged: check all lengths and offsets, cap allocations, and return errors instead of panicking.
+- [x] Recognise files by their contents, not only their extension. Files with 1 to 32 channels are read by their four-letter tag. The oldest ones, with 15 samples, have no tag and are refused.
+- [x] Write the part of the converter that splits patterns into phrases and chains and merges duplicates. It also ends short patterns early on every track and fills silent ones.
 - [x] Check real songs against DomTracker's limits. See [Limits check results](#limits-check-results).
 
 **Done when** the test MODs are read correctly, and truncated or corrupted files produce errors rather than crashes.
@@ -76,7 +76,9 @@ New code goes in `crates/domtracker-core/src/import/`:
 | Tempo (BPM) | Song BPM and `TMP` | Tick length is the same. DomTracker's minimum is 40, MOD's is 32 |
 | Speed (ticks per row) | Groove and `GRV` | One uniform groove per speed used |
 
-Chains can run out as well as phrases: 30 patterns of 8 channels is 240 chains before merging duplicates. Putting several patterns in one chain would help.
+Chains can run out as well as phrases: 30 patterns of 8 channels is 240 chains before merging duplicates. Each pattern gets its own song row, which is easiest to edit, unless the song only fits with several patterns to a chain.
+
+Silent phrases have a `HOP 10` on their last row. It changes nothing, but a blank phrase counts as unused, so the editor would offer it as a new one.
 
 Imported instruments need the filter off and an envelope that holds at full level. The defaults fade out.
 

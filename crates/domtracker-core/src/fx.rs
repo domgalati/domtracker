@@ -42,7 +42,7 @@ impl FxCategory {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(u8)]
 pub enum FxCmd {
     #[default]
@@ -746,7 +746,7 @@ impl FxCmd {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct FxSlot {
     pub cmd: FxCmd,
     pub val: u8,

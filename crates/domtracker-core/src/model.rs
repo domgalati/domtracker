@@ -78,7 +78,7 @@ impl Chain {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PhraseRow {
     pub note: u8,         // 0..=127 MIDI, NOTE_OFF (0xFE), EMPTY_U8 (0xFF)
     pub velocity: u8,     // 0x00..=0x7F, or EMPTY_U8 (inherit/default 0x7F)
@@ -97,7 +97,7 @@ impl Default for PhraseRow {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Phrase {
     pub rows: [PhraseRow; PHRASE_STEPS],
 }
