@@ -14,6 +14,7 @@ use domtracker_dsp::wavsynth::WAVSYNTH_SHAPES;
 use crate::edit::{ConfirmKind, CONFIRM_HOLD_MS};
 use crate::framebuffer::{Color, Framebuffer, Theme, FB_H, FB_W};
 use crate::oscs::osc_summary;
+use crate::loops::loops;
 use crate::state::{BrowserMode, InstPage, ProjectSubView, RenderMode, Screen, UiState};
 
 /// The meter beside a setting.
@@ -351,6 +352,7 @@ impl UiState {
                 match self.page(inst) {
                     InstPage::Mod(at) => return Self::mod_help(at).to_string(),
                     InstPage::Osc(_) => return Self::OSC_HELP.to_string(),
+                    InstPage::Loop(at) => return Self::loop_help(at).to_string(),
                     InstPage::Main => {}
                 }
                 if inst.kind == InstrumentKind::Analog && self.inst_row == 1 {
@@ -434,8 +436,35 @@ impl UiState {
         fb.draw_line(x_r, y_s, x_end, y_bot, t.accent);
     }
 
+    /// The instrument's name and its pages, in order. The open one is lit, and arrows point to the
+    /// ones next to it.
     pub(crate) fn draw_inst_title(&self, fb: &mut Framebuffer, inst: &Instrument, t: &Theme) {
-        fb.draw_str_px(8, 26, &format!("I{:02X}  {}", self.inst_id, inst.name), t.dim, None);
+        const GAP: usize = 4;
+        let pages: &[&str] = match inst.kind {
+            InstrumentKind::Sampler => &["LOOP", "MAIN", "MOD"],
+            InstrumentKind::Analog => &["OSCS", "MAIN", "MOD"],
+            _ => &["MAIN", "MOD"],
+        };
+        let open = match self.page(inst) {
+            InstPage::Loop(_) | InstPage::Osc(_) => 0,
+            InstPage::Main => pages.len() - 2,
+            InstPage::Mod(_) => pages.len() - 1,
+        };
+        // Each page has a space before it for its arrow
+        let width = pages.iter().map(|p| (p.len() + 1) * 6 + GAP).sum::<usize>() - GAP;
+        let mut x = 190 - width;
+        let name: String = inst.name.chars().take((x - 38) / 6).collect();
+        fb.draw_str_px(8, 26, &format!("I{:02X}  {name}", self.inst_id), t.dim, None);
+        for (i, page) in pages.iter().enumerate() {
+            if i + 1 == open {
+                fb.draw_str_px(x, 26, "↑", t.accent, None);
+            } else if i == open + 1 {
+                fb.draw_str_px(x, 26, "↓", t.accent, None);
+            }
+            let (fg, bg) = if i == open { (t.on_accent, Some(t.accent)) } else { (t.dim, None) };
+            fb.draw_str_px(x + 6, 26, page, fg, bg);
+            x += (page.len() + 1) * 6 + GAP;
+        }
         fb.fill_rect(6, 35, 184, 1, t.border);
     }
 
@@ -457,7 +486,9 @@ impl UiState {
         }
         fb.draw_str_px(8, py, label, if is_cur { t.fg } else { t.dim }, None);
         let (fg, bg) = if is_cur { (t.on_accent, Some(t.accent)) } else { (val_fg, None) };
-        fb.draw_str_px(68, py, val, fg, bg);
+        if !val.is_empty() {
+            fb.draw_str_px(68, py, val, fg, bg);
+        }
         match bar {
             Bar::None => {}
             Bar::Level(v) => {
@@ -888,6 +919,7 @@ impl UiState {
         match self.page(inst) {
             InstPage::Mod(at) => return self.render_mods(fb, project, at, t),
             InstPage::Osc(at) => return self.render_oscs(fb, project, at, t),
+            InstPage::Loop(at) => return self.render_loop(fb, project, at, t),
             InstPage::Main => {}
         }
         let mut rows: Vec<(&str, String)> = Vec::with_capacity(20);
@@ -903,7 +935,8 @@ impl UiState {
             rows.push(("SYNCLINE", format!("{:03} L", inst.sync_lines)));
             let custom = if inst.slice_starts.is_empty() { "" } else { " CUSTOM" };
             rows.push(("SLICES", format!("{:02}{custom}", inst.slices)));
-            rows.push(("PLAYMODE", inst.play_mode.name().to_string()));
+            let custom = if loops(inst) && inst.has_loop_points() { " CUSTOM" } else { "" };
+            rows.push(("PLAYMODE", format!("{}{custom}", inst.play_mode.name())));
         } else {
             rows.push(match inst.kind {
                 InstrumentKind::Macrosynth => (
@@ -1014,7 +1047,9 @@ impl UiState {
         // Wider Right Split Lookahead Pane (x=198..314, y=25..224): Waveform / Synth Visualizer!
         self.draw_split_pane(fb, 198, 25, 116, PANE_H, t);
         if inst.kind != InstrumentKind::None {
-            fb.draw_str_px(205, 198, &self.hint("{O}+↓:MOD"), t.dim, None);
+            let sampler = inst.kind == InstrumentKind::Sampler;
+            let pages = if sampler { "{O}+↑↓:LOOP/MOD" } else { "{O}+↓:MOD" };
+            fb.draw_str_px(205, 198, &self.hint(pages), t.dim, None);
         }
         if inst.kind == InstrumentKind::Analog {
             fb.draw_str_px(205, 207, &self.hint("{O}+↑:OSCS"), t.dim, None);

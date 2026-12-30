@@ -524,7 +524,7 @@ pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
             out.push_str(&format!("INAME {:02X} {}\n", ii, inst.name.trim()));
         }
         out.push_str(&format!(
-            "IX {:02X} {} {} {} {} {} {} {} {}",
+            "IX {:02X} {} {} {} {} {} {} 255 {}", // 255 was a sample length that never did anything
             ii,
             inst.play_mode as u8,
             inst.transpose,
@@ -532,7 +532,6 @@ pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
             inst.fine_tune,
             inst.base_note,
             inst.sample_start,
-            inst.sample_length,
             inst.dry,
         ));
         for m in &inst.mods {
@@ -565,6 +564,9 @@ pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
                 out.push_str(&format!(" {:06X}", s));
             }
             out.push('\n');
+        }
+        if inst.has_loop_points() {
+            out.push_str(&format!("LP {:02X} {:06X} {:06X}\n", ii, inst.loop_start, inst.loop_end));
         }
     }
 
@@ -821,7 +823,6 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
                         inst.fine_tune = parts[5].parse().unwrap_or(0);
                         inst.base_note = parts[6].parse().unwrap_or(60);
                         inst.sample_start = parts[7].parse().unwrap_or(0);
-                        inst.sample_length = parts[8].parse().unwrap_or(0xFF);
                         inst.dry = parts[9].parse().unwrap_or(0xFF);
                         for (mi, m) in inst.mods.iter_mut().enumerate() {
                             let f = &parts[10 + mi * 5..15 + mi * 5];
@@ -869,6 +870,17 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
                 if let (Ok(ii), Ok(starts)) = (usize::from_str_radix(parts[1], 16), starts) {
                     if ii < p.instruments.len() && starts.windows(2).all(|w| w[0] < w[1]) {
                         p.instruments[ii].set_slice_starts(starts);
+                    }
+                }
+            }
+            // Loop points; older versions skip this and loop the whole sample
+            "LP" if parts.len() >= 4 => {
+                let frame = |s: &str| u32::from_str_radix(s, 16);
+                if let (Ok(ii), Ok(start), Ok(end)) =
+                    (usize::from_str_radix(parts[1], 16), frame(parts[2]), frame(parts[3]))
+                {
+                    if ii < p.instruments.len() {
+                        (p.instruments[ii].loop_start, p.instruments[ii].loop_end) = (start, end);
                     }
                 }
             }

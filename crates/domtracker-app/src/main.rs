@@ -19,7 +19,7 @@ use domtracker_core::fx::{FxCmd, FxSlot};
 use domtracker_core::io::{
     bundle_project, create_demo_project, load_project, load_wav, save_project, write_wav_stereo_i16,
 };
-use domtracker_core::model::{BeatSyncMode, InstrumentKind, Jump, OscWave, Project, EMPTY_U8, TRACK_COUNT};
+use domtracker_core::model::{BeatSyncMode, InstrumentKind, Jump, OscWave, Project, SamplePlayMode, EMPTY_U8, TRACK_COUNT};
 use domtracker_core::perform::{Bend, FxMove};
 use domtracker_core::sequencer::PlayMode;
 use domtracker_dsp::engine::AudioEngine;
@@ -291,9 +291,10 @@ fn apply_ui_action(
                 {
                     let inst = &mut ui_project.instruments[inst_idx];
                     inst.kind = InstrumentKind::Sampler;
-                    // Another sample's slices mean nothing here, unless its file had gone missing
+                    // Another sample's slices and loop mean nothing here, unless its file had gone missing
                     if inst.sample_slot.is_some() {
                         inst.slice_starts.clear();
+                        inst.clear_loop_points();
                     }
                     inst.sample_slot = Some(slot);
                     inst.sample_name = sname.clone();
@@ -631,6 +632,18 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
         p.instruments[0].kind = InstrumentKind::Analog;
         (p.instruments[0].oscs[2].wave, p.instruments[0].oscs[2].level) = (OscWave::Noise, 0x30);
     })?;
+    let looped = |p: &mut Project| {
+        let inst = &mut p.instruments[3];
+        (inst.play_mode, inst.loop_start, inst.loop_end) = (SamplePlayMode::FwdLoop, 0x4A00, 0x9400);
+    };
+    shot("inst_loop", &|u, p| {
+        (u.screen, u.inst_id, u.inst_page) = (Screen::Instrument, 3, InstPage::Loop(1));
+        looped(p);
+    })?;
+    shot("inst_looped", &|u, p| {
+        (u.screen, u.inst_id, u.inst_row) = (Screen::Instrument, 3, 5);
+        looped(p);
+    })?;
     shot("phrase_analog", &|u, p| {
         u.screen = Screen::Phrase;
         p.instruments[0].kind = InstrumentKind::Analog;
@@ -891,6 +904,7 @@ fn main() {
                 inst.beat_sync = BeatSyncMode::Repitch;
                 inst.sync_lines = 16;
                 inst.set_equal_slices(16);
+                inst.clear_loop_points();
             }
             Err(e) => eprintln!("Failed to load WAV {}: {e}", wav_path.display()),
         }

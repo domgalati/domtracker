@@ -163,7 +163,7 @@ You can keep working while it exports. Press `Edit` again to cancel. Exporting a
 * Your theme and font are remembered in `~/.config/domtracker/settings.txt` (or under `$XDG_CONFIG_HOME`), and in `%APPDATA%\domtracker` on Windows.
 
 ## Instruments
-On `INST`, `Left/Right` chooses an instrument, `Up/Down` chooses a row and `Edit + D-Pad` changes it. `TYPE` sets what kind it is:
+On `INST`, `Left/Right` chooses an instrument, `Up/Down` chooses a row and `Edit + D-Pad` changes it. The strip at the top shows the instrument's pages, with the open one lit and arrows to the ones above and below. `TYPE` sets what kind it is:
 
 * **MACROSYN**: the 48 models of Mutable Instruments Braids.
 * **WAVSYNTH**: `PULSE`, `SAW`, `TRI`, `SINE`, `NOISE`, `SUPRSAW`, `RING` and `FOLD`.
@@ -239,10 +239,25 @@ WAV files can be 8, 16, 24 or 32-bit PCM, or 32-bit float, in mono or stereo. Wi
 | --- | --- |
 | `FWD` | Play once |
 | `REV` | Play once, backwards |
-| `FWDLOOP` | Go back to the beginning and keep going |
+| `FWDLOOP` | Go back to the start of the loop and keep going |
 | `PINGPNG` | Play forwards, then backwards, and so on |
 
-The loops use the whole sample, not one slice.
+The whole sample loops unless you set loop points.
+
+### Looping part of a sample
+A sampler has a `LOOP` page above its other settings. Press `Up` past `TYPE`, or `Opt + Up`, to open it, and `Opt + Down` to go back. With `PLAYMODE` on `FWDLOOP` or `PINGPNG`, a note plays from the beginning up to `END`, then repeats from `START` to `END`. That lets a short sample keep its attack and hold for as long as the note does.
+
+| Rows | What they do |
+| --- | --- |
+| `PLAYMODE` | The same setting as on the main page |
+| `START`, `END` | Where the loop starts, and the frame just after it, as six hex digits. `Left/Right` chooses a digit, `Edit + Up/Down` changes it and plays the sound, `Opt + Edit` puts it back to the start or end of the sample |
+
+* To hold a note, `DECAY` has to be `FF`, or `SUSTAIN` above `00`.
+* If the loop clicks, move `START` or `END` a little until the wave joins up. `PINGPNG` is often smoother.
+* A reversed note starts at the end of the sample, plays back to the loop and stays there.
+* `SLC` and `OFS` still reach the whole sample, but a jump past `END` lands inside the loop.
+* `BEATSYNC` still fits the whole sample to `SYNCLINE`, not the loop.
+* Loading a different sample clears the loop points.
 
 ### Playing slices and offsets
 Two commands choose where a sample plays from:
