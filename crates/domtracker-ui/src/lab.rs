@@ -457,6 +457,14 @@ impl UiState {
                 last = cx;
             }
         }
+        // Loop points, on the frames that play first and last
+        if crate::loops::loops(inst) && inst.has_loop_points() {
+            let (start, end) = inst.loop_range(sample.frames());
+            for frame in [start, end - 1] {
+                let cx = x + 1 + (frame * iw / sample.frames()).min(iw - 1);
+                fb.draw_line_v(cx, y + 1, y + h - 2, t.green);
+            }
+        }
         // The current row goes last, on top
         for pass in [false, true] {
             for c in chops.iter().filter(|c| c.current == pass) {

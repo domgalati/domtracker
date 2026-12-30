@@ -108,7 +108,7 @@ impl UiState {
             v / total.max(1.0)
         });
         fb.draw_str_px(205, 198, &self.hint("{A}:AUDITION"), t.dim, None);
-        fb.draw_str_px(205, 207, &self.hint("{O}+↓:SOUND"), t.dim, None);
+        fb.draw_str_px(205, 207, &self.hint("{O}+↓:MAIN"), t.dim, None);
     }
 }
 

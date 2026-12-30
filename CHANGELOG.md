@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Sound
+- Samplers can loop part of a sample: a note plays its attack, then holds a short loop. Set `START` and `END` on the new LOOP page, above the other settings on INST. Older versions can open these songs, but loop the whole sample.
+
+### Controls
+- INST shows which pages an instrument has, which one is open, and which way the others are.
+
 ## 0.9.0-beta.4
 
 DomTracker now runs on Macs.

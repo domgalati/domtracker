@@ -99,6 +99,7 @@ mod tests {
         let mut p = create_demo_project(44100);
         p.instruments[3].play_mode = super::model::SamplePlayMode::PingPong;
         p.instruments[3].set_slice_starts(vec![0, 0x1234, 0x1_0000]);
+        (p.instruments[3].loop_start, p.instruments[3].loop_end) = (0x0123, 0x1_4567);
         p.instruments[1].transpose = -7;
         (p.instruments[1].env_sustain, p.instruments[1].env_release) = (0x80, 0x90);
         (p.instruments[1].mods[1].sustain, p.instruments[1].mods[1].release) = (0x11, 0x22);
@@ -128,6 +129,7 @@ mod tests {
         save_project(&p, &tmp).expect("save failed");
         let text = std::fs::read_to_string(&tmp).unwrap();
         assert!(!text.contains("\nSL "), "only songs that use them get the new line");
+        assert!(!text.contains("\nLP "), "and the same for loop points");
         let l = load_project(&tmp).expect("load failed");
         assert_eq!((l.instruments[3].slices, l.instruments[3].slice_starts.len()), (16, 0));
         assert_eq!(l.instruments[3].slice_frame(4, 1600), Some(400.0));

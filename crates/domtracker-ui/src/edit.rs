@@ -485,7 +485,10 @@ impl UiState {
                     (-1, InstPage::Main) if inst.kind == InstrumentKind::Analog => {
                         self.inst_page = InstPage::Osc(0);
                     }
-                    (1, InstPage::Osc(_)) | (-1, InstPage::Mod(_)) => self.inst_page = InstPage::Main,
+                    (-1, InstPage::Main) if inst.kind == InstrumentKind::Sampler => {
+                        self.inst_page = InstPage::Loop(0);
+                    }
+                    (1, InstPage::Osc(_) | InstPage::Loop(_)) | (-1, InstPage::Mod(_)) => self.inst_page = InstPage::Main,
                     _ => {}
                 }
             }

@@ -528,7 +528,10 @@ pub struct Instrument {
     pub beat_sync: BeatSyncMode,
     pub sync_lines: u16, // Renoise beat-sync length in tracker lines (e.g. 16 = 1 bar)
     pub sample_start: u8,
-    pub sample_length: u8,
+    /// First frame of the loop, and the frame after its last. An end of 0 is the end of the sample,
+    /// so with both at 0 the whole sample loops. See `loop_range`.
+    pub loop_start: u32,
+    pub loop_end: u32,
     pub slices: u8,      // 0 = off, up to MAX_SLICES
     /// First frame of each slice, in order. Empty while the slices are equal.
     pub slice_starts: Vec<u32>,
@@ -571,7 +574,8 @@ impl Default for Instrument {
             beat_sync: BeatSyncMode::Off,
             sync_lines: 16,
             sample_start: 0x00,
-            sample_length: 0xFF,
+            loop_start: 0,
+            loop_end: 0,
             slices: 0,
             slice_starts: Vec::new(),
             base_note: 60,
@@ -703,6 +707,29 @@ impl Instrument {
             Jump::Offset(o) => Some(o as f64 / 256.0 * frames as f64),
             Jump::Slice(i) => self.slice_frame(i, frames),
         }
+    }
+
+    /// The part of a sample of `frames` that loops, as its first frame and the frame after its last.
+    /// The whole sample, if the loop points don't fit it.
+    pub fn loop_range(&self, frames: usize) -> (usize, usize) {
+        let start = self.loop_start as usize;
+        let end = match self.loop_end as usize {
+            0 => frames,
+            end => end.min(frames),
+        };
+        if start + Self::MIN_LOOP <= end { (start, end) } else { (0, frames) }
+    }
+
+    /// The fewest frames that can loop.
+    pub const MIN_LOOP: usize = 2;
+
+    pub fn has_loop_points(&self) -> bool {
+        (self.loop_start, self.loop_end) != (0, 0)
+    }
+
+    /// Goes back to looping the whole sample.
+    pub fn clear_loop_points(&mut self) {
+        (self.loop_start, self.loop_end) = (0, 0);
     }
 
     /// Cuts the sample into `n` equal slices, or with 0 turns slices off.

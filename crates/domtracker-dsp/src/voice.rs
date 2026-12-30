@@ -478,15 +478,11 @@ impl Voice {
         self.sample_pos += step * since_jump as f64 * tick;
         self.env.skip(ticks_in as f64 * tick);
 
-        // A ping-pong sample may have turned round several times by now
-        let last = (buf.frames().max(2) - 1) as f64;
-        if inst.play_mode == SamplePlayMode::PingPong && !(0.0..last).contains(&self.sample_pos) {
-            let folded = self.sample_pos.rem_euclid(2.0 * last);
-            let returning = folded >= last;
-            self.sample_pos = if returning { 2.0 * last - folded } else { folded };
-            if returning {
-                self.sample_dir = -self.sample_dir;
-            }
+        // It may have gone round the loop several times by now
+        let (pos, turned) = fold_into_loop(inst, buf.frames(), self.sample_pos, self.sample_dir);
+        self.sample_pos = pos;
+        if turned {
+            self.sample_dir = -self.sample_dir;
         }
     }
 
@@ -515,32 +511,31 @@ impl Voice {
 
         let mut step = self.sample_step(inst, buf, midi, bpm, avg_ticks_per_line);
 
-        // Only the end being played towards counts: reversed samples start on the last frame
-        let pos = self.sample_pos;
-        let last = (frames - 1) as f64;
-        let ended = if self.sample_dir < 0.0 { pos < 0.0 } else { pos >= last };
-        if ended {
-            match inst.play_mode {
-                SamplePlayMode::FwdLoop => {
-                    self.sample_pos = pos.rem_euclid(frames as f64);
-                }
-                SamplePlayMode::PingPong => {
-                    let end = if self.sample_dir < 0.0 { 0.0 } else { last };
-                    self.sample_pos = (2.0 * end - pos).clamp(0.0, last);
-                    self.sample_dir = -self.sample_dir;
-                    step = -step;
-                }
-                SamplePlayMode::Forward | SamplePlayMode::Reverse => {
-                    self.active = false;
-                    return (0.0, 0.0);
-                }
+        let dir = self.sample_dir;
+        if matches!(inst.play_mode, SamplePlayMode::Forward | SamplePlayMode::Reverse) {
+            // Only the end being played towards counts: reversed samples start on the last frame
+            let last = (frames - 1) as f64;
+            if if dir < 0.0 { self.sample_pos < 0.0 } else { self.sample_pos >= last } {
+                self.active = false;
+                return (0.0, 0.0);
+            }
+        } else {
+            let (pos, turned) = fold_into_loop(inst, frames, self.sample_pos, dir);
+            self.sample_pos = pos;
+            if turned {
+                self.sample_dir = -dir;
+                step = -step;
             }
         }
+
+        // With its own loop points, a forward loop's last frame blends into its first
+        let (loop_start, loop_end) = inst.loop_range(frames);
+        let joined = inst.play_mode == SamplePlayMode::FwdLoop && inst.has_loop_points();
 
         // Linear interpolation
         let read = |pos: f64| {
             let i0 = (pos.max(0.0) as usize).min(frames - 1);
-            let i1 = (i0 + 1).min(frames - 1);
+            let i1 = if joined && i0 + 1 == loop_end { loop_start } else { (i0 + 1).min(frames - 1) };
             let frac = (pos - i0 as f64).clamp(0.0, 1.0) as f32;
             let at = |ch: usize| buf.data[i0 * 2 + ch] * (1.0 - frac) + buf.data[i1 * 2 + ch] * frac;
             (at(0), at(1))
@@ -552,13 +547,45 @@ impl Voice {
             let total = self.fade_frames();
             let out = left as f32 / total as f32;
             let new = ((total - left) as f32 * 4.0 / total as f32).min(1.0);
-            let (ol, or) = read(from);
+            // A short loop can come round again before the fade is over
+            let at = if inst.has_loop_points() { fold_into_loop(inst, frames, from, dir).0 } else { from };
+            let (ol, or) = read(at);
             (l, r) = (l * new + ol * out, r * new + or * out);
             self.leaving = (left > 1).then_some((from + step, left - 1));
         }
 
         self.sample_pos += step;
         (l, r)
+    }
+}
+
+/// Where a looping sample really is once `pos` has run past the end of the loop it is playing
+/// towards, and whether it has turned round. Outside the loop it plays on until it gets there, so
+/// a forward sample is heard up to its loop, and a reversed one back to it.
+#[inline]
+fn fold_into_loop(inst: &Instrument, frames: usize, pos: f64, dir: f64) -> (f64, bool) {
+    if frames < 2 {
+        return (pos, false);
+    }
+    let (start, end) = inst.loop_range(frames);
+    let (lo, hi) = (start as f64, (end - 1) as f64);
+    let past = |far: f64| if dir < 0.0 { pos < lo } else { pos >= far };
+    match inst.play_mode {
+        SamplePlayMode::FwdLoop if past(end as f64) => {
+            (lo + (pos - lo).rem_euclid((end - start) as f64), false)
+        }
+        SamplePlayMode::PingPong if past(hi) => {
+            let len = hi - lo;
+            let over = if dir < 0.0 { lo - pos } else { pos - hi } % (2.0 * len);
+            match (over <= len, dir < 0.0) {
+                (true, true) => (lo + over, true),
+                (true, false) => (hi - over, true),
+                // Far enough past to have turned at the other end too
+                (false, true) => (hi - (over - len), false),
+                (false, false) => (lo + (over - len), false),
+            }
+        }
+        _ => (pos, false),
     }
 }
 
@@ -572,12 +599,18 @@ mod tests {
         const SR: u32 = 48000;
         const BPM: f32 = 125.0; // exactly 960 frames per tick
         let mut p = create_demo_project(SR);
-        for mode in [
-            SamplePlayMode::Forward,
-            SamplePlayMode::Reverse,
-            SamplePlayMode::FwdLoop,
-            SamplePlayMode::PingPong,
+        for (mode, points) in [
+            (SamplePlayMode::Forward, (0, 0)),
+            (SamplePlayMode::Forward, (30_000, 50_000)),
+            (SamplePlayMode::Reverse, (0, 0)),
+            (SamplePlayMode::FwdLoop, (0, 0)),
+            (SamplePlayMode::FwdLoop, (30_000, 50_000)),
+            (SamplePlayMode::FwdLoop, (1000, 1100)),
+            (SamplePlayMode::PingPong, (0, 0)),
+            (SamplePlayMode::PingPong, (30_000, 0)),
+            (SamplePlayMode::PingPong, (1000, 1100)),
         ] {
+            (p.instruments[3].loop_start, p.instruments[3].loop_end) = points;
             for decay in [0xFF, 0x80] {
                 for ticks in [2u32, 30, 130, 250] {
                     p.instruments[3].play_mode = mode;
@@ -589,7 +622,7 @@ mod tests {
                     }
                     let mut resumed = Voice::new(SR);
                     resumed.resume_sample(&p, 3, 60.0, 1.0, (None, None, None), (ticks, ticks, BPM));
-                    let what = format!("{mode:?} decay {decay:X} after {ticks} ticks");
+                    let what = format!("{mode:?} {points:?} decay {decay:X} after {ticks} ticks");
                     // One more frame lets a finished one-shot notice that it has ended
                     played.next_frame(&p, BPM, 6.0, 1.0);
                     resumed.next_frame(&p, BPM, 6.0, 1.0);
@@ -638,6 +671,106 @@ mod tests {
             v.resume_sample(&p, 3, 60.0, 1.0, (None, None, None), (ticks, ticks, 125.0));
             assert!((v.sample_pos / last - at).abs() < 0.001, "{ticks}: {}", v.sample_pos / last);
             assert_eq!(v.sample_dir, dir, "{ticks}");
+        }
+    }
+
+    /// The demo project, with instrument 3 looping part of a steady tone of 100 frames a cycle.
+    fn looped_tone(mode: SamplePlayMode, start: u32, end: u32) -> Project {
+        let mut p = create_demo_project(48000);
+        let tone: Vec<f32> =
+            (0..20_000).map(|i| (i as f32 * std::f32::consts::TAU / 100.0).sin() * 0.5).collect();
+        p.samples[0] = SampleBuffer::from_mono("TONE", 48000, &tone);
+        let inst = &mut p.instruments[3];
+        inst.beat_sync = BeatSyncMode::Off;
+        (inst.play_mode, inst.loop_start, inst.loop_end) = (mode, start, end);
+        p
+    }
+
+    #[test]
+    fn a_short_loop_holds_after_the_attack_without_clicks() {
+        // One cycle, and pitches that land between frames. Ping-pong turns at the tone's peaks
+        for (mode, start, end) in
+            [(SamplePlayMode::FwdLoop, 5000, 5100), (SamplePlayMode::PingPong, 5025, 5076)]
+        {
+            for note in [60.0, 60.37, 67.0] {
+                let p = looped_tone(mode, start, end);
+                let mut v = Voice::new(48000);
+                v.note_on(&p, 3, note, 1.0, None, None, None);
+                let mut heard = Vec::new();
+                for i in 0..48_000 {
+                    heard.push(v.next_frame(&p, 125.0, 6.0, 1.0)[0]);
+                    if i < 3000 {
+                        assert!(v.sample_pos < 5000.0, "the attack comes first");
+                    } else if i > 6000 {
+                        let step = 2.0;
+                        let range = start as f64 - step..end as f64 + step;
+                        assert!(range.contains(&v.sample_pos), "{mode:?}: {}", v.sample_pos);
+                    }
+                }
+                let steepest = |x: &[f32]| x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+                let (attack, held) = (steepest(&heard[1000..3000]), steepest(&heard[6000..]));
+                assert!(held < attack * 1.05, "{mode:?} {note}: {held} against {attack}");
+                assert!(held > attack * 0.9, "{mode:?} {note} is still sounding");
+            }
+        }
+    }
+
+    #[test]
+    fn reversed_samples_play_back_to_the_loop_and_stay_there() {
+        for mode in [SamplePlayMode::FwdLoop, SamplePlayMode::PingPong] {
+            let p = looped_tone(mode, 5000, 5100);
+            let mut v = Voice::new(48000);
+            v.note_on(&p, 3, 60.0, 1.0, None, Some(true), None);
+            assert_eq!(v.sample_pos, 19_999.0);
+            for _ in 0..10_000 {
+                v.next_frame(&p, 125.0, 6.0, 1.0);
+            }
+            assert_eq!(v.sample_pos, 9_999.0, "{mode:?}");
+            for _ in 0..10_000 {
+                v.next_frame(&p, 125.0, 6.0, 1.0);
+            }
+            assert!((4999.0..=5100.0).contains(&v.sample_pos), "{mode:?}: {}", v.sample_pos);
+        }
+    }
+
+    #[test]
+    fn jumps_past_the_loop_land_in_it() {
+        let mut p = looped_tone(SamplePlayMode::FwdLoop, 5000, 5100);
+        let mut v = Voice::new(48000);
+        v.note_on(&p, 3, 60.0, 1.0, Some(Jump::Offset(0x80)), None, None);
+        v.next_frame(&p, 125.0, 6.0, 1.0);
+        assert_eq!(v.sample_pos, 5001.0);
+        // One before it plays up to it
+        v.sample_jump(&p, Jump::Offset(0x20));
+        assert_eq!(v.sample_pos, 2500.0);
+        // However short the loop and high the note, it stays inside
+        for mode in [SamplePlayMode::FwdLoop, SamplePlayMode::PingPong] {
+            (p.instruments[3].play_mode, p.instruments[3].loop_end) = (mode, 5002);
+            v.note_on(&p, 3, 127.0, 1.0, None, None, None);
+            for _ in 0..2000 {
+                v.next_frame(&p, 125.0, 6.0, 1.0);
+                let (at, _) = fold_into_loop(&p.instruments[3], 20_000, v.sample_pos, v.sample_dir);
+                assert!(at < 5002.0);
+            }
+            assert!(v.active);
+        }
+    }
+
+    #[test]
+    fn loop_points_that_do_not_fit_loop_the_whole_sample() {
+        let mut inst = Instrument::default();
+        for (start, end, range) in [
+            (0, 0, (0, 1000)),
+            (100, 0, (100, 1000)),
+            (100, 200, (100, 200)),
+            (100, 5000, (100, 1000)),
+            (0, 1, (0, 1000)),
+            (200, 100, (0, 1000)),
+            (5000, 0, (0, 1000)),
+            (u32::MAX, u32::MAX, (0, 1000)),
+        ] {
+            (inst.loop_start, inst.loop_end) = (start, end);
+            assert_eq!(inst.loop_range(1000), range, "{start} {end}");
         }
     }
 

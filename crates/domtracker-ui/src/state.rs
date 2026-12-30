@@ -14,6 +14,7 @@ use crate::edit::{Clipboard, Confirm, History, Selection};
 use crate::font::FontId;
 use crate::framebuffer::{Color, Theme, ThemeId};
 use crate::lab::{LabRow, LabState};
+use crate::loops::{DIGITS as LOOP_DIGITS, LOOP_ROWS};
 use crate::mods::MOD_ROWS;
 use crate::oscs::OSC_ROWS;
 use crate::perform::PerformState;
@@ -80,6 +81,8 @@ impl Screen {
 /// Pages of the INST screen, top to bottom, with the cursor's row on the extra ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InstPage {
+    /// The loop points, which only samplers have
+    Loop(usize),
     /// The oscillators, which only ANALOG instruments have
     Osc(usize),
     /// Everything else; its row is `inst_row`
@@ -312,6 +315,8 @@ pub struct UiState {
     pub inst_id: u8,
     pub inst_row: usize,
     pub inst_page: InstPage,
+    /// Which digit of a loop point is being edited, from the left.
+    pub loop_digit: usize,
     // Table view
     pub table_id: u8,
     pub table_row: usize,
@@ -515,6 +520,7 @@ impl Default for UiState {
             inst_id: 0,
             inst_row: 0,
             inst_page: InstPage::Main,
+            loop_digit: 3,
             table_id: 0,
             table_row: 0,
             table_col: 0,
@@ -1301,6 +1307,7 @@ impl UiState {
     pub(crate) fn page(&self, inst: &Instrument) -> InstPage {
         match self.inst_page {
             InstPage::Osc(_) if inst.kind != InstrumentKind::Analog => InstPage::Main,
+            InstPage::Loop(_) if inst.kind != InstrumentKind::Sampler => InstPage::Main,
             page => page,
         }
     }
@@ -1330,7 +1337,13 @@ impl UiState {
                 self.phrase_row = (self.phrase_row as i32 + dy).rem_euclid(PHRASE_STEPS as i32) as usize;
             }
             Screen::Instrument => {
-                if dx != 0 {
+                let on_digits = matches!(
+                    self.page(&project.instruments[self.inst_id as usize]),
+                    InstPage::Loop(1..)
+                );
+                if on_digits && dx != 0 {
+                    self.loop_digit = (self.loop_digit as i32 + dx).clamp(0, LOOP_DIGITS as i32 - 1) as usize;
+                } else if dx != 0 {
                     self.inst_id = (self.inst_id as i32 + dx).rem_euclid(INSTRUMENT_COUNT as i32) as u8;
                 }
                 let inst = &project.instruments[self.inst_id as usize];
@@ -1342,6 +1355,10 @@ impl UiState {
                         (self.inst_page, self.inst_row) = (InstPage::Main, 0);
                     }
                     InstPage::Osc(r) => self.inst_page = InstPage::Osc(moved(r, OSC_ROWS - 1)),
+                    InstPage::Loop(r) if dy > 0 && r + 1 >= LOOP_ROWS => {
+                        (self.inst_page, self.inst_row) = (InstPage::Main, 0);
+                    }
+                    InstPage::Loop(r) => self.inst_page = InstPage::Loop(moved(r, LOOP_ROWS - 1)),
                     InstPage::Main if dy > 0 && self.inst_row >= max_row => {
                         self.inst_page = InstPage::Mod(0);
                     }
@@ -1349,6 +1366,11 @@ impl UiState {
                         if dy < 0 && self.inst_row == 0 && inst.kind == InstrumentKind::Analog =>
                     {
                         self.inst_page = InstPage::Osc(OSC_ROWS - 1);
+                    }
+                    InstPage::Main
+                        if dy < 0 && self.inst_row == 0 && inst.kind == InstrumentKind::Sampler =>
+                    {
+                        self.inst_page = InstPage::Loop(LOOP_ROWS - 1);
                     }
                     InstPage::Main => {
                         (self.inst_page, self.inst_row) = (InstPage::Main, moved(self.inst_row, max_row));
@@ -1632,6 +1654,8 @@ impl UiState {
                     Self::mod_adjust(inst, at, sign, step);
                 } else if let InstPage::Osc(at) = page {
                     Self::osc_adjust(inst, at, sign, coarse);
+                } else if let InstPage::Loop(at) = page {
+                    self.loop_adjust(project, at, sign);
                 } else if self.inst_row >= shared {
                     match self.inst_row - shared {
                         0 => adj_u8(&mut inst.env_attack),
@@ -1853,6 +1877,8 @@ impl UiState {
                     Self::mod_clear(inst, at);
                 } else if let InstPage::Osc(at) = page {
                     Self::osc_clear(inst, at);
+                } else if let InstPage::Loop(at) = page {
+                    Self::loop_clear(inst, at);
                 } else if self.inst_row == Self::inst_table_row(inst.kind) {
                     inst.default_table = EMPTY_U8;
                 }

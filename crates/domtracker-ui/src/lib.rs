@@ -2,6 +2,7 @@ pub mod edit;
 pub mod font;
 pub mod framebuffer;
 pub mod lab;
+mod loops;
 pub mod map;
 mod mods;
 mod oscs;
@@ -563,6 +564,10 @@ mod tests {
                 ui.inst_page = InstPage::Mod(row);
                 check(&mut ui);
             }
+            for row in 0..crate::loops::LOOP_ROWS {
+                ui.inst_page = InstPage::Loop(row);
+                check(&mut ui);
+            }
             for row in 0..crate::oscs::OSC_ROWS {
                 (ui.inst_id, ui.inst_page) = (5, InstPage::Osc(row));
                 check(&mut ui);
@@ -944,6 +949,90 @@ mod tests {
             tap(&mut ui, &mut p, &[Button::Opt, Button::Edit]);
         }
         assert_eq!(p.instruments[3], before);
+    }
+
+    #[test]
+    fn long_names_leave_the_page_strip_alone() {
+        use domtracker_core::model::Instrument;
+        let ui = UiState { screen: Screen::Instrument, ..Default::default() };
+        let t = ui.theme_id.palette();
+        for kind in [InstrumentKind::Sampler, InstrumentKind::Analog, InstrumentKind::Chiptune] {
+            let title = |name: &str| {
+                let mut fb = Framebuffer::new();
+                ui.draw_inst_title(&mut fb, &Instrument { kind, name: name.into(), ..Default::default() }, &t);
+                fb.pixels
+            };
+            let room = if kind == InstrumentKind::Chiptune { 15 } else { 10 };
+            assert!(title(&"W".repeat(room)) == title(&"W".repeat(40)), "{kind:?}");
+            assert!(title(&"W".repeat(room)) != title(&"W".repeat(room - 1)), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_samplers_loop_points_have_a_page_above() {
+        let mut p = create_demo_project(44100);
+        let frames = p.samples[0].frames() as u32;
+        let mut ui = UiState { screen: Screen::Instrument, inst_id: 3, ..Default::default() };
+        let mut tap = |ui: &mut UiState, btns: &[Button]| {
+            for &b in btns {
+                ui.set_button(b, true, &mut p);
+            }
+            for &b in btns {
+                ui.set_button(b, false, &mut p);
+            }
+            (p.instruments[3].loop_start, p.instruments[3].loop_end)
+        };
+        // Up past TYPE, and back down; Option moves between pages
+        tap(&mut ui, &[Button::Up]);
+        assert_eq!(ui.inst_page, InstPage::Loop(2));
+        tap(&mut ui, &[Button::Down]);
+        assert_eq!((ui.inst_page, ui.inst_row), (InstPage::Main, 0));
+        for (dir, page) in [
+            (Button::Up, InstPage::Loop(0)),
+            (Button::Down, InstPage::Main),
+            (Button::Down, InstPage::Mod(0)),
+            (Button::Up, InstPage::Main),
+            (Button::Up, InstPage::Loop(0)),
+        ] {
+            tap(&mut ui, &[Button::Opt, dir]);
+            assert_eq!(ui.inst_page, page);
+        }
+
+        // Digits are chosen without changing instrument, and carry
+        tap(&mut ui, &[Button::Down]);
+        assert_eq!(ui.loop_digit, 3);
+        assert_eq!(tap(&mut ui, &[Button::Edit, Button::Up]), (0x100, 0));
+        tap(&mut ui, &[Button::Right]);
+        assert_eq!((ui.loop_digit, ui.inst_id), (4, 3));
+        assert_eq!(tap(&mut ui, &[Button::Edit, Button::Down]), (0xF0, 0));
+        // An untouched end is the sample's, and nothing goes past it or before the start
+        tap(&mut ui, &[Button::Down]);
+        assert_eq!(tap(&mut ui, &[Button::Edit, Button::Up]), (0xF0, 0));
+        assert_eq!(tap(&mut ui, &[Button::Edit, Button::Down]), (0xF0, frames - 16));
+        assert_eq!(tap(&mut ui, &[Button::Edit, Button::Up]), (0xF0, 0), "back at the end, it follows it");
+        tap(&mut ui, &[Button::Edit, Button::Down]);
+        tap(&mut ui, &[Button::Up]);
+        ui.loop_digit = 0;
+        assert_eq!(tap(&mut ui, &[Button::Edit, Button::Up]), (0xF0, frames - 16));
+        assert_eq!(tap(&mut ui, &[Button::Edit, Button::Down]), (0xF0, frames - 16));
+        // Clearing puts each back
+        assert_eq!(tap(&mut ui, &[Button::Opt, Button::Edit]), (0, frames - 16));
+        tap(&mut ui, &[Button::Down]);
+        assert_eq!(tap(&mut ui, &[Button::Opt, Button::Edit]), (0, 0));
+
+        // Only samplers have the page
+        tap(&mut ui, &[Button::Up]);
+        tap(&mut ui, &[Button::Up]);
+        tap(&mut ui, &[Button::Left]);
+        assert_eq!(ui.inst_id, 2);
+        tap(&mut ui, &[Button::Opt, Button::Down]);
+        assert_eq!(ui.inst_page, InstPage::Mod(0));
+        // Without a sample there is nothing to set
+        p.instruments[3].sample_slot = None;
+        (ui.inst_id, ui.inst_page) = (3, InstPage::Loop(1));
+        ui.set_button(Button::Edit, true, &mut p);
+        ui.set_button(Button::Up, true, &mut p);
+        assert!(!p.instruments[3].has_loop_points());
     }
 
     #[test]
