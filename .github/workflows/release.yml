@@ -1,6 +1,6 @@
 name: Release
 
-# Push a tag like v0.9.0-beta.1 to publish it.
+# Push a tag like v0.9.0-beta.1 to publish it. Go through docs/RELEASING.md first.
 # Betas are published as the latest release too: the README's download links follow "latest",
 # which skips anything marked as a pre-release.
 on:

@@ -797,6 +797,17 @@ mod tests {
     }
 
     #[test]
+    fn the_manual_lists_every_effect() {
+        let manual = include_str!("../../../docs/MANUAL.md");
+        for cmd in FxCmd::ALL.iter().filter(|&&c| c != FxCmd::None) {
+            let (usage, about) = cmd.help().split_once(": ").unwrap();
+            let (code, value) = usage.split_once(' ').unwrap();
+            let row = format!("| `{code}` | `{value}` | {about} |");
+            assert!(manual.contains(&row), "docs/MANUAL.md needs this row: {row}");
+        }
+    }
+
+    #[test]
     fn every_filter_survives_a_save() {
         use super::model::FilterMode;
         let mut p = create_demo_project(44100);

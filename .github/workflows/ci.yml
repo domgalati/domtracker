@@ -48,6 +48,11 @@ jobs:
           ../target/release/domtracker --render out.wav 2
           test -s out.wav
 
+      # Pictures and settings. Part of every release too, since releases run all of this first
+      - name: Check the docs match the app
+        if: matrix.arch == 'x86_64'
+        run: python3 tools/check-docs.py target/release/domtracker
+
       - name: Package
         run: tools/package.sh ${{ matrix.arch == 'aarch64' && 'brick' || 'linux' }} target/release/domtracker
 
