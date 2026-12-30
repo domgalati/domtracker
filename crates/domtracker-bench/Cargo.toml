@@ -1,0 +1,15 @@
+[package]
+name = "domtracker-bench"
+description = "Developer tool: times the audio engine. Not part of releases."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "dtbench"
+path = "src/main.rs"
+
+[dependencies]
+domtracker-core = { path = "../domtracker-core" }
+domtracker-dsp = { path = "../domtracker-dsp" }

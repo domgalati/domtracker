@@ -6,6 +6,7 @@ members = [
     "crates/domtracker-dsp",
     "crates/domtracker-ui",
     "crates/domtracker-app",
+    "crates/domtracker-bench",
 ]
 
 [workspace.package]
