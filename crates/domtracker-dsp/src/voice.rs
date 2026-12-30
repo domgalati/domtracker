@@ -16,6 +16,8 @@ pub struct Voice {
     active: bool,
     note: f32,
     velocity: f32,
+    /// How far the track moves the instrument's pan, from the mixer. 0 leaves it alone.
+    pub track_pan: f32,
     // Dynamic per-note overrides from FX commands
     volume_override: Option<f32>,
     pan_override: Option<f32>,
@@ -54,6 +56,7 @@ impl Voice {
             active: false,
             note: 60.0,
             velocity: 1.0,
+            track_pan: 0.0,
             volume_override: None,
             pan_override: None,
             cutoff_override: None,
@@ -377,7 +380,9 @@ impl Voice {
         let inst_vol = (self.volume_override.unwrap_or(inst.volume as f32 / 255.0) + mod_vol)
             .clamp(0.0, 1.2);
         let gain = env_val * self.velocity * inst_vol * track_gain;
-        let pan = (self.pan_override.unwrap_or(inst.pan as f32 / 255.0) + mod_pan).clamp(0.0, 1.0);
+        // `PAN` is an exact place, so the track doesn't move it
+        let pan = self.pan_override.unwrap_or(inst.pan as f32 / 255.0 + self.track_pan);
+        let pan = (pan + mod_pan).clamp(0.0, 1.0);
         let angle = pan * std::f32::consts::FRAC_PI_2;
         let pan_l = angle.cos() * std::f32::consts::SQRT_2;
         let pan_r = angle.sin() * std::f32::consts::SQRT_2;
@@ -637,6 +642,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_track_moves_its_instruments_but_not_an_exact_pan() {
+        let mut p = create_demo_project(48000);
+        let sides = |p: &Project, track: f32, fx: Option<f32>| {
+            let mut v = Voice::new(48000);
+            v.note_on(p, 3, 60.0, 1.0, None, None, None);
+            v.track_pan = track;
+            fx.into_iter().for_each(|x| v.set_pan(x));
+            (0..4800).fold((0.0f32, 0.0f32), |(l, r), _| {
+                let f = v.next_frame(p, 125.0, 6.0, 1.0);
+                (l + f[0].abs(), r + f[1].abs())
+            })
+        };
+        p.instruments[3].pan = 0x40;
+        let instrument = sides(&p, 0.0, None);
+        assert!(instrument.0 > instrument.1 * 1.5);
+        // To the centre and out the other side, and never past the end
+        let (l, r) = sides(&p, 64.0 / 255.0, None);
+        assert!((l / r - 1.0).abs() < 0.05, "{l} {r}");
+        let (l, r) = sides(&p, 127.0 / 255.0, None);
+        assert!(r > l * 1.5, "{l} {r}");
+        assert!(sides(&p, -0.5, None).1 < 0.001);
+        assert_eq!(sides(&p, 0.3, Some(0.2)), sides(&p, 0.0, Some(0.2)));
     }
 
     #[test]

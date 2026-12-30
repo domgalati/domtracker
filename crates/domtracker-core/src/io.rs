@@ -589,6 +589,14 @@ pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
         " {} {} {} {} {}\n",
         mx.chorus_depth, mx.delay_time, mx.delay_feedback, mx.reverb_size, mx.reverb_damp
     ));
+    // A line of its own, which older versions skip
+    if mx.track_pan != [0x80; TRACK_COUNT] {
+        out.push_str("TP");
+        for v in mx.track_pan {
+            out.push_str(&format!(" {v}"));
+        }
+        out.push('\n');
+    }
 
     // Write beside the target, then rename, so losing power mid-save can't truncate a song.
     let mut tmp = path.as_os_str().to_owned();
@@ -904,6 +912,11 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
                 mx.delay_feedback = f[2].parse().unwrap_or(mx.delay_feedback);
                 mx.reverb_size = f[3].parse().unwrap_or(mx.reverb_size);
                 mx.reverb_damp = f[4].parse().unwrap_or(mx.reverb_damp);
+            }
+            "TP" if parts.len() > TRACK_COUNT => {
+                for (v, s) in p.mixer.track_pan.iter_mut().zip(&parts[1..]) {
+                    *v = s.parse().unwrap_or(*v);
+                }
             }
             "SP" if parts.len() >= 3 => {
                 if let Ok(ii) = usize::from_str_radix(parts[1], 16) {

@@ -28,6 +28,18 @@ impl Pattern {
     pub fn rows(&self) -> impl ExactSizeIterator<Item = &[Cell]> {
         self.cells.chunks_exact(self.channels)
     }
+
+    pub fn len(&self) -> usize {
+        self.cells.len() / self.channels
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_empty()
+    }
+
+    pub fn row(&self, row: usize) -> &[Cell] {
+        &self.cells[row * self.channels..][..self.channels]
+    }
 }
 
 /// One channel's part of a row.

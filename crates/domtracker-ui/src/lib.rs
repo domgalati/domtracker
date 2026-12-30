@@ -262,6 +262,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
+    #[test]
+    fn modules_open_from_the_song_browser_and_show_a_report() {
+        use crate::state::UiAction;
+        let dir = std::env::temp_dir().join(format!("domtracker_mod_browser_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["a.dtr", "b.MOD", "c.wav", "mod.d"] {
+            std::fs::write(dir.join(f), "").unwrap();
+        }
+        let mut p = create_demo_project(44100);
+        let mut ui = UiState::default();
+        ui.open_project_browser(Some(&dir));
+        let names: Vec<&str> = ui.sample_browser.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["..", "a.dtr", "b.MOD", "mod.d"]);
+        ui.sample_browser.cursor = 1;
+        assert!(matches!(ui.set_button(Button::Edit, true, &mut p), UiAction::LoadProjectFile { .. }));
+        ui.set_button(Button::Edit, false, &mut p);
+
+        // Unsaved work is asked about first, as when loading a song
+        ui.dirty = true;
+        ui.open_project_browser(Some(&dir));
+        ui.sample_browser.cursor = 2;
+        assert!(matches!(ui.set_button(Button::Edit, true, &mut p), UiAction::None));
+        ui.set_button(Button::Edit, false, &mut p);
+        ui.set_button(Button::Edit, true, &mut p);
+        assert!(matches!(ui.tick_frame(2000), UiAction::ImportModule { path } if path.ends_with("b.MOD")));
+
+        // The press that got here can't dismiss the report
+        ui.notify("DONE", vec!["LINE".to_string()]);
+        assert!(matches!(ui.tick_frame(5000), UiAction::None));
+        assert!(ui.confirm.is_some());
+        ui.set_button(Button::Edit, false, &mut p);
+        assert!(matches!(ui.set_button(Button::Edit, true, &mut p), UiAction::None));
+        assert!(ui.confirm.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     fn tap(ui: &mut UiState, p: &mut domtracker_core::model::Project, btns: &[Button]) {
         for &b in btns {
             ui.set_button(b, true, p);
@@ -624,6 +660,36 @@ mod tests {
         ui.ask_overwrite("A.dtr".into(), Box::new(UiAction::Quit));
         tap(&mut ui, &mut p, &[Button::Opt]);
         assert!(ui.confirm.is_none());
+    }
+
+    #[test]
+    fn mixer_pans_tracks_below_their_levels() {
+        let mut p = create_demo_project(44100);
+        let mut ui = UiState { screen: Screen::Mixer, ..Default::default() };
+        let volumes = p.mixer.track_volume;
+        tap(&mut ui, &mut p, &[Button::Right]);
+        tap(&mut ui, &mut p, &[Button::Down]);
+        tap(&mut ui, &mut p, &[Button::Right]);
+        assert_eq!((ui.mixer_col, ui.mixer_pan), (2, true));
+        tap(&mut ui, &mut p, &[Button::Edit, Button::Left]);
+        assert_eq!((p.mixer.track_pan[2], p.mixer.track_volume), (0x7F, volumes));
+        tap(&mut ui, &mut p, &[Button::Up]);
+        tap(&mut ui, &mut p, &[Button::Edit, Button::Left]);
+        assert_eq!((p.mixer.track_pan[2], p.mixer.track_volume[2]), (0x7F, volumes[2] - 1));
+
+        // The settings on the right are a list, and left goes back to the tracks
+        for _ in 0..9 {
+            tap(&mut ui, &mut p, &[Button::Right]);
+        }
+        assert_eq!(ui.mixer_col, 8);
+        tap(&mut ui, &mut p, &[Button::Up]);
+        assert_eq!(ui.mixer_col, 8);
+        for _ in 0..9 {
+            tap(&mut ui, &mut p, &[Button::Down]);
+        }
+        assert_eq!(ui.mixer_col, 13);
+        tap(&mut ui, &mut p, &[Button::Left]);
+        assert_eq!(ui.mixer_col, 7);
     }
 
     #[test]

@@ -236,6 +236,9 @@ impl AudioEngine {
         let mute_targets: [f32; TRACK_COUNT] = std::array::from_fn(|t| mute_target(project, t));
         let gains: [f32; TRACK_COUNT] =
             std::array::from_fn(|t| project.mixer.track_volume[t] as f32 / 255.0);
+        for (v, &pan) in self.voices.iter_mut().zip(&project.mixer.track_pan) {
+            v.track_pan = (pan as f32 - 128.0) / 255.0;
+        }
         let mute_step = 1.0 / (MUTE_FADE_SECS * self.sample_rate as f32);
         let avg_ticks = project.grooves[0].avg_ticks_per_line();
         let bpm = self.sequencer.bpm.max(40.0);

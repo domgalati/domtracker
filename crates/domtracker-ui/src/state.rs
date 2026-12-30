@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use domtracker_core::fx::{FxCategory, FxCmd, FxSlot};
+use domtracker_core::import::is_module_name;
 use domtracker_core::model::{
     Instrument, InstrumentKind, Jump, Project, CHAIN_STEPS, EMPTY_U8, INSTRUMENT_COUNT, NOTE_OFF, PHRASE_STEPS,
     TABLE_STEPS, TRACK_COUNT,
@@ -270,6 +271,8 @@ pub enum UiAction {
     SaveProject,
     LoadProject,
     LoadProjectFile { path: PathBuf },
+    /// Turn another tracker's song into a new one, and open it.
+    ImportModule { path: PathBuf },
     BundleProject,
     NewBlankProject,
     RenderExport { mode: RenderMode, bars: u16 },
@@ -326,6 +329,8 @@ pub struct UiState {
     pub groove_row: usize,
     // Mixer view
     pub mixer_col: usize, // 0..7 = tracks, 8..13 = master/fx
+    /// On a track's pan rather than its level
+    pub mixer_pan: bool,
     // Perform view (see perform.rs); its track cursor is `song_track`
     pub perform: PerformState,
     // Lab view (see lab.rs); it shows `inst_id`
@@ -375,6 +380,12 @@ pub struct BrowserEntry {
     pub size_bytes: u64,
 }
 
+impl BrowserEntry {
+    pub fn is_module(&self) -> bool {
+        !self.is_dir && is_module_name(&self.name)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BrowserMode {
     #[default]
@@ -412,11 +423,6 @@ impl SampleBrowserState {
             });
         }
 
-        let target_ext = match self.mode {
-            BrowserMode::Wav => "wav",
-            BrowserMode::Project => "dtr",
-        };
-
         match std::fs::read_dir(&self.dir) {
             Ok(rd) => {
                 let mut dirs = Vec::new();
@@ -439,11 +445,11 @@ impl SampleBrowserState {
                             size_bytes: 0,
                         });
                     } else if meta.is_file() {
-                        let matches = path
-                            .extension()
-                            .and_then(|e| e.to_str())
-                            .map(|e| e.eq_ignore_ascii_case(target_ext))
-                            .unwrap_or(false);
+                        let has = |ext: &str| path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext));
+                        let matches = match self.mode {
+                            BrowserMode::Wav => has("wav"),
+                            BrowserMode::Project => has("dtr") || is_module_name(&name),
+                        };
                         if matches {
                             files.push(BrowserEntry {
                                 name,
@@ -527,6 +533,7 @@ impl Default for UiState {
             groove_id: 0,
             groove_row: 0,
             mixer_col: 0,
+            mixer_pan: false,
             perform: PerformState::default(),
             lab: LabState::default(),
             project_row: 0,
@@ -1072,10 +1079,12 @@ impl UiState {
                                     };
                                 }
                                 BrowserMode::Project => {
-                                    return self.guard_unsaved(
-                                        "LOAD SONG",
-                                        UiAction::LoadProjectFile { path: ent.path },
-                                    );
+                                    let action = if ent.is_module() {
+                                        UiAction::ImportModule { path: ent.path }
+                                    } else {
+                                        UiAction::LoadProjectFile { path: ent.path }
+                                    };
+                                    return self.guard_unsaved("LOAD SONG", action);
                                 }
                             }
                         }
@@ -1392,7 +1401,18 @@ impl UiState {
                 self.groove_row = (self.groove_row as i32 + dy).rem_euclid(16) as usize;
             }
             Screen::Mixer => {
-                self.mixer_col = (self.mixer_col as i32 + dx + dy).clamp(0, 13) as usize;
+                // Tracks run across, with pan below level; the settings beside them run down
+                let col = self.mixer_col as i32;
+                self.mixer_col = if self.mixer_col < TRACK_COUNT {
+                    if dy != 0 {
+                        self.mixer_pan = dy > 0;
+                    }
+                    (col + dx).clamp(0, TRACK_COUNT as i32)
+                } else if dx < 0 {
+                    TRACK_COUNT as i32 - 1
+                } else {
+                    (col + dy).clamp(TRACK_COUNT as i32, 13)
+                } as usize;
             }
             Screen::Project => {
                 self.project_row = (self.project_row as i32 + dy).clamp(0, 12) as usize;
@@ -1763,7 +1783,9 @@ impl UiState {
             }
             Screen::Mixer => match self.mixer_col {
                 0..=7 => {
-                    let v = &mut project.mixer.track_volume[self.mixer_col];
+                    let mx = &mut project.mixer;
+                    let v = if self.mixer_pan { &mut mx.track_pan } else { &mut mx.track_volume };
+                    let v = &mut v[self.mixer_col];
                     *v = (*v as i32 + step).clamp(0, 255) as u8;
                 }
                 8 => {

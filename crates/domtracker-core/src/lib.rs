@@ -109,6 +109,7 @@ mod tests {
             super::model::Osc { wave: super::model::OscWave::Noise, level: 0x12, tune: -24, fine: 33 };
         p.grooves[2].steps[0] = 8;
         p.mixer.track_volume[4] = 0x33;
+        (p.mixer.track_pan[0], p.mixer.track_pan[7]) = (0x00, 0xFF);
         p.mixer.delay_time = 5;
         p.phrases[0].rows[1].note = super::model::NOTE_OFF;
         let tmp = std::env::temp_dir().join("domtracker_test_full_roundtrip.dtr");
