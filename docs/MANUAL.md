@@ -375,6 +375,8 @@ Values are hexadecimal. `XX` is one value; `XY` is two, one per digit. Effects m
 
 Some effects go both ways from a center of `80`: higher values go up and lower ones go down, faster or further the more you move away. `PSL 90` slides the pitch up and `PSL 70` slides it down just as fast. For `RPT`, only the first digit does this: each repeat goes up a semitone with `9`, two with `A`, and down a semitone with `7`, two with `6`. `8` is off.
 
+`VSL` slides the volume while its step plays: the first digit slides up and the second slides down, in 64ths of full volume on each tick after the first. At the usual 6 ticks a step, `VSL 0F` takes a full-volume note to silence within the step, and `VSL 04` takes off about a third. To keep sliding, put it on the next steps too.
+
 | Command | Value | What it does |
 | --- | --- | --- |
 | `ARP` | `XY` | ARPEGGIO +X +Y SEMI |
