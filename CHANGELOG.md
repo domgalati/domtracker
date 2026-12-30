@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.9.0-beta.5
+
+Open `.mod` files and edit them as DomTracker songs.
 
 ### New
 - Open `.mod` files. Pick one with `LOAD` on PROJECT, and DomTracker makes it into a song you can edit, in a new folder with its samples. Songs need to fit in 8 tracks and 255 phrases. A few effects are left out or approximated, and a report lists them.
