@@ -220,6 +220,11 @@ pub struct SystemStats {
     pub battery_status: String,
     pub session_secs: u64,
     pub roller_ram_kb: usize,
+    /// Share of each audio buffer's time spent making it: smoothed, and the recent peak.
+    /// None until audio has started.
+    pub audio_load: Option<(f32, f32)>,
+    /// Buffers that took longer than they last, each a likely click.
+    pub audio_overruns: u64,
 }
 
 impl Default for SystemStats {
@@ -229,6 +234,8 @@ impl Default for SystemStats {
             battery_status: "AC / DESKTOP".to_string(),
             session_secs: 0,
             roller_ram_kb: 0,
+            audio_load: None,
+            audio_overruns: 0,
         }
     }
 }

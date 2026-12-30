@@ -4,6 +4,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod console;
+mod load;
 mod sdl2_dyn;
 mod session;
 
@@ -27,11 +28,16 @@ use domtracker_ui::framebuffer::{Framebuffer, FB_H, FB_W};
 use domtracker_ui::lab::{LabRow, LabState};
 use domtracker_ui::state::{Button, InstPage, ProjectSubView, RenderMode, Screen, UiAction, UiState};
 
+use crate::load::{LoadMeter, PeakHold};
 use crate::sdl2_dyn::*;
 use crate::session::{Autosave, ExportJob, SettingsFile, AUTOSAVE_FILE};
 
 const SAMPLE_RATE: u32 = 44100;
 const DEFAULT_PROJECT_FILE: &str = "domtracker.dtr";
+/// How often the log gets a line about audio load while the app runs.
+const LOAD_LOG_SECS: u64 = 10;
+
+static AUDIO_LOAD: LoadMeter = LoadMeter::new();
 
 struct SharedState {
     project: Project,
@@ -39,6 +45,7 @@ struct SharedState {
 }
 
 unsafe extern "C" fn audio_callback(userdata: *mut c_void, stream: *mut u8, len: c_int) {
+    let started = Instant::now();
     // Enable hardware FTZ + DAZ so subnormal filter tails can never cause CPU spikes.
     #[cfg(target_arch = "x86_64")]
     {
@@ -63,6 +70,7 @@ unsafe extern "C" fn audio_callback(userdata: *mut c_void, stream: *mut u8, len:
     } else {
         floats.fill(0.0);
     }
+    AUDIO_LOAD.record(started, floats.len() / 2, SAMPLE_RATE);
 }
 
 fn map_scancode(sc: i32) -> Option<Button> {
@@ -492,6 +500,14 @@ fn run_headless_render(project: &Project, out_path: &PathBuf, secs: f32) -> Resu
     Ok(())
 }
 
+fn audio_buffer_frames() -> u16 {
+    env::var("DOMTRACKER_AUDIO_BUF")
+        .ok()
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(1024)
+        .clamp(256, 4096)
+}
+
 fn write_ppm(path: &std::path::Path, pixels: &[u8], w: usize, h: usize) -> std::io::Result<()> {
     let mut out = format!("P6\n{} {}\n255\n", w, h).into_bytes();
     out.reserve(w * h * 3);
@@ -744,6 +760,7 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
     ui_prj.sys_stats.battery_status = "DISCHARGING".to_string();
     ui_prj.sys_stats.session_secs = 742;
     ui_prj.sys_stats.roller_ram_kb = engine.roller_mem_bytes() / 1024;
+    ui_prj.sys_stats.audio_load = Some((0.31, 0.57));
     ui_prj.render(&mut fb, project, engine.sequencer.mode, &heads, &engine.track_peaks, &engine.scope);
     write_ppm(&dir.join("project_main.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
 
@@ -982,11 +999,7 @@ fn main() {
         engine: AudioEngine::new(SAMPLE_RATE),
     }));
 
-    let audio_buf_samples = env::var("DOMTRACKER_AUDIO_BUF")
-        .ok()
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(1024)
-        .clamp(256, 4096);
+    let audio_buf_samples = audio_buffer_frames();
 
     let desired = SDL_AudioSpec {
         freq: SAMPLE_RATE as c_int,
@@ -1007,6 +1020,12 @@ fn main() {
             sdl.last_error()
         );
     } else {
+        eprintln!(
+            "[audio] {} Hz, {}-frame buffers ({:.1} ms)",
+            obtained.freq,
+            obtained.samples,
+            obtained.samples as f32 * 1000.0 / obtained.freq.max(1) as f32
+        );
         unsafe { (sdl.pause_audio_device)(audio_dev, 0) };
     }
 
@@ -1036,6 +1055,9 @@ fn main() {
     let mut running = true;
     let mut prev_hat: u8 = 0;
     let mut frame_count: u32 = 0;
+    let mut load_peak = PeakHold::new();
+    let mut last_load_log = Instant::now();
+    let mut logged_totals = AUDIO_LOAD.totals();
 
     while running {
         while unsafe { (sdl.poll_event)(&mut ev) } != 0 {
@@ -1131,6 +1153,18 @@ fn main() {
         settings.save_if_changed(&ui);
 
         ui.sys_stats.session_secs = session_start.elapsed().as_secs();
+        if let Some((avg, peak)) = AUDIO_LOAD.take_recent() {
+            ui.sys_stats.audio_load = Some((avg, load_peak.update(peak)));
+            ui.sys_stats.audio_overruns = AUDIO_LOAD.totals().overruns;
+        }
+        if last_load_log.elapsed().as_secs() >= LOAD_LOG_SECS {
+            let now = AUDIO_LOAD.totals();
+            if now.callbacks > logged_totals.callbacks {
+                eprintln!("[load] last {}s: {}", LOAD_LOG_SECS, now.since(&logged_totals).summary());
+            }
+            logged_totals = now;
+            last_load_log = Instant::now();
+        }
         if last_bat_poll.elapsed().as_secs() >= 5 {
             let (bpct, bstat) = read_linux_battery();
             ui.sys_stats.battery_pct = bpct;
@@ -1185,6 +1219,7 @@ fn main() {
     unsafe {
         if audio_dev != 0 {
             (sdl.close_audio_device)(audio_dev);
+            eprintln!("[load] whole session: {}", AUDIO_LOAD.totals().summary());
         }
         for gc in opened_controllers {
             (sdl.game_controller_close)(gc);
