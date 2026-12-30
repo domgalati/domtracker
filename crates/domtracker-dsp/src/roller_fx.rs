@@ -10,7 +10,13 @@ use std::f32::consts::PI;
 
 use domtracker_core::fx::FxCmd;
 
+use crate::components::sin_turns;
+
 const TWO_PI: f64 = std::f64::consts::TAU;
+
+/// Samples between updates of slow-moving controls: filter sweeps, the wobble and ring-mod drift.
+/// 16 samples is 0.36 ms at 44.1 kHz, far quicker than any of them moves.
+const CONTROL_RATE: u32 = 16;
 
 fn next_pow2(v: usize) -> usize {
     let mut p = 1usize;
@@ -108,6 +114,8 @@ pub struct DecimortPreAmp {
     gain: f64,
     tone: f64,
     drive_db: f32,
+    /// The gain `drive_db` asks for, kept so it isn't worked out again on every sample.
+    target_gain: f64,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -164,27 +172,30 @@ impl DecimortPreAmp {
             gain: 1.0,
             tone: 0.0,
             drive_db: 0.0,
+            target_gain: 1.0,
         }
     }
 
     pub fn reset(&mut self) {
         self.state = [[BiquadState::default(); 2]; 2];
         self.drive_db = 0.0;
+        self.target_gain = 1.0;
         self.gain = 1.0;
         self.tone = 0.0;
     }
 
     pub fn set_drive_db(&mut self, db: f32) {
         self.drive_db = db.clamp(0.0, 30.0);
-    }
-
-    #[inline]
-    pub fn process_sample(&mut self, l: f32, r: f32) -> (f32, f32) {
-        let target_gain = if self.drive_db > 0.0 {
+        self.target_gain = if self.drive_db > 0.0 {
             10.0f64.powf(self.drive_db as f64 / 20.0)
         } else {
             1.0
         };
+    }
+
+    #[inline]
+    pub fn process_sample(&mut self, l: f32, r: f32) -> (f32, f32) {
+        let target_gain = self.target_gain;
         let target_tone = (self.drive_db as f64 / 2.0).clamp(0.0, 1.0);
         if self.drive_db <= 0.0 && (self.gain - 1.0).abs() < 1e-6 && self.tone < 1e-6 {
             self.gain = 1.0;
@@ -316,6 +327,36 @@ struct ColourState {
     env_out: f32,
     dc_x: [f32; 2],
     dc_y: [f32; 2],
+    /// Constants that depend only on `val` and the sample rate, set by `set_colour`. What each
+    /// holds depends on the slot; see `colour_params`.
+    p: [f64; 6],
+    /// A slow control (a filter setting, or the ring mod's step) that `ramp` works out every
+    /// `CONTROL_RATE` samples and slides between.
+    ctl: f64,
+    ctl_step: f64,
+    ctl_left: u32,
+    ctl_ready: bool,
+}
+
+impl ColourState {
+    /// The control's value now. `at(n)` gives its exact value `n` samples from now; it's asked
+    /// for the end of each block, and the control slides there in a straight line, so it never
+    /// lags behind the exact value as a held one would.
+    #[inline]
+    fn ramp(&mut self, at: impl Fn(f64) -> f64) -> f64 {
+        if self.ctl_left == 0 {
+            if !self.ctl_ready {
+                self.ctl = at(0.0);
+                self.ctl_ready = true;
+            }
+            self.ctl_step = (at(CONTROL_RATE as f64) - self.ctl) / CONTROL_RATE as f64;
+            self.ctl_left = CONTROL_RATE;
+        }
+        self.ctl_left -= 1;
+        let v = self.ctl;
+        self.ctl += self.ctl_step;
+        v
+    }
 }
 
 pub struct RollerRack {
@@ -323,6 +364,8 @@ pub struct RollerRack {
     now: i64,
     smooth_coef: f32,
     fast_coef: f32,
+    /// Drive's 250 ms level follower.
+    env_coef: f32,
     fade_samples: f64,
     // Compact ~3.0s stereo history buffer (131,072 samples @ 44.1kHz = 1 MB per track)
     hist_l: Vec<f32>,
@@ -349,6 +392,9 @@ pub struct RollerRack {
     echo_throw_amt: f32,
     reverb_throw_target: f32,
     reverb_throw_amt: f32,
+    /// What `is_completely_idle` said after the last sample, kept so an idle track skips the
+    /// check, which walks every colour slot. Anything that can engage an effect clears it.
+    idle: bool,
 }
 
 impl RollerRack {
@@ -361,6 +407,7 @@ impl RollerRack {
             now: 0,
             smooth_coef: (1.0 - (-1.0 / (0.004 * sr)).exp()) as f32,
             fast_coef: (1.0 - (-1.0 / (0.001 * sr)).exp()) as f32,
+            env_coef: (1.0 - (-1.0 / (0.25 * sr)).exp()) as f32,
             fade_samples: 0.0015 * sr,
             hist_l: vec![0.0; hist_len],
             hist_r: vec![0.0; hist_len],
@@ -395,6 +442,7 @@ impl RollerRack {
             echo_throw_amt: 0.0,
             reverb_throw_target: 0.0,
             reverb_throw_amt: 0.0,
+            idle: true,
         }
     }
 
@@ -418,6 +466,7 @@ impl RollerRack {
         self.preamp.set_drive_db(0.0);
         self.echo_throw_target = 0.0;
         self.reverb_throw_target = 0.0;
+        self.idle = self.is_completely_idle();
     }
 
     pub fn reset(&mut self) {
@@ -445,6 +494,7 @@ impl RollerRack {
         self.reverb_throw_target = 0.0;
         self.reverb_throw_amt = 0.0;
         self.now = 0;
+        self.idle = true;
     }
 
     pub fn has_active_fx(&self) -> bool {
@@ -470,6 +520,11 @@ impl RollerRack {
 
     /// Applies a latched Roller tracker command (`val == 0` disables that effect; `FXO` clears all).
     pub fn apply_command(&mut self, cmd: FxCmd, val: u8, bpm: f32) {
+        self.apply(cmd, val, bpm);
+        self.idle = self.is_completely_idle();
+    }
+
+    fn apply(&mut self, cmd: FxCmd, val: u8, bpm: f32) {
         let spb = self.sr * 60.0 / (bpm.max(40.0) as f64);
 
         if cmd == FxCmd::Fxo {
@@ -563,11 +618,101 @@ impl RollerRack {
         }
     }
 
+    /// The constants a colour effect needs for `val`, worked out here once rather than on every
+    /// sample. The same sums as before, in the same order and precision, so the sound is unchanged.
+    fn colour_params(&self, slot: ColourSlot, val: u8) -> [f64; 6] {
+        let sr = self.sr;
+        let hi = (val >> 4) as f64;
+        let lo = (val & 0x0F) as f64;
+        let svf_g = |fc: f64| -> f32 { (PI * (fc.clamp(20.0, sr * 0.45) / sr) as f32).tan() };
+        let q_to_k = |reso: f64| -> f32 { (1.0 / (0.5 + 7.5 * reso.clamp(0.0, 1.0))) as f32 };
+        match slot {
+            ColourSlot::PitchShift => {
+                let semis = match val >> 4 {
+                    1 => -12.0,
+                    2 => -7.0,
+                    3 => -5.0,
+                    4 => 5.0,
+                    5 => 7.0,
+                    6 => 12.0,
+                    7 => 24.0,
+                    n => (n as f64) - 8.0,
+                };
+                let ratio = 2.0f64.powf(semis / 12.0);
+                let w = (0.05 * sr).clamp(0.005 * sr, self.pitch_ring[0].mask as f64 - 4.0);
+                let mix = if (val & 0x0F) == 0 { 1.0 } else { (lo / 15.0) as f32 };
+                [(1.0 - ratio) / w, w, mix as f64, 0.0, 0.0, 0.0]
+            }
+            ColourSlot::DetuneSpread => {
+                let cents = 3.0 + (hi / 15.0) * 47.0;
+                let width = if (val & 0x0F) == 0 { 1.0 } else { lo / 15.0 };
+                let w = 0.04 * sr;
+                let up = 2.0f64.powf(cents / 1200.0);
+                let hi_side = (0.5 + 0.5 * width) as f32;
+                [(1.0 - up) / w, (1.0 - 1.0 / up) / w, w, hi_side as f64, (1.0 - hi_side) as f64, 0.0]
+            }
+            ColourSlot::Crush => {
+                let bits = 16.0 - (hi / 15.0) * 14.0; // 16..2 bits
+                let rate = 44100.0 * (2000.0f64 / 44100.0).powf(lo / 15.0);
+                [rate / sr, 2.0f32.powf(bits as f32 - 1.0) as f64, 0.0, 0.0, 0.0, 0.0]
+            }
+            ColourSlot::Drive => {
+                let gain_db = 20.0 + (hi / 15.0) * 30.0;
+                let tone_hz = 10000.0 * (1000.0f64 / 10000.0).powf(lo / 15.0);
+                let gain = 10.0f32.powf(gain_db as f32 / 20.0);
+                let bias_out = 0.2f32.tanh();
+                let hp_r = (-TWO_PI * 100.0 / sr).exp() as f32;
+                let lp_a = (1.0 - (-TWO_PI * tone_hz.min(sr * 0.45) / sr).exp()) as f32;
+                [gain as f64, bias_out as f64, hp_r as f64, lp_a as f64, 0.0, 0.0]
+            }
+            ColourSlot::RingMod => [30.0 * (5000.0f64 / 30.0).powf(hi / 15.0), lo / 15.0, 0.0, 0.0, 0.0, 0.0],
+            ColourSlot::Comb => {
+                let pitch_hz = 40.0 * (1000.0f64 / 40.0).powf(hi / 15.0);
+                let fb = ((lo / 15.0) * 0.96).max(0.35) as f32;
+                let d = (sr / pitch_hz).clamp(2.0, self.comb_ring[0].mask as f64 - 2.0);
+                let makeup = (1.0 - fb * fb).max(0.01).sqrt();
+                [d, fb as f64, makeup as f64, 0.0, 0.0, 0.0]
+            }
+            ColourSlot::LowpassSweep | ColourSlot::HighpassSweep => {
+                let is_lp = slot == ColourSlot::LowpassSweep;
+                let sweep_beats = 0.25 * (16.0f64).powf(lo / 15.0); // 0.25..4 beats
+                let target_fc = if is_lp {
+                    5000.0 * (100.0f64 / 5000.0).powf(hi / 15.0)
+                } else {
+                    500.0 * (10000.0f64 / 500.0).powf(hi / 15.0)
+                };
+                // The cutoff once the sweep has arrived, as the per-sample sum gives it at 1.0
+                let end_fc = if is_lp {
+                    18000.0 * (target_fc / 18000.0).powf(1.0)
+                } else {
+                    20.0 * (target_fc / 20.0).powf(1.0)
+                };
+                let k = q_to_k(if is_lp { 0.35 } else { 0.22 });
+                [sweep_beats, target_fc, svf_g(end_fc) as f64, k as f64, 0.0, 0.0]
+            }
+            ColourSlot::BandWobble => {
+                let rate_beats = match val >> 4 {
+                    0..=2 => 2.0,
+                    3..=5 => 1.0,
+                    6..=8 => 0.5,
+                    9..=11 => 0.25,
+                    _ => 0.125,
+                };
+                [rate_beats, 1.5 + 2.5 * (lo / 15.0), q_to_k(0.35 + 0.45 * (lo / 15.0)) as f64, 0.0, 0.0, 0.0]
+            }
+            _ => [0.0; 6],
+        }
+    }
+
     fn set_colour(&mut self, slot: ColourSlot, val: u8) {
+        let params = self.colour_params(slot, val);
         let s = &mut self.colour[slot as usize];
         let fresh = s.amount < 1e-3;
         s.active = true;
         s.val = val;
+        s.p = params;
+        s.ctl_left = 0;
+        s.ctl_ready = false;
         s.start = self.now;
         match slot {
             ColourSlot::Crush => s.phase = 1.0,
@@ -995,7 +1140,8 @@ impl RollerRack {
         let inp = [l, r];
         let mut y = [0.0f32; 2];
         for ch in 0..2 {
-            let lfo = 0.5 - 0.5 * (TWO_PI * (cycles + if ch == 1 { 0.04 } else { 0.0 })).cos();
+            // cos(x) is sin(x + a quarter turn)
+            let lfo = 0.5 - 0.5 * sin_turns(cycles + if ch == 1 { 0.04 } else { 0.0 } + 0.25);
             let d = ((0.0003 + 0.0067 * depth * lfo) * sr).max(1.0);
             y[ch] = ring[ch].tap(d);
             ring[ch].push((inp[ch] + fb * y[ch]).clamp(-2.0, 2.0));
@@ -1035,7 +1181,7 @@ impl RollerRack {
                 self.spread_ring.push(0.5 * (*l + *r));
             }
             ColourSlot::Drive if amt <= 0.0 => {
-                let a = (1.0 - (-1.0 / (0.25 * self.sr)).exp()) as f32;
+                let a = self.env_coef;
                 let pwr = *l * *l + *r * *r;
                 let next = self.colour[idx].env_in + a * (pwr - self.colour[idx].env_in);
                 self.colour[idx].env_in = if next.abs() < 1e-20 { 0.0 } else { next };
@@ -1048,11 +1194,9 @@ impl RollerRack {
         }
 
         let val = self.colour[idx].val;
-        let hi = (val >> 4) as f64;
         let lo = (val & 0x0F) as f64;
         let elapsed = (self.now - self.colour[idx].start) as f64;
         let svf_g = |fc: f64| -> f32 { (PI * (fc.clamp(20.0, self.sr * 0.45) / self.sr) as f32).tan() };
-        let q_to_k = |reso: f64| -> f32 { (1.0 / (0.5 + 7.5 * reso.clamp(0.0, 1.0))) as f32 };
 
         let wl;
         let wr;
@@ -1077,59 +1221,42 @@ impl RollerRack {
                 wr = fr;
             }
             ColourSlot::PitchShift => {
-                let semis = match val >> 4 {
-                    1 => -12.0,
-                    2 => -7.0,
-                    3 => -5.0,
-                    4 => 5.0,
-                    5 => 7.0,
-                    6 => 12.0,
-                    7 => 24.0,
-                    n => (n as f64) - 8.0,
-                };
-                let ratio = 2.0f64.powf(semis / 12.0);
-                let w = (0.05 * self.sr).clamp(0.005 * self.sr, self.pitch_ring[0].mask as f64 - 4.0);
                 let s = &mut self.colour[idx];
-                s.phase += (1.0 - ratio) / w;
+                let [inc, w, mix, ..] = s.p;
+                s.phase += inc;
                 s.phase -= s.phase.floor();
                 let p1 = s.phase;
                 let p2 = (s.phase + 0.5) % 1.0;
-                let g1 = (std::f64::consts::PI * p1).sin() as f32;
-                let g2 = (std::f64::consts::PI * p2).sin() as f32;
+                let g1 = sin_turns(0.5 * p1) as f32;
+                let g2 = sin_turns(0.5 * p2) as f32;
                 wl = self.pitch_ring[0].tap(p1 * w + 2.0) * g1
                     + self.pitch_ring[0].tap(p2 * w + 2.0) * g2;
                 wr = self.pitch_ring[1].tap(p1 * w + 2.0) * g1
                     + self.pitch_ring[1].tap(p2 * w + 2.0) * g2;
-                mix_knob = if (val & 0x0F) == 0 { 1.0 } else { (lo / 15.0) as f32 };
+                mix_knob = mix as f32;
             }
             ColourSlot::DetuneSpread => {
-                let cents = 3.0 + (hi / 15.0) * 47.0;
-                let width = if (val & 0x0F) == 0 { 1.0 } else { lo / 15.0 };
-                let w = 0.04 * self.sr;
-                let up = 2.0f64.powf(cents / 1200.0);
                 let s = &mut self.colour[idx];
-                let shifted = |ph: &mut f64, ratio: f64, ring: &Ring| -> f32 {
-                    *ph += (1.0 - ratio) / w;
+                let [inc_up, inc_down, w, hi_side, lo_side, _] = s.p;
+                let shifted = |ph: &mut f64, inc: f64, ring: &Ring| -> f32 {
+                    *ph += inc;
                     *ph -= ph.floor();
                     let p2 = (*ph + 0.5) % 1.0;
-                    ring.tap(*ph * w + 2.0) * (std::f64::consts::PI * *ph).sin() as f32
-                        + ring.tap(p2 * w + 2.0) * (std::f64::consts::PI * p2).sin() as f32
+                    ring.tap(*ph * w + 2.0) * sin_turns(0.5 * *ph) as f32
+                        + ring.tap(p2 * w + 2.0) * sin_turns(0.5 * p2) as f32
                 };
-                let a = shifted(&mut s.phase, up, &self.spread_ring);
-                let b = shifted(&mut s.phase2, 1.0 / up, &self.spread_ring);
-                let hi_side = (0.5 + 0.5 * width) as f32;
-                let lo_side = 1.0 - hi_side;
+                let a = shifted(&mut s.phase, inc_up, &self.spread_ring);
+                let b = shifted(&mut s.phase2, inc_down, &self.spread_ring);
+                let (hi_side, lo_side) = (hi_side as f32, lo_side as f32);
                 wl = 0.75 * *l + 0.65 * (a * hi_side + b * lo_side);
                 wr = 0.75 * *r + 0.65 * (a * lo_side + b * hi_side);
             }
             ColourSlot::Crush => {
-                let bits = 16.0 - (hi / 15.0) * 14.0; // 16..2 bits
-                let rate = 44100.0 * (2000.0f64 / 44100.0).powf(lo / 15.0);
                 let s = &mut self.colour[idx];
-                s.phase += rate / self.sr;
+                s.phase += s.p[0];
                 if s.phase >= 1.0 {
                     s.phase -= s.phase.floor();
-                    let q = 2.0f32.powf(bits as f32 - 1.0);
+                    let q = s.p[1] as f32;
                     s.hold[0] = (*l * q).round() / q;
                     s.hold[1] = (*r * q).round() / q;
                 }
@@ -1137,16 +1264,12 @@ impl RollerRack {
                 wr = s.hold[1];
             }
             ColourSlot::Drive => {
-                let gain_db = 20.0 + (hi / 15.0) * 30.0;
-                let tone_hz = 10000.0 * (1000.0f64 / 10000.0).powf(lo / 15.0);
-                let gain = 10.0f32.powf(gain_db as f32 / 20.0);
                 let bias = 0.2f32;
-                let bias_out = bias.tanh();
-                let hp_r = (-TWO_PI * 100.0 / self.sr).exp() as f32;
-                let lp_a = (1.0 - (-TWO_PI * tone_hz.min(self.sr * 0.45) / self.sr).exp()) as f32;
                 let inp = [*l, *r];
                 let mut y = [0.0f32; 2];
+                let a = self.env_coef;
                 let s = &mut self.colour[idx];
+                let [gain, bias_out, hp_r, lp_a, ..] = s.p.map(|x| x as f32);
                 for ch in 0..2 {
                     let hp = inp[ch] - s.dc_x[ch] + hp_r * s.dc_y[ch];
                     s.dc_x[ch] = inp[ch];
@@ -1156,7 +1279,6 @@ impl RollerRack {
                     s.level[ch] += lp_a * (s.hold[ch] - s.level[ch]);
                     y[ch] = s.level[ch];
                 }
-                let a = (1.0 - (-1.0 / (0.25 * self.sr)).exp()) as f32;
                 s.env_in += a * (*l * *l + *r * *r - s.env_in);
                 s.env_out += a * (y[0] * y[0] + y[1] * y[1] - s.env_out);
                 let makeup = if s.env_out > 1e-12 {
@@ -1168,26 +1290,28 @@ impl RollerRack {
                 wr = y[1] * makeup;
             }
             ColourSlot::RingMod => {
-                let freq = 30.0 * (5000.0f64 / 30.0).powf(hi / 15.0);
-                let drift_amt = lo / 15.0;
-                let ts = elapsed / self.sr;
-                let drift = drift_amt * ((TWO_PI * 0.13 * ts).sin() + 0.5 * (TWO_PI * 0.37 * ts).sin());
+                let sr = self.sr;
                 let s = &mut self.colour[idx];
-                s.phase += freq * 2.0f64.powf(drift) / self.sr;
+                let [freq, drift_amt, ..] = s.p;
+                // The drift wanders at 0.13 and 0.37 Hz, so its step only needs working out now and then
+                let step = s.ramp(|n| {
+                    let ts = (elapsed + n) / sr;
+                    let drift = drift_amt * (sin_turns(0.13 * ts) + 0.5 * sin_turns(0.37 * ts));
+                    freq * 2.0f64.powf(drift) / sr
+                });
+                s.phase += step;
                 s.phase -= s.phase.floor();
-                let m = (TWO_PI * s.phase).sin() as f32;
+                let m = sin_turns(s.phase) as f32;
                 wl = *l * m;
                 wr = *r * m;
             }
             ColourSlot::Comb => {
-                let pitch_hz = 40.0 * (1000.0f64 / 40.0).powf(hi / 15.0);
-                let fb = ((lo / 15.0) * 0.96).max(0.35) as f32;
-                let d = (self.sr / pitch_hz).clamp(2.0, self.comb_ring[0].mask as f64 - 2.0);
+                let [d, fb, makeup, ..] = self.colour[idx].p;
+                let (fb, makeup) = (fb as f32, makeup as f32);
                 let yl = (*l + fb * self.comb_ring[0].tap(d)).clamp(-4.0, 4.0);
                 let yr = (*r + fb * self.comb_ring[1].tap(d)).clamp(-4.0, 4.0);
                 self.comb_ring[0].push(yl);
                 self.comb_ring[1].push(yr);
-                let makeup = (1.0 - fb * fb).max(0.01).sqrt();
                 wl = yl * makeup;
                 wr = yr * makeup;
             }
@@ -1217,37 +1341,37 @@ impl RollerRack {
             }
             ColourSlot::LowpassSweep | ColourSlot::HighpassSweep => {
                 let is_lp = slot == ColourSlot::LowpassSweep;
-                let sweep_beats = 0.25 * (16.0f64).powf(lo / 15.0); // 0.25..4 beats
+                let [sweep_beats, target_fc, end_g, k, ..] = self.colour[idx].p;
                 let sweep = (elapsed / (spb * sweep_beats).max(1.0)).min(1.0);
-                let target_fc = if is_lp {
-                    5000.0 * (100.0f64 / 5000.0).powf(hi / 15.0)
+                // Once the sweep arrives the cutoff stops moving, so its filter setting is kept
+                let g = if sweep >= 1.0 {
+                    end_g as f32
                 } else {
-                    500.0 * (10000.0f64 / 500.0).powf(hi / 15.0)
+                    let span = (spb * sweep_beats).max(1.0);
+                    self.colour[idx].ramp(|n| {
+                        let sweep = ((elapsed + n) / span).min(1.0);
+                        let fc = if is_lp {
+                            18000.0 * (target_fc / 18000.0).powf(sweep)
+                        } else {
+                            20.0 * (target_fc / 20.0).powf(sweep)
+                        };
+                        svf_g(fc) as f64
+                    }) as f32
                 };
-                let fc = if is_lp {
-                    18000.0 * (target_fc / 18000.0).powf(sweep)
-                } else {
-                    20.0 * (target_fc / 20.0).powf(sweep)
-                };
-                let g = svf_g(fc);
-                let k = q_to_k(if is_lp { 0.35 } else { 0.22 });
+                let k = k as f32;
                 let filt = if is_lp { &mut self.lp_sweep } else { &mut self.hp_sweep };
                 let mode = if is_lp { 0 } else { 2 };
                 wl = filt.process(*l, 0, g, k, mode);
                 wr = filt.process(*r, 1, g, k, mode);
             }
             ColourSlot::BandWobble => {
-                let rate_beats = match val >> 4 {
-                    0..=2 => 2.0,
-                    3..=5 => 1.0,
-                    6..=8 => 0.5,
-                    9..=11 => 0.25,
-                    _ => 0.125,
-                };
-                let lfo = 0.5 + 0.5 * (TWO_PI * beats / rate_beats).sin();
-                let span = 1.5 + 2.5 * (lo / 15.0);
-                let g = svf_g(948.7 * 2.0f64.powf(span * (lfo - 0.5)));
-                let k = q_to_k(0.35 + 0.45 * (lo / 15.0));
+                let [rate_beats, span, k, ..] = self.colour[idx].p;
+                // The song moves on one beat every `spb` samples
+                let g = self.colour[idx].ramp(|n| {
+                    let lfo = 0.5 + 0.5 * sin_turns((beats + n / spb) / rate_beats);
+                    svf_g(948.7 * 2.0f64.powf(span * (lfo - 0.5))) as f64
+                }) as f32;
+                let k = k as f32;
                 wl = self.band.process(*l, 0, g, k, 1) * 1.6;
                 wr = self.band.process(*r, 1, g, k, 1) * 1.6;
             }
@@ -1320,7 +1444,7 @@ impl RollerRack {
     /// Processes one stereo track frame through:
     /// History buffer -> Time FX -> Decimort PreAmp -> Colour FX Stack -> Throw Sends.
     /// Returns `(wet_l, wet_r, throw_dly_l, throw_dly_r, throw_rvb_l, throw_rvb_r)`.
-    #[inline]
+    #[inline(always)]
     pub fn process_sample(
         &mut self,
         in_l: f32,
@@ -1335,11 +1459,17 @@ impl RollerRack {
 
         // Fast-path bypass when no Roller FX are active or fading out:
         // skips all 14 colour processors & prevents subnormal/denormal spikes on silent tracks!
-        if self.is_completely_idle() {
+        if self.idle {
             self.now += 1;
             return [in_l, in_r, 0.0, 0.0, 0.0, 0.0];
         }
+        self.process_active(in_l, in_r, bpm, beats)
+    }
 
+    /// The rest of `process_sample`, kept out of line so the idle path above stays small enough
+    /// to inline: an idle track then costs two stores, not a call into this whole function.
+    #[inline(never)]
+    fn process_active(&mut self, in_l: f32, in_r: f32, bpm: f32, beats: f64) -> [f32; 6] {
         let spb = self.sr * 60.0 / (bpm.max(40.0) as f64);
 
         // 1. Time effect (with 3 ms crossfade when switching)
@@ -1400,6 +1530,7 @@ impl RollerRack {
         }
 
         self.now += 1;
+        self.idle = self.is_completely_idle();
 
         [
             l,

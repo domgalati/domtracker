@@ -234,6 +234,8 @@ impl AudioEngine {
     pub fn render(&mut self, project: &Project, out: &mut [f32]) {
         let total_frames = out.len() / 2;
         let mute_targets: [f32; TRACK_COUNT] = std::array::from_fn(|t| mute_target(project, t));
+        let gains: [f32; TRACK_COUNT] =
+            std::array::from_fn(|t| project.mixer.track_volume[t] as f32 / 255.0);
         let mute_step = 1.0 / (MUTE_FADE_SECS * self.sample_rate as f32);
         let avg_ticks = project.grooves[0].avg_ticks_per_line();
         let bpm = self.sequencer.bpm.max(40.0);
@@ -261,8 +263,7 @@ impl AudioEngine {
                 let mut rvb_r = 0.0f32;
 
                 for t in 0..TRACK_COUNT {
-                    let gain = project.mixer.track_volume[t] as f32 / 255.0;
-                    let mut v = self.voices[t].next_frame(project, bpm, avg_ticks, gain);
+                    let mut v = self.voices[t].next_frame(project, bpm, avg_ticks, gains[t]);
                     let mut rfx = self.roller[t].process_sample(v[0], v[1], bpm, self.beat_pos);
 
                     // Mute after the Roller: Stutter, Freeze and friends replay captured audio,
@@ -270,7 +271,10 @@ impl AudioEngine {
                     let delta = mute_targets[t] - self.mute_gain[t];
                     self.mute_gain[t] += delta.clamp(-mute_step, mute_step);
                     let mute = self.mute_gain[t];
-                    for s in v[2..].iter_mut().chain(rfx.iter_mut()) {
+                    for s in &mut v[2..] {
+                        *s *= mute;
+                    }
+                    for s in &mut rfx {
                         *s *= mute;
                     }
 

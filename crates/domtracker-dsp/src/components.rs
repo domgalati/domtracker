@@ -4,6 +4,36 @@ use std::f32::consts::PI;
 
 use domtracker_core::model::{EnvShape, FilterMode, ModKind, Modulator};
 
+/// sin(2π·t) for t in turns, without the library call. Folds t into a quarter turn and uses the
+/// Taylor series to x^11, which is within 6e-8 of `f64::sin` there: far below what an f32
+/// sample can hold, and several times quicker on the handheld's ARM cores.
+#[inline]
+pub fn sin_turns(t: f64) -> f64 {
+    let mut r = t - t.round(); // -0.5..=0.5
+    if r > 0.25 {
+        r = 0.5 - r;
+    } else if r < -0.25 {
+        r = -0.5 - r;
+    }
+    let x = std::f64::consts::TAU * r;
+    let x2 = x * x;
+    x * (1.0
+        + x2 * (-1.0 / 6.0
+            + x2 * (1.0 / 120.0
+                + x2 * (-1.0 / 5040.0 + x2 * (1.0 / 362880.0 + x2 * (-1.0 / 39916800.0))))))
+}
+
+#[cfg(test)]
+#[test]
+fn sin_turns_matches_sin() {
+    let mut worst = 0.0f64;
+    for i in -40_000..=40_000 {
+        let t = i as f64 / 9_973.0; // a little over 4 turns either way, off the round numbers
+        worst = worst.max((sin_turns(t) - (std::f64::consts::TAU * t).sin()).abs());
+    }
+    assert!(worst < 1e-7, "sin_turns is off by {worst:e}");
+}
+
 #[derive(Debug, Clone)]
 pub struct DcBlocker {
     r: f32,

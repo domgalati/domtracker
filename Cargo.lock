@@ -16,6 +16,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "domtracker-bench"
+version = "0.9.0-beta.2"
+dependencies = [
+ "domtracker-core",
+ "domtracker-dsp",
+]
+
+[[package]]
 name = "domtracker-core"
 version = "0.9.0-beta.2"
 

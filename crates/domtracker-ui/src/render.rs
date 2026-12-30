@@ -1443,6 +1443,8 @@ impl UiState {
                     t.cyan,
                     None,
                 );
+                fb.fill_rect(208, 126, 100, 1, t.border);
+                self.draw_audio_load(fb, 208, 134, t);
             }
         }
     }
@@ -1639,6 +1641,26 @@ impl UiState {
         }
     }
 
+    /// How busy the audio is: the smoothed and peak share of each buffer's time, in 4 rows.
+    fn draw_audio_load(&self, fb: &mut Framebuffer, x: usize, y: usize, t: &Theme) {
+        fb.draw_str_px(x, y, "AUDIO LOAD", t.dim, None);
+        let Some((avg, peak)) = self.sys_stats.audio_load else {
+            fb.draw_str_px(x, y + 12, "NO AUDIO", t.faint, None);
+            return;
+        };
+        let col = |v: f32| match v {
+            v if v >= 0.8 => t.red,
+            v if v >= 0.5 => t.orange,
+            _ => t.green,
+        };
+        let pct = |v: f32| (v * 100.0).round().min(999.0) as u32;
+        fb.draw_str_px(x, y + 12, &format!("AVG {:3}%", pct(avg)), col(avg), None);
+        fb.draw_str_px(x + 56, y + 12, &format!("PK {:3}%", pct(peak)), col(peak), None);
+        fb.draw_blocks(x, y + 24, 16, avg, 5, 5, col(avg), t.border);
+        let over = self.sys_stats.audio_overruns;
+        fb.draw_str_px(x, y + 34, &format!("OVERRUNS {over}"), if over > 0 { t.red } else { t.dim }, None);
+    }
+
     fn render_time_stats(&self, fb: &mut Framebuffer, project: &Project, t: &Theme) {
         fb.draw_str_px(8, 25, &self.hint("TIME & POWER STATS  ({O}:BACK)"), t.cyan, None);
         fb.fill_rect(6, 34, 190, 1, t.border);
@@ -1669,8 +1691,11 @@ impl UiState {
             None,
         );
 
-        fb.draw_str_px(10, 144, "SAVED INSIDE .DTR", t.dim, None);
-        fb.draw_str_px(10, 156, "ON EVERY SAVE/BUNDLE", t.dim, None);
+        fb.draw_str_px(10, 134, "SAVED INSIDE .DTR", t.dim, None);
+        fb.draw_str_px(10, 146, "ON EVERY SAVE/BUNDLE", t.dim, None);
+
+        fb.fill_rect(6, 162, 190, 1, t.border);
+        self.draw_audio_load(fb, 10, 172, t);
 
         // Right Split Pane: Song Footprint
         self.draw_split_pane(fb, 202, 25, 112, PANE_H, t);
