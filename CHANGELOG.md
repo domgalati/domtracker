@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.9.0-beta.4
+
+DomTracker now runs on Macs.
 
 ### New
 - A macOS version, for Apple silicon and Intel Macs. Songs are saved in `DomTracker` in your Music folder.
