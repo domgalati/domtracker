@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.9.0-beta.3
+
+Easier block editing, controls that stay on screen, and a much lighter engine on the TrimUI Brick.
 
 ### Controls
 - The bottom row now always shows the controls for where you are. Messages like `COPIED` appear at the top instead, in place of the song name for a moment.
@@ -17,6 +19,14 @@
 
 ### Fixes
 - A and B were swapped on the TrimUI Brick.
+
+### Speed
+- The engine uses less than half the CPU when idle on the TrimUI Brick, and busy songs use less too, most of all with Roller effects.
+- TIME STATS now shows the audio load, average and peak, with a count of overruns.
+
+### Known issues
+- The Windows build has only been tested automatically, without a real screen or sound card.
+- On Windows, the file browser can't switch drives.
 
 ## 0.9.0-beta.2
 
