@@ -497,7 +497,7 @@ mod tests {
         b.apply_settings("FONT NOPE\nFONT \n");
         assert_eq!((b.theme_id, b.custom_theme, b.font), (a.theme_id, a.custom_theme, a.font));
 
-        assert_eq!(a.hint("{E}+{A}"), "Z+CTRL");
+        assert_eq!(a.hint("{E}+{A}"), format!("Z+{}", crate::state::AUDITION_KEY));
         a.pad_hints = true;
         assert_eq!(a.hint("{E}+{A}"), "A+R1");
     }

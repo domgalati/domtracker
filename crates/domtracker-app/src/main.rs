@@ -1,4 +1,4 @@
-//! DomTracker: a music tracker for Linux handhelds and Linux and Windows PCs.
+//! DomTracker: a music tracker for Linux handhelds and Linux, Windows and macOS computers.
 
 // No console window beside the tracker when it's opened from Explorer
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -815,6 +815,8 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
 
 fn main() {
     console::attach();
+    #[cfg(target_os = "macos")]
+    session::enter_songs_folder();
     let args: Vec<String> = env::args().collect();
     let mut project_path = PathBuf::from(DEFAULT_PROJECT_FILE);
     let mut render_out: Option<(PathBuf, f32)> = None;
@@ -939,6 +941,8 @@ fn main() {
         .and_then(|s| s.parse::<c_int>().ok())
         .unwrap_or(720);
 
+    // Without this, macOS draws at half resolution on Retina screens and blurs the pixels
+    let highdpi = if cfg!(target_os = "macos") { SDL_WINDOW_ALLOW_HIGHDPI } else { 0 };
     let title = CString::new("DomTracker").unwrap();
     let window = unsafe {
         (sdl.create_window)(
@@ -947,7 +951,7 @@ fn main() {
             SDL_WINDOWPOS_CENTERED,
             win_w,
             win_h,
-            SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE,
+            SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | highdpi,
         )
     };
     if window.is_null() {

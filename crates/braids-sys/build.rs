@@ -38,6 +38,14 @@ fn main() {
         "src/wrapper.cpp",
     ];
 
+    // Apple's compiler builds for either kind of Mac, but has to be told which
+    let arch: &[&str] = match target.as_str() {
+        "aarch64-apple-darwin" => &["-arch", "arm64"],
+        "x86_64-apple-darwin" => &["-arch", "x86_64"],
+        _ => &[],
+    };
+    println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
+
     let mut objects = Vec::with_capacity(sources.len());
     for (idx, rel) in sources.iter().enumerate() {
         let src_path = manifest_dir.join(rel);
@@ -45,6 +53,7 @@ fn main() {
 
         let obj_path = out_dir.join(format!("braids_{idx}.o"));
         let status = Command::new(&cxx)
+            .args(arch)
             .arg("-c")
             .arg(&src_path)
             .arg("-o")

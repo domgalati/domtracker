@@ -1,6 +1,6 @@
 Simple DirectMedia Layer (SDL2)
 https://www.libsdl.org
-SDL2.dll is included, unmodified, in the Windows download only.
+SDL2 is included, unmodified, in the Windows (SDL2.dll) and macOS (SDL2.framework) downloads only.
 
 Copyright (C) 1997-2025 Sam Lantinga <slouken@libsdl.org>
 

@@ -17,6 +17,20 @@ pub const AUTOSAVE_FILE: &str = ".domtracker-autosave.dtr";
 const AUTOSAVE_BACKUP: &str = "autosave-backup.dtr";
 const AUTOSAVE_EVERY: Duration = Duration::from_secs(20);
 
+/// Finder starts apps in `/`, where nothing can be saved, so work in `~/Music/DomTracker` instead.
+/// Started from a terminal, the current folder is kept, as on other systems.
+#[cfg(target_os = "macos")]
+pub fn enter_songs_folder() {
+    if env::current_dir().is_ok_and(|d| d != Path::new("/")) {
+        return;
+    }
+    let Some(home) = env::var_os("HOME") else { return };
+    let dir = PathBuf::from(home).join("Music").join("DomTracker");
+    if let Err(e) = fs::create_dir_all(&dir).and_then(|_| env::set_current_dir(&dir)) {
+        eprintln!("[songs] {}: {e}", dir.display());
+    }
+}
+
 pub struct Autosave {
     last: Instant,
     saved_rev: u64,

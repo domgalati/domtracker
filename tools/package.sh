@@ -3,6 +3,7 @@
 # File names carry no version: the README links to them in whichever release is latest.
 #   tools/package.sh linux|brick path/to/domtracker
 #   tools/package.sh windows path/to/domtracker.exe path/to/SDL2.dll
+#   tools/package.sh macos path/to/domtracker path/to/SDL2.framework   (on a Mac)
 set -euo pipefail
 
 kind="$1" bin="$2"
@@ -35,6 +36,23 @@ case "$kind" in
     zip="$out/domtracker-windows-x86_64.zip"
     rm -f "$zip"
     (cd "$stage" && 7z a -tzip "$(cygpath -w "$zip")" domtracker > /dev/null)
+    ;;
+  macos)
+    contents="$app/DomTracker.app/Contents"
+    mkdir -p "$contents/MacOS" "$contents/Frameworks"
+    install -m 755 "$bin" "$contents/MacOS/domtracker"
+    ditto "$3" "$contents/Frameworks/SDL2.framework"
+    cp "$root/licenses/SDL2.txt" "$app/licenses/"
+    version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml")"
+    # Apple only takes plain numbers here, so 0.9.0-beta.3 becomes 0.9.0
+    sed "s/@VERSION@/${version%%-*}/" "$root/tools/macos/Info.plist" > "$contents/Info.plist"
+    plutil -lint "$contents/Info.plist"
+    # Signed without an Apple developer account: enough to run, but macOS warns on first open
+    codesign --force --sign - "$app/DomTracker.app"
+    codesign --verify --deep --strict "$app/DomTracker.app"
+    zip="$out/domtracker-macos.zip"
+    rm -f "$zip"
+    ditto -c -k --keepParent "$app" "$zip"
     ;;
   *) echo "unknown package: $kind" >&2; exit 1 ;;
 esac

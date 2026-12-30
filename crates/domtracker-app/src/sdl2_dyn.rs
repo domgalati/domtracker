@@ -1,4 +1,5 @@
-//! Minimal dynamic loader for SDL2: the system `libSDL2-2.0.so.0`, or `SDL2.dll` on Windows.
+//! Minimal dynamic loader for SDL2: the system `libSDL2-2.0.so.0`, `SDL2.dll` on Windows,
+//! or the framework inside the app on macOS.
 //!
 //! Loading SDL2 dynamically via `dlopen` has two major advantages for Linux ARM handhelds:
 //! 1. Zero compile-time `libsdl2-dev` sysroot dependency for desktop or ARM64 cross-compiles.
@@ -16,6 +17,7 @@ pub const SDL_INIT_GAMECONTROLLER: u32 = 0x0000_2000;
 pub const SDL_WINDOWPOS_CENTERED: c_int = 0x2FFF_0000;
 pub const SDL_WINDOW_SHOWN: u32 = 0x0000_0004;
 pub const SDL_WINDOW_RESIZABLE: u32 = 0x0000_0020;
+pub const SDL_WINDOW_ALLOW_HIGHDPI: u32 = 0x0000_2000;
 
 pub const SDL_RENDERER_SOFTWARE: u32 = 0x0000_0001;
 pub const SDL_RENDERER_ACCELERATED: u32 = 0x0000_0002;
@@ -156,7 +158,20 @@ mod dl {
     }
 
     const RTLD_NOW: c_int = 2;
+    #[cfg(target_os = "macos")]
+    pub const LIBRARIES: &[&str] = &[
+        "@executable_path/../Frameworks/SDL2.framework/SDL2",
+        // Homebrew, for running from a checkout: Apple silicon, then Intel
+        "/opt/homebrew/lib/libSDL2-2.0.0.dylib",
+        "/usr/local/lib/libSDL2-2.0.0.dylib",
+    ];
+    #[cfg(target_os = "macos")]
+    pub const MISSING: &str = "SDL2 was not found. Download DomTracker again, or run \
+        `brew install sdl2` if you built it yourself.";
+
+    #[cfg(not(target_os = "macos"))]
     pub const LIBRARIES: &[&str] = &["libSDL2-2.0.so.0", "libSDL2.so"];
+    #[cfg(not(target_os = "macos"))]
     pub const MISSING: &str = "SDL2 was not found. Install it with your package manager \
         (libsdl2-2.0-0 on Debian and Ubuntu, sdl2 or sdl2-compat elsewhere).";
 

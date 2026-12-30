@@ -25,6 +25,8 @@ A song holds 255 chains, 255 phrases, 128 instruments, 255 tables and 32 grooves
 | **Map (Select)** | Select | Hold `Shift`, or `Tab` |
 | Quit | L1 + R1 + Start | `Esc` |
 
+On a Mac, use `W` for Audition: macOS uses `Ctrl` with the arrow keys to switch desktops.
+
 ### Screen Map
 ```text
   PROJECT    | GROOVE     LAB
@@ -134,7 +136,7 @@ All tracks share one chorus, one delay and one reverb. How much goes to each is 
 | `TIME STATS` | Shows the battery, time spent on the song and how much of it is used |
 | `QUIT` | Closes DomTracker |
 
-Songs, bundles and exports are saved in the folder DomTracker runs from. On the TrimUI Brick, that's the `domtracker` folder.
+Songs, bundles and exports are saved in the folder DomTracker runs from. On the TrimUI Brick, that's the `domtracker` folder. On a Mac, it's `DomTracker` in your Music folder, unless you start it from a terminal.
 
 ### Saving
 * A `*` after the song name means unsaved changes. `NEW SONG`, `LOAD` and `QUIT` then ask you to hold `Edit` to discard, or save first.

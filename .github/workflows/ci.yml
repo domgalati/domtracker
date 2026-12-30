@@ -98,3 +98,57 @@ jobs:
           name: domtracker-windows-x86_64
           path: dist/release/*
           if-no-files-found: error
+
+  # One download for both kinds of Mac: Apple silicon and Intel
+  macos:
+    name: macOS universal
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      SDL2_VERSION: 2.32.10
+      SDL2_SHA256: 4a7ac31640d70214e848f994be8a12849c0f97918a7e6c2e27a40036166d1a7f
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: cargo test --workspace --locked
+      - name: Build
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
+          lipo -create -output domtracker target/{aarch64,x86_64}-apple-darwin/release/domtracker
+          lipo domtracker -verify_arch arm64 x86_64
+
+      - name: Get SDL2
+        run: |
+          curl -fsSL --retry 3 -o sdl2.dmg "https://github.com/libsdl-org/SDL/releases/download/release-$SDL2_VERSION/SDL2-$SDL2_VERSION.dmg"
+          echo "$SDL2_SHA256  sdl2.dmg" | shasum -a 256 -c
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$PWD/sdl2" sdl2.dmg
+
+      - name: Package
+        run: tools/package.sh macos domtracker sdl2/SDL2.framework
+
+      # From the unpacked download, as a user would run it
+      - name: Start it without a screen
+        timeout-minutes: 3
+        run: |
+          mkdir smoke && ditto -x -k dist/release/domtracker-macos.zip smoke
+          cd smoke/domtracker
+          codesign --verify --deep --strict DomTracker.app
+          for arch in arm64 x86_64; do
+            SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy arch -$arch DomTracker.app/Contents/MacOS/domtracker --smoke-frames 60
+            arch -$arch DomTracker.app/Contents/MacOS/domtracker --render $arch.wav 2
+            test -s $arch.wav
+          done
+
+      - name: Open it like Finder does
+        timeout-minutes: 3
+        run: |
+          open -W smoke/domtracker/DomTracker.app --stderr "$PWD/open.log" --args --smoke-frames 60
+          cat open.log
+          test -d ~/Music/DomTracker
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: domtracker-macos
+          path: dist/release/*
+          if-no-files-found: error

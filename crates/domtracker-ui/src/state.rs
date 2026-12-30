@@ -552,6 +552,9 @@ impl Default for UiState {
     }
 }
 
+/// The key hints name for Audition. macOS takes Ctrl with the arrows to switch desktops, so they name W there.
+pub(crate) const AUDITION_KEY: &str = if cfg!(target_os = "macos") { "W" } else { "CTRL" };
+
 impl UiState {
     pub fn set_status(&mut self, msg: impl Into<String>) {
         self.status_msg = msg.into();
@@ -564,7 +567,7 @@ impl UiState {
         let names = if self.pad_hints {
             ["A", "B", "L1", "START", "R1", "SELECT", "DPAD"]
         } else {
-            ["Z", "X", "SHIFT", "SPACE", "CTRL", "SHIFT", "ARROWS"]
+            ["Z", "X", "SHIFT", "SPACE", AUDITION_KEY, "SHIFT", "ARROWS"]
         };
         ["{E}", "{O}", "{S}", "{P}", "{A}", "{M}", "{D}"]
             .iter()

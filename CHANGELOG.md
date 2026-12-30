@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### New
+- A macOS version, for Apple silicon and Intel Macs. Songs are saved in `DomTracker` in your Music folder.
+
+### Known issues
+- The macOS build has only been tested automatically, without a real sound card or gamepad.
+
 ## 0.9.0-beta.3
 
 Easier block editing, controls that stay on screen, and a much lighter engine on the TrimUI Brick.

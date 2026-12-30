@@ -39,6 +39,7 @@ If you've used a Dirtywave M8, LSDJ or Renoise, you'll feel at home. If you have
 | --- | --- |
 | **TrimUI Brick** | [domtracker-trimui-brick.zip](https://github.com/domgalati/domtracker/releases/latest/download/domtracker-trimui-brick.zip) |
 | **Windows** | [domtracker-windows-x86_64.zip](https://github.com/domgalati/domtracker/releases/latest/download/domtracker-windows-x86_64.zip) |
+| **macOS** | [domtracker-macos.zip](https://github.com/domgalati/domtracker/releases/latest/download/domtracker-macos.zip) |
 | **Linux** | [domtracker-linux-x86_64.tar.gz](https://github.com/domgalati/domtracker/releases/latest/download/domtracker-linux-x86_64.tar.gz) |
 
 These links always get the newest version. See [what's new](https://github.com/domgalati/domtracker/releases/latest), or browse [older versions](https://github.com/domgalati/domtracker/releases).
@@ -68,7 +69,13 @@ cd domtracker
 ```
 
 ### macOS
-There's no macOS version yet.
+Works on Apple silicon and Intel Macs, with macOS 11 or newer.
+
+1. Download [domtracker-macos.zip](https://github.com/domgalati/domtracker/releases/latest/download/domtracker-macos.zip) and unzip it.
+2. Drag **DomTracker** to your Applications folder and open it.
+3. macOS will block it the first time, because the app isn't registered with Apple. Open **System Settings > Privacy & Security**, scroll down and choose **Open Anyway**. On macOS 14 or older, you can right-click the app and choose **Open** instead.
+
+Your songs are saved in `DomTracker` inside your Music folder.
 
 ## Your first five minutes
 DomTracker opens with a short demo song. Gamepads work on a PC too, and the hints at the bottom of the screen follow whichever you're using.
@@ -80,7 +87,7 @@ DomTracker opens with a short demo song. Gamepads work on a PC too, and the hint
 | Option | B | `X` |
 | Shift | L1 | `Shift` |
 | Play / stop | Start | `Space` |
-| Audition | R1 | `Ctrl` |
+| Audition | R1 | `Ctrl` (`W` on a Mac) |
 
 1. **Listen.** Press **Play**. You're on the SONG screen, where each column is a track and each number is a *chain*. Press it again to stop.
 2. **Add a chain.** Move to the empty column 5 in the top row and press **Edit**.
@@ -107,6 +114,7 @@ cargo run --release
 
 - **Tests:** `cargo test`
 - **Windows:** install MinGW-w64 and build with `--target x86_64-pc-windows-gnu`. Put [`SDL2.dll`](https://github.com/libsdl-org/SDL/releases) next to the program.
+- **macOS:** install the Xcode command line tools instead of `g++`, and SDL2 with `brew install sdl2`.
 - **TrimUI Brick:** `./tools/brick/deploy.sh` builds it with Docker. Add `BRICK_HOST=<ip>` in front to copy it to your Brick as well.
 
 | Folder | What's in it |
