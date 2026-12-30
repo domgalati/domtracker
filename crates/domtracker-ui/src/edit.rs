@@ -571,6 +571,8 @@ pub enum ConfirmKind {
     Overwrite { file: String, next: Box<UiAction> },
     /// An autosave from a previous session was found.
     Recover,
+    /// Something to read, with nothing to decide.
+    Notice(Vec<String>),
 }
 
 #[derive(Debug, Clone)]
@@ -616,6 +618,16 @@ impl UiState {
         });
     }
 
+    /// Shows `lines` of up to 36 characters until they are dismissed. There is room for 6.
+    pub fn notify(&mut self, title: &'static str, lines: Vec<String>) {
+        self.confirm = Some(Confirm {
+            kind: ConfirmKind::Notice(lines),
+            title,
+            held_ms: 0,
+            armed: !self.held.edit,
+        });
+    }
+
     pub fn recovery_pending(&self) -> bool {
         matches!(&self.confirm, Some(c) if matches!(c.kind, ConfirmKind::Recover))
     }
@@ -652,7 +664,11 @@ impl UiState {
                 self.confirm = None;
                 UiAction::DismissAutosave
             }
-            (ConfirmKind::Discard(_) | ConfirmKind::Overwrite { .. }, Button::Opt) => {
+            (ConfirmKind::Notice(_), Button::Edit) if c.armed => {
+                self.confirm = None;
+                UiAction::None
+            }
+            (ConfirmKind::Discard(_) | ConfirmKind::Overwrite { .. } | ConfirmKind::Notice(_), Button::Opt) => {
                 self.confirm = None;
                 UiAction::None
             }
@@ -671,7 +687,7 @@ impl UiState {
         let accepted = match &c.kind {
             ConfirmKind::Discard(next) => (**next).clone(),
             ConfirmKind::Overwrite { next, .. } => UiAction::OverwriteThen(next.clone()),
-            ConfirmKind::Recover => return UiAction::None,
+            ConfirmKind::Recover | ConfirmKind::Notice(_) => return UiAction::None,
         };
         if !(holding && c.armed) {
             return UiAction::None;

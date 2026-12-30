@@ -102,8 +102,10 @@ A track can have one bend and one effect at a time: latch `LOOP 4`, then hold `L
 
 The solid block is what you hear; the outline is where the track will come home to. The effect's name and amount appear above the track. The header says `BENT` on every screen while any track has a bend or effect. Loops of odd lengths (`LOOP 3`) drift against the other tracks. Long samples are cut and looped too, even if they were only triggered once.
 
-### MIXER: levels, mutes and shared effects
-The D-Pad moves along the eight tracks and then the settings on the right. `Edit + D-Pad` changes a level.
+### MIXER: levels, pan, mutes and shared effects
+`Left/Right` moves along the eight tracks and then to the settings on the right. On a track, `Down` goes to its pan and `Up` back to its level. `Edit + D-Pad` changes the value.
+
+Pan moves everything on the track left (`00`) or right (`FF`) of where its instruments are. `80` leaves them where they are. The `PAN` effect sets an exact position instead, which the track's pan doesn't move.
 
 * **`Opt`**: Mute or unmute the track. **`Shift + Opt`**: Solo it, or end the solo.
 
@@ -127,7 +129,7 @@ All tracks share one chorus, one delay and one reverb. How much goes to each is 
 | `TRANSPOSE` | Shifts every instrument by up to 24 semitones either way, samples and drums included |
 | `OUT VOL` | Volume of the whole song |
 | `NAME` | Renames the song. `Up/Down` changes the letter, `Left/Right` moves, `Audition` deletes, `Edit` accepts and `Opt` cancels |
-| `LOAD` | Opens a `.dtr` song |
+| `LOAD` | Opens a `.dtr` song, or [makes a song from a `.mod` file](#opening-mod-files) |
 | `SAVE` | Saves to a file named after the song |
 | `BUNDLE` | Saves a copy of the song together with its samples |
 | `NEW SONG` | Starts a blank song |
@@ -147,6 +149,26 @@ Songs, bundles and exports are saved in the folder DomTracker runs from. On the 
 **A song remembers where its WAV files are, but doesn't contain them.** If you move or delete a sample, or copy only the `.dtr` to another device, that instrument will be silent.
 
 `BUNDLE` makes a folder called `SONGNAME_bundle` with the song and a copy of every sample it uses. Move that whole folder to back the song up, share it, or take it from your PC to your handheld.
+
+### Opening .mod files
+`LOAD` also lists `.mod` files, the format of ProTracker and many other trackers. Choosing one makes it into a DomTracker song and opens it. The `.mod` itself isn't changed.
+
+* The song goes in a new folder named after it, with its samples and a report, `IMPORT.txt`. A folder that's already there is never replaced: the new one gets a number instead.
+* The report lists anything that was left out or approximated.
+* The song plays through once in the order the module does, so jumps and loops inside patterns are written out in full.
+* Channels become tracks, and the ones without notes are skipped. The Amiga's hard left and right panning is narrowed to halfway. You can change it for each track on `MIXER`.
+* `SAVE` works as usual and puts the song in the folder DomTracker runs from. It still uses the samples in the new folder, so keep that.
+
+A module can't be opened if it uses more than 8 channels or more than 255 different phrases. The message says by how much. The oldest `.mod` files, with 15 samples, can't be read either.
+
+These sound different from the original:
+
+| In the module | In DomTracker |
+| --- | --- |
+| Tremolo (`7xy`), glissando (`E3x`), finetune changes (`E5x`), vibrato waveforms (`E4x`), inverted loops (`EFx`) | Left out |
+| Tempos below 40 | Raised to 40 |
+
+Playing from partway through can start at the wrong speed, because the module set it earlier in the song. It's right again at the next speed change.
 
 ### Exporting to WAV
 Open `RENDER VIEW`, set these with `Edit + D-Pad`, then go down to `ACTION` and press `Edit`:

@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use domtracker_core::fx::{FxCmd, FxSlot};
+use domtracker_core::import::{self, convert::Report};
 use domtracker_core::io::{
     bundle_project, create_demo_project, load_project, load_wav, save_project, write_wav_stereo_i16,
 };
@@ -183,6 +184,19 @@ fn belongs_to_other_song(target: &std::path::Path, current: &std::path::Path) ->
     }
 }
 
+/// The most important parts of an import's report, to fit a dialog.
+fn import_notice(report: &Report) -> Vec<String> {
+    let mut lines = vec![report.summary(), String::new()];
+    if report.notes.is_empty() {
+        lines.push("NOTHING WAS LEFT OUT.".to_string());
+        return lines;
+    }
+    lines.push("LEFT OUT OR APPROXIMATED:".to_string());
+    lines.extend(report.notes.iter().take(2).map(|(what, n)| format!("{n} {what}")));
+    lines.push(format!("FULL REPORT: {}", import::REPORT_FILE));
+    lines
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_ui_action(
     action: UiAction,
@@ -347,6 +361,18 @@ fn apply_ui_action(
                 ui.set_status(format!("LOADED {name}"));
             }
             Err(e) => ui.set_status(format!("LOAD ERR: {e}")),
+        },
+        UiAction::ImportModule { path } => match import::import_file(&path, std::path::Path::new("")) {
+            Ok((song, report)) => {
+                apply_ui_action(
+                    UiAction::LoadProjectFile { path: song.clone() },
+                    ui_project, shared, project_path, ui, export, running,
+                );
+                if *project_path == song {
+                    ui.notify("MODULE IMPORTED", import_notice(&report));
+                }
+            }
+            Err(e) => ui.set_status(format!("CAN'T IMPORT: {e}")),
         },
         UiAction::BundleProject => {
             let mut snapshot = ui_project.clone();
@@ -667,6 +693,11 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
     })?;
     shot("chain", &|u, _| u.screen = Screen::Chain)?;
     shot("mixer", &|u, _| u.screen = Screen::Mixer)?;
+    shot("mixer_pan", &|u, p| {
+        (u.screen, u.mixer_col, u.mixer_pan) = (Screen::Mixer, 2, true);
+        p.mixer.track_pan = [0x40, 0xC0, 0xC0, 0x40, 0x80, 0x00, 0xFF, 0x80];
+        p.mixer.track_muted[4] = true;
+    })?;
     let chopped = |p: &mut Project| {
         p.instruments[3].slices = 0;
         for (row, ofs) in [(4, 0x40), (8, 0x9C), (12, 0xC0)] {
@@ -732,6 +763,17 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
     })?;
     shot("overwrite", &|u, _| u.ask_overwrite("DEMO01.dtr".to_string(), Box::new(UiAction::None)))?;
     shot("recover", &|u, _| u.offer_recovery())?;
+    shot("song_browser", &|u, _| {
+        u.open_project_browser(None);
+        u.sample_browser.move_cursor(100, 16);
+    })?;
+    shot("import_notice", &|u, _| {
+        u.screen = Screen::Project;
+        let usage = import::layout::Usage { phrases: 104, chains: 48, song_rows: 12, effects_lost: 0 };
+        let notes = vec![("SAMPLE CHANGES WITHOUT A NOTE", 412), ("FINETUNE CHANGES (E5X)", 38)];
+        let report = Report { name: "SPACE_DEBRIS".to_string(), usage, tracks: 4, instruments: 22, notes };
+        u.notify("MODULE IMPORTED", import_notice(&report));
+    })?;
     shot("message", &|u, _| {
         u.screen = Screen::Perform;
         u.set_status("LATCHED - {O}:RELEASE  {S}+{E}:REGROUP ALL");

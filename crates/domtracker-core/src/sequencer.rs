@@ -1086,8 +1086,9 @@ impl Sequencer {
                 out.push(SeqEvent::SetVolume { track: t, volume: v });
             }
             FxCmd::Vsl => {
-                let up = (hi as f32) / 255.0;
-                let dn = (lo as f32) / 255.0;
+                // 64ths, as in modules: F empties a full note in 5 ticks
+                let up = (hi as f32) / 64.0;
+                let dn = (lo as f32) / 64.0;
                 self.tracks[t].vol_slide_per_tick = up - dn;
             }
             FxCmd::Pan => {

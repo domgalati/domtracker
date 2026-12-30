@@ -42,7 +42,7 @@ impl FxCategory {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(u8)]
 pub enum FxCmd {
     #[default]
@@ -70,7 +70,7 @@ pub enum FxCmd {
     Bsy, // BSY xx: override sample beat-sync lines (00=off, 01..FF=lines)
     // --- Volume, Filter & Spatial ---
     Vol, // VOL xx: set voice volume
-    Vsl, // VSL xy: volume slide x up / y down per tick
+    Vsl, // VSL xy: volume slide x up / y down per tick, in 64ths
     Pan, // PAN xx: set stereo pan (00=L, 80=C, FF=R)
     Cut, // CUT xx: set filter cutoff
     Res, // RES xx: set filter resonance
@@ -359,7 +359,7 @@ impl FxCmd {
             FxCmd::Rev => 0x00,
             FxCmd::Bsy => 0x10,
             FxCmd::Vol => 0xC0,
-            FxCmd::Vsl => 0x04,
+            FxCmd::Vsl => 0x01,
             FxCmd::Cut => 0x80,
             FxCmd::Res => 0x60,
             FxCmd::Cho | FxCmd::Dly | FxCmd::Rvb => 0x60,
@@ -746,7 +746,7 @@ impl FxCmd {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct FxSlot {
     pub cmd: FxCmd,
     pub val: u8,

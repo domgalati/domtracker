@@ -78,7 +78,7 @@ impl Chain {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PhraseRow {
     pub note: u8,         // 0..=127 MIDI, NOTE_OFF (0xFE), EMPTY_U8 (0xFF)
     pub velocity: u8,     // 0x00..=0x7F, or EMPTY_U8 (inherit/default 0x7F)
@@ -97,7 +97,7 @@ impl Default for PhraseRow {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Phrase {
     pub rows: [PhraseRow; PHRASE_STEPS],
 }
@@ -619,6 +619,8 @@ impl Instrument {
 pub struct MixerSettings {
     pub master_volume: u8,
     pub track_volume: [u8; TRACK_COUNT],
+    /// Moves everything on a track left or right of where its instruments are. `80` leaves them there.
+    pub track_pan: [u8; TRACK_COUNT],
     pub track_muted: [bool; TRACK_COUNT],
     pub track_solo: [bool; TRACK_COUNT],
     pub chorus_depth: u8,
@@ -633,6 +635,7 @@ impl Default for MixerSettings {
         Self {
             master_volume: 0xC8,
             track_volume: [0xC0; TRACK_COUNT],
+            track_pan: [0x80; TRACK_COUNT],
             track_muted: [false; TRACK_COUNT],
             track_solo: [false; TRACK_COUNT],
             chorus_depth: 0x60,
@@ -797,6 +800,7 @@ impl Project {
             && self.instruments == o.instruments
             && a.master_volume == b.master_volume
             && a.track_volume == b.track_volume
+            && a.track_pan == b.track_pan
             && a.chorus_depth == b.chorus_depth
             && a.delay_time == b.delay_time
             && a.delay_feedback == b.delay_feedback

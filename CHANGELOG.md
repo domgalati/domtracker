@@ -2,10 +2,16 @@
 
 ## Unreleased
 
+### New
+- Open `.mod` files. Pick one with `LOAD` on PROJECT, and DomTracker makes it into a song you can edit, in a new folder with its samples. Songs need to fit in 8 tracks and 255 phrases. A few effects are left out or approximated, and a report lists them.
+
 ### Sound
 - Samplers can loop part of a sample: a note plays its attack, then holds a short loop. Set `START` and `END` on the new LOOP page, above the other settings on INST. Older versions can open these songs, but loop the whole sample.
+- Volume slides (`VSL`) are four times stronger, with the same steps as in modules. `0F` now fades a note to silence in 5 ticks. In songs that already use `VSL`, divide its digits by four.
+- Each track has a pan on MIXER, below its level. Older versions can open these songs, but ignore it.
 
 ### Controls
+- On MIXER, up and down switch between a track's level and pan, instead of moving along the tracks.
 - INST shows which pages an instrument has, which one is open, and which way the others are.
 
 ## 0.9.0-beta.4

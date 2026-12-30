@@ -110,11 +110,19 @@ impl UiState {
     fn render_confirm(&self, fb: &mut Framebuffer, t: &Theme) {
         let Some(c) = &self.confirm else { return };
         fb.blend_rect(0, 0, FB_W, FB_H, t.bg, 170);
-        self.draw_split_pane(fb, 40, 74, 240, 92, t);
-        fb.draw_rect_outline(40, 74, 240, 92, t.accent);
+        // Notices have more to say
+        let h = if matches!(c.kind, ConfirmKind::Notice(_)) { 114 } else { 92 };
+        self.draw_split_pane(fb, 40, 74, 240, h, t);
+        fb.draw_rect_outline(40, 74, 240, h, t.accent);
         fb.draw_str_px(52, 84, c.title, t.accent, None);
         fb.fill_rect(52, 95, 216, 1, t.border);
         match &c.kind {
+            ConfirmKind::Notice(lines) => {
+                for (i, line) in lines.iter().take(6).enumerate() {
+                    fb.draw_str_px(52, 103 + i * 11, line, t.fg, None);
+                }
+                fb.draw_str_px(52, 172, &self.hint("{E}:OK"), t.green, None);
+            }
             ConfirmKind::Recover => {
                 fb.draw_str_px(52, 103, "THE LAST SESSION ENDED WITHOUT", t.fg, None);
                 fb.draw_str_px(52, 114, "SAVING. ITS EDITS WERE KEPT.", t.fg, None);
@@ -370,7 +378,9 @@ impl UiState {
                 "↑↓:MOVE  ←→:AMOUNT  {O}:LATCH".to_string()
             }
             Screen::Perform => "↑↓:MOVE  ←→:AMOUNT  HOLD {E}:PLAY IT".to_string(),
-            Screen::Mixer => "{E}+{D}:LEVEL  {O}:MUTE  {S}+{O}:SOLO".to_string(),
+            Screen::Mixer if self.mixer_col >= TRACK_COUNT => "↑↓:MOVE  ←:TRACKS  {E}+{D}:CHANGE".to_string(),
+            Screen::Mixer if self.mixer_pan => "{E}+{D}:PAN (80=C)  ↑:LEVEL  {O}:MUTE  {S}+{O}:SOLO".to_string(),
+            Screen::Mixer => "{E}+{D}:LEVEL  ↓:PAN  {O}:MUTE  {S}+{O}:SOLO".to_string(),
             Screen::Table => "{O}+{D}:TABLE  {E}+{D}:EDIT  {S}+{O}:BLOCK".to_string(),
             Screen::Lab => self.lab_help(project).to_string(),
             Screen::Groove => "←→:GROOVE  {E}+{D}:TICKS".to_string(),
@@ -1243,12 +1253,13 @@ impl UiState {
         for tr in 0..TRACK_COUNT {
             let bx = 10 + tr * 24;
             let is_cur = self.mixer_col == tr;
+            let (on_level, on_pan) = (is_cur && !self.mixer_pan, is_cur && self.mixer_pan);
 
             // Segmented vertical level meter (16 blocks, bottom-up!)
             let vol_blocks = ((project.mixer.track_volume[tr] as usize) * 16) / 255;
             let pk_blocks = ((peaks[tr].clamp(0.0, 1.0) * 16.0).round() as usize).min(16);
             for b in 0..16 {
-                let by = 176 - b * 8;
+                let by = 164 - b * 8;
                 let col = if b < pk_blocks {
                     if b >= 13 { t.red } else { t.green }
                 } else if b < vol_blocks {
@@ -1261,10 +1272,22 @@ impl UiState {
 
             fb.draw_str_px(
                 bx + 1,
-                190,
+                175,
                 &format!("{:02X}", project.mixer.track_volume[tr]),
-                if is_cur { t.on_accent } else { t.fg },
-                if is_cur { Some(t.accent) } else { None },
+                if on_level { t.on_accent } else { t.fg },
+                if on_level { Some(t.accent) } else { None },
+            );
+
+            // Pan, as a mark between left and right
+            let pan = project.mixer.track_pan[tr];
+            fb.fill_rect(bx, 191, 15, 1, t.border_hi);
+            fb.fill_rect(bx + pan as usize * 13 / 255, 188, 2, 7, if on_pan { t.accent } else { t.cyan });
+            fb.draw_str_px(
+                bx + 1,
+                199,
+                &format!("{pan:02X}"),
+                if on_pan { t.on_accent } else { t.dim },
+                if on_pan { Some(t.accent) } else { None },
             );
             let flag = if project.mixer.track_muted[tr] {
                 "M"
@@ -1280,7 +1303,7 @@ impl UiState {
             } else {
                 t.dim
             };
-            fb.draw_str_px(bx + 1, 203, &format!("{}{}", tr + 1, flag), fcol, None);
+            fb.draw_str_px(bx + 1, 212, &format!("{}{}", tr + 1, flag), fcol, None);
         }
 
         // Right Split Pane: Master + Send FX Controls
@@ -1933,6 +1956,8 @@ impl UiState {
                     "UP "
                 } else if ent.is_dir {
                     "DIR"
+                } else if ent.is_module() {
+                    "MOD"
                 } else if is_proj {
                     "DTR"
                 } else {
@@ -1968,7 +1993,7 @@ impl UiState {
 
             if !has_wav {
                 let empty_msg = if is_proj {
-                    "NO .DTR PROJECTS HERE - ENTER A DIR"
+                    "NO .DTR OR .MOD SONGS HERE - ENTER A DIR"
                 } else {
                     "NO .WAV FILES HERE - ENTER A DIR"
                 };
@@ -1995,6 +2020,8 @@ impl UiState {
                 "PARENT FOLDER"
             } else if ent.is_dir {
                 "FOLDER ({E}/→ TO OPEN)"
+            } else if ent.is_module() {
+                "MODULE (PRESS {E} TO MAKE A SONG FROM IT)"
             } else if is_proj {
                 "PROJECT FILE (PRESS {E} TO LOAD)"
             } else {

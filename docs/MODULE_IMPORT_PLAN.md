@@ -1,6 +1,6 @@
 # Plan: importing .mod
 
-Status: step 1 is built. Steps 2 and 3 are not started.
+Status: all three steps are built, and imported songs work on the Brick.
 
 ## Goal
 Open a ProTracker `.mod` file from the file browser and get a normal, editable DomTracker song. It should be in time, in tune and clearly recognisable, with a report of anything that was dropped or approximated.
@@ -41,25 +41,27 @@ New code goes in `crates/domtracker-core/src/import/`:
 | --- | --- |
 | `module.rs` | Common structure: orders, patterns, instruments, samples |
 | `protracker.rs` | Reads `.mod` into it |
+| `flow.rs` | Finds the real playing order |
 | `convert.rs` | Turns it into a `Project` and a report |
+| `layout.rs` | Splits patterns into phrases, chains and song rows |
 
-- [ ] Write the parser by hand, with no new dependencies. Keep it separate from the converter, so other formats can be added later.
-- [ ] Treat every file as possibly damaged: check all lengths and offsets, cap allocations, and return errors instead of panicking.
-- [ ] Recognise files by their contents, not only their extension.
-- [ ] Write the part of the converter that splits patterns into phrases and chains and merges duplicates.
+- [x] Write the parser by hand, with no new dependencies. Keep it separate from the converter, so other formats can be added later.
+- [x] Treat every file as possibly damaged: check all lengths and offsets, cap allocations, and return errors instead of panicking.
+- [x] Recognise files by their contents, not only their extension. Files with 1 to 32 channels are read by their four-letter tag. The oldest ones, with 15 samples, have no tag and are refused.
+- [x] Write the part of the converter that splits patterns into phrases and chains and merges duplicates. It also ends short patterns early on every track and fills silent ones.
 - [x] Check real songs against DomTracker's limits. See [Limits check results](#limits-check-results).
 
 **Done when** the test MODs are read correctly, and truncated or corrupted files produce errors rather than crashes.
 
 ## Step 3: MOD import
-- [ ] Convert notes, samples and effects as described below.
-- [ ] Follow position jumps, pattern breaks and pattern loops to build the real playing order, and stop when the song starts repeating.
-- [ ] Show `.mod` files in the project browser.
-- [ ] Convert in memory, then write a new folder with `bundle_project`, which already saves a `.dtr` and its WAVs together. Never overwrite an existing folder.
-- [ ] Load the new song through the usual path, including the unsaved-changes check if there is one.
-- [ ] Show a short report on screen and save the full one as text beside the song.
-- [ ] Skip channels with no notes or effects. If more than 8 are left, refuse the import with an error such as `USES 12 CHANNELS, MAX IS 8`. Check this before writing any files.
-- [ ] If a song doesn't fit in another way, say which limit it hit and by how much. Don't import part of it.
+- [x] Convert notes, samples and effects as described below.
+- [x] Follow position jumps, pattern breaks and pattern loops to build the real playing order, and stop when the song starts repeating.
+- [x] Show `.mod` files in the project browser.
+- [x] Convert in memory, then write a new folder with `bundle_project`, which already saves a `.dtr` and its WAVs together. Never overwrite an existing folder.
+- [x] Load the new song through the usual path, including the unsaved-changes check if there is one.
+- [x] Show a short report on screen and save the full one as text beside the song.
+- [x] Skip channels with no notes, as an effect alone can't be heard. If more than 8 are left, refuse the import with an error such as `USES 12 CHANNELS, MAX IS 8`. Check this before writing any files.
+- [x] If a song doesn't fit in another way, say which limit it hit and by how much. Don't import part of it.
 
 **Done when** a varied set of MODs plays in time and in tune next to OpenMPT, survives saving and reloading, and works on the Brick.
 
@@ -72,11 +74,14 @@ New code goes in `crates/domtracker-core/src/import/`:
 | Order list | Song rows | 128 orders at most, but unrolled loops and jumps can add more |
 | 16 rows | Phrase | 255 at most, after merging duplicates |
 | Sample | Sampler instrument | 31 at most in a MOD, 128 in DomTracker |
-| Period 428 | MIDI note 60 | Give samples a rate of 8363 Hz |
+| Channel's side | Track pan on MIXER | So a sample used on both sides is still one instrument |
+| Period 428 | MIDI note 60 | Give samples a rate of 8287 Hz, as on a PAL Amiga. 8363 Hz is 16 cents sharp of OpenMPT |
 | Tempo (BPM) | Song BPM and `TMP` | Tick length is the same. DomTracker's minimum is 40, MOD's is 32 |
 | Speed (ticks per row) | Groove and `GRV` | One uniform groove per speed used |
 
-Chains can run out as well as phrases: 30 patterns of 8 channels is 240 chains before merging duplicates. Putting several patterns in one chain would help.
+Chains can run out as well as phrases: 30 patterns of 8 channels is 240 chains before merging duplicates. Each pattern gets its own song row, which is easiest to edit, unless the song only fits with several patterns to a chain.
+
+Silent phrases have a `HOP 10` on their last row. It changes nothing, but a blank phrase counts as unused, so the editor would offer it as a new one.
 
 Imported instruments need the filter off and an envelope that holds at full level. The defaults fade out.
 
@@ -90,14 +95,14 @@ Imported instruments need the filter off and an envelope that holds at full leve
 | `4xy` vibrato | `VIB` | Speed and depth need rescaling |
 | `8xx` pan | `PAN` | Direct |
 | `9xx` sample offset | `OFS` | Convert from 256-frame units to 1/256 of the sample. Long samples lose precision |
-| `Axy` volume slide | `VSL` | See below |
+| `Axy` volume slide | `VSL` | Direct |
 | `Bxx`, `Dxx`, `E6x` | None | Unrolled into the playing order |
 | `Cxx` volume | `VOL` | Rescale 0-64 to 0-255 |
 | `E9x` retrigger | `RET` | Direct |
 | `ECx` cut, `EDx` delay | `KIL`, `DEL` | Direct |
 | `Fxx` speed / tempo | `GRV` / `TMP` | See below |
 | `5xy`, `6xy` | Two effects | Uses two slots |
-| `E1x`, `E2x`, `EAx`, `EBx` fine slides | None | Work out volume changes and write `VOL`. Report pitch ones |
+| `E1x`, `E2x`, `EAx`, `EBx` fine slides | None | Work out volume changes and write `VOL`. Pitch ones become a `PSL` over the row |
 | `7xy` tremolo | None | Report |
 
 A row has three effect slots. If more are needed, keep timing first, then pitch, then volume, and report the rest.
@@ -107,8 +112,9 @@ A row has three effect slots. If more are needed, keep timing first, then pitch,
 - **Speed changes arrive a row late.** `GRV` affects the next row, but module speed changes affect the current one. Put it one row earlier, or change the engine.
 - **Speed is per track in DomTracker.** Every track needs the same `GRV` at the same moment, or they drift apart.
 - **Patterns cut short by a break or jump:** these need `HOP 10` on the last row of every track. Silent tracks need placeholder phrases of the same length.
-- **Volume slides:** one module step is about four `VSL` steps, so `VSL` can only match slides of up to 3. For faster ones, write a `VOL` on each row, or add a stronger slide effect.
+- **Volume slides:** `VSL` used to be four times weaker than a module's slide, so most were too slow to match. Its steps are now the same size, a 64th of full volume per tick.
 - **Volume resets:** a note with an instrument number returns to the sample's default volume. Use that as the instrument volume, keep note velocity at `7F`, and write `VOL` only when it differs.
+- **Samples without a note:** chiptunes change a held note's waveform by giving a new sample number alone. If both samples loop, start the note again with the new one. Report the rest.
 - **Song names:** the `.dtr` loader keeps only the first word, so replace spaces.
 - **Memory:** samples are held as stereo 32-bit floats, 8 times the size of 8-bit mono. Check large songs on the Brick.
 
@@ -123,6 +129,13 @@ A row has three effect slots. If more are needed, keep timing first, then pitch,
 - **Too Fast by Celcius** (`too fast.mod`): a must-have test song. 4 channels, 180 phrases, 20 instruments, and it fits.
 - **By ear:** compare a fixed list of real modules with OpenMPT.
 - **Don't commit downloaded modules** unless their licence allows it. Keep a list of names and sources instead.
+
+## Playback check results
+Each song's samples were swapped for sine waves, then every track was played alone here and in libopenmpt, OpenMPT's playback library, and compared every 10 ms.
+
+- All 29 songs that fit play the same rows in the same order, for the same length.
+- Over the first 20 seconds, pitch is within 5 cents at the median on all 116 tracks.
+- 106 of the 116 tracks differ in pitch or volume less than 2% of the time. The rest is mostly brief moments where a sample ends or a note changes.
 
 ## Limits check results
 Run on 60 songs from Modland, 30 of each format, spread evenly across file sizes, plus Too Fast. A throwaway script followed each song's playing order, resolved effect memory, put speed changes on every track and merged duplicate phrases and chains.
@@ -211,8 +224,8 @@ These counts are estimates. They leave out extra phrases from volume slide worka
 
 ## Open questions
 1. If a song is slightly over the phrase limit, should the app offer to import only the first part?
-2. Should MOD's hard left/right panning be kept, or narrowed for headphones?
-3. Is a stronger volume slide effect worth adding for everyone, or only worth working around in the importer?
+2. Should MOD's hard left/right panning be kept, or narrowed for headphones? Narrowed to halfway for now.
+3. ~~Is a stronger volume slide effect worth adding?~~ `VSL` itself was made stronger, as no songs relied on it.
 
 ## Later
 Let requests decide:
