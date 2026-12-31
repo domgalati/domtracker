@@ -134,7 +134,8 @@ pub struct TrackPlayhead {
     pub fx: Option<LiveFx>,
     /// Where the track would be without the bend. Same as the playhead when it isn't bent.
     pub ghost: StepPos,
-    /// Song row whose cell takes over this track on the next bar. An empty cell stops it.
+    /// Song row whose cell takes over this track on the next bar. An empty cell stops it,
+    /// and so does the playing cell if it was toggled off.
     pub queued: Option<usize>,
 }
 
@@ -262,11 +263,12 @@ struct PerformTrack {
     rejoining: bool,
 }
 
-/// A cell of the song waiting to take over its track.
+/// A cell of the song waiting to take over its track, or to stop it.
 #[derive(Debug, Clone, Copy)]
 struct Launch {
     at: u64,
     song_row: usize,
+    stop: bool,
 }
 
 pub struct Sequencer {
@@ -422,12 +424,18 @@ impl Sequencer {
         self.process_tick(project, out);
     }
 
+    /// The phrase a song cell starts with, or `EMPTY_U8` if it has nothing to play.
+    fn cell_phrase(project: &Project, t: usize, row: usize) -> u8 {
+        let chain = project.song[row][t] as usize;
+        project.chains.get(chain).map_or(EMPTY_U8, |c| c.rows[0].phrase)
+    }
+
     /// Puts a track at the start of a song cell, or leaves it stopped if there is nothing to play.
     fn load_cell(&mut self, project: &Project, t: usize, row: usize) {
         self.tracks[t] = TrackRuntime::default();
         let row = row.min(SONG_ROWS - 1);
         let chain = project.song[row][t];
-        let phrase = project.chains.get(chain as usize).map_or(EMPTY_U8, |c| c.rows[0].phrase);
+        let phrase = Self::cell_phrase(project, t, row);
         if phrase == EMPTY_U8 {
             return;
         }
@@ -446,8 +454,31 @@ impl Sequencer {
         let at = (self.global_tick / TICKS_PER_BAR + 1) * TICKS_PER_BAR;
         for t in (0..TRACK_COUNT).filter(|t| mask & (1 << t) != 0) {
             let wanted = self.tracks[t].head.active || project.song[song_row][t] != EMPTY_U8;
-            self.launches[t] = wanted.then_some(Launch { at, song_row });
+            self.launches[t] = wanted.then_some(Launch { at, song_row, stop: false });
         }
+    }
+
+    /// If every cell of this song row on the tracks in `mask` is playing, stops them on the next
+    /// bar, or lets them play on if they were all about to stop. Returns whether they were playing.
+    pub fn toggle_stop(&mut self, project: &Project, song_row: usize, mask: u8) -> bool {
+        if !matches!(self.mode, PlayMode::Song | PlayMode::Live) {
+            return false;
+        }
+        let (mut playing, mut stopping) = (0u8, true);
+        for t in (0..TRACK_COUNT).filter(|t| mask & (1 << t) != 0) {
+            let head = &self.tracks[t].head;
+            if head.active && head.song_row == song_row {
+                playing |= 1 << t;
+                stopping &= self.launches[t].is_some_and(|l| l.stop);
+            } else if Self::cell_phrase(project, t, song_row) != EMPTY_U8 {
+                return false;
+            }
+        }
+        let at = (self.global_tick / TICKS_PER_BAR + 1) * TICKS_PER_BAR;
+        for t in (0..TRACK_COUNT).filter(|t| playing & (1 << t) != 0) {
+            self.launches[t] = (!stopping).then_some(Launch { at, song_row, stop: true });
+        }
+        playing != 0
     }
 
     /// Switches between looping cells and playing down the song, without interrupting anything.
@@ -467,7 +498,11 @@ impl Sequencer {
         let old = std::mem::take(&mut self.perform[t]);
         let heard = old.bent.map_or(old.sounding, |b| b.sounding);
         heard.with(old.over).morph_into(&Sounding::default(), t, out);
-        self.load_cell(project, t, launch.song_row);
+        if launch.stop {
+            self.tracks[t] = TrackRuntime::default();
+        } else {
+            self.load_cell(project, t, launch.song_row);
+        }
         let head = &self.tracks[t].head;
         if head.active {
             self.perform[t].trail = StepPos::of(head).initial_trail(project);

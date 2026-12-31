@@ -65,8 +65,9 @@ Adjusting everything changes instrument numbers too, so select just the note col
 ### LIVE mode: launch chains like clips
 On the `SONG` screen, `Select + Left` (keyboard: `Shift + Left`) switches between SONG and LIVE. In LIVE mode every cell is a clip and every row is a scene. Editing works as usual, and only what `Play` does here changes:
 
-* **`Play`**: Launch the chain under the cursor. It takes over its track on the next bar and loops until you launch something else there. On an empty cell, stop the track.
-* **`Shift + Play`**: Launch the whole row. Empty cells stop their tracks.
+* **`Play`**: Launch the chain under the cursor. It takes over its track on the next bar and loops until you launch something else there. If that chain is already playing, stop it on the next bar; press again before then to keep it going. On an empty cell, stop the track.
+* **`Play` on a row number**: Launch the whole row, or stop it on the next bar if all of it is already playing. The row numbers are one step left of track 1, and only in LIVE mode. Nothing can be edited there.
+* **`Shift + Play`**: Launch the whole row from any track, restarting any of its chains that are already playing. Empty cells stop their tracks.
 * **`Audition + Play`**: Stop everything.
 
 Queued cells blink until the bar. If nothing is playing, a launch starts straight away. Launching ends any PERFORM move on that track, and moves made afterwards play on the clip and drop back into it.

@@ -702,6 +702,55 @@ mod tests {
     }
 
     #[test]
+    fn toggling_a_playing_clip_stops_it_on_the_bar() {
+        let (p, mut seq) = clip_song();
+        assert!(!seq.toggle_stop(&p, 0, 1), "nothing is playing yet");
+        seq.start_live(&p, 0, 0b11, &mut Vec::new());
+        assert!(!seq.toggle_stop(&p, 1, 1), "another cell of the track isn't playing");
+        run_steps(&mut seq, &p, 5);
+        assert!(seq.toggle_stop(&p, 0, 1));
+        assert_eq!(seq.playhead(0).queued, Some(0));
+        run_steps(&mut seq, &p, 10);
+        assert!(seq.playhead(0).active, "plays to the end of the bar");
+        let ev = run_steps(&mut seq, &p, 1);
+        assert!(ev.contains(&SeqEvent::NoteOff { track: 0 }));
+        assert_eq!((seq.playhead(0).active, seq.playhead(0).queued), (false, None));
+        assert!(seq.playhead(1).active, "other tracks play on");
+
+        // Toggling again before the bar takes it back; launching another cell replaces it
+        assert!(seq.toggle_stop(&p, 0, 0b10) && seq.toggle_stop(&p, 0, 0b10));
+        assert_eq!(seq.playhead(1).queued, None);
+        run_steps(&mut seq, &p, 16);
+        assert!(seq.playhead(1).active);
+        seq.launch(&p, 0, 1);
+        run_steps(&mut seq, &p, 16);
+        seq.toggle_stop(&p, 0, 1);
+        seq.launch(&p, 1, 1);
+        run_steps(&mut seq, &p, 16);
+        assert_eq!((seq.playhead(0).active, seq.playhead(0).phrase), (true, 0xA1));
+    }
+
+    #[test]
+    fn toggling_a_row_stops_it_only_once_all_of_it_plays() {
+        let (mut p, mut seq) = clip_song();
+        p.song[0][2] = 9; // a chain with nothing in it never plays, so it can't hold the row back
+        p.song[1][3] = 1;
+        seq.start_live(&p, 0, 1, &mut Vec::new());
+        assert!(!seq.toggle_stop(&p, 0, 0xFF), "track 2 isn't playing yet");
+        seq.launch(&p, 0, 0b10);
+        seq.launch(&p, 1, 0b1000);
+        run_steps(&mut seq, &p, 16);
+        assert!(seq.toggle_stop(&p, 0, 0xFF) && seq.toggle_stop(&p, 0, 0xFF));
+        assert!((0..TRACK_COUNT).all(|t| seq.playhead(t).queued.is_none()), "taken back");
+        // Tracks already about to stop still do
+        assert!(seq.toggle_stop(&p, 0, 1) && seq.toggle_stop(&p, 0, 0xFF));
+        run_steps(&mut seq, &p, 16);
+        let active: [bool; 4] = std::array::from_fn(|t| seq.playhead(t).active);
+        assert_eq!(active, [false, false, false, true], "clips from other rows play on");
+        assert!(!seq.toggle_stop(&p, 0, 0xFF), "nothing left to stop");
+    }
+
+    #[test]
     fn leaving_live_mode_plays_on_down_the_song() {
         let (p, mut seq) = clip_song();
         seq.start_live(&p, 1, 1, &mut Vec::new());

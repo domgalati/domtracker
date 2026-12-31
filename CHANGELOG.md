@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Controls
+- In LIVE mode, `Play` on a chain that's already playing stops it on the next bar, instead of restarting it.
+- In LIVE mode, move left from track 1 onto the row numbers. `Play` there launches the whole row, or stops it.
+
 ## 0.9.0-beta.5
 
 Open `.mod` files and edit them as DomTracker songs.
