@@ -191,6 +191,11 @@ mod tests {
 
     // Plucks are bursts of noise, different every time, so the limits below leave room for luck
 
+    /// The average of `count` goes, for comparing plucks when one alone could be three times another.
+    fn average(count: usize, measure: impl Fn() -> f32) -> f32 {
+        (0..count).map(|_| measure()).sum::<f32>() / count as f32
+    }
+
     #[test]
     fn every_model_is_balanced_and_no_louder_than_the_others() {
         for model in 0..3 {
@@ -234,7 +239,7 @@ mod tests {
             };
             let dark = |p: &mut Project| (p.instruments[0].color, p.instruments[0].damp) = (0x30, 0xD0);
             // Struck twice at one pitch, against moving everything that's ringing to another
-            let [same, moved] = [60, 55].map(|n| jump(&play(model, &[(0, 60), (4, n)], 1.0, dark), 0.45, 0.9));
+            let [same, moved] = [60, 55].map(|n| average(8, || jump(&play(model, &[(0, 60), (4, n)], 0.9, dark), 0.45, 0.9)));
             println!("click test, model {model}: {same} then {moved}");
             assert!(moved < same * 2.5, "model {model}: {moved} against {same}");
         }
@@ -256,9 +261,11 @@ mod tests {
 
     #[test]
     fn changing_model_starts_it_afresh() {
-        let plain = play(1, &[(0, 60)], 0.5, |_| {});
-        let by_effect = play(0, &[(0, 60)], 0.5, |p| p.phrases[0].rows[0].fx[0] = FxSlot::new(FxCmd::Shp, 1));
-        let (a, b) = (rms(&plain, 0.0, 0.5, 0), rms(&by_effect, 0.0, 0.5, 0));
+        let loudness = |model: u8, edit: fn(&mut Project)| {
+            average(16, || rms(&play(model, &[(0, 60)], 0.5, edit), 0.0, 0.5, 0))
+        };
+        let a = loudness(1, |_| {});
+        let b = loudness(0, |p| p.phrases[0].rows[0].fx[0] = FxSlot::new(FxCmd::Shp, 1));
         assert!(a / b > 0.4 && a / b < 2.5, "SHP 01 plays the string: {a} and {b}");
     }
 }
