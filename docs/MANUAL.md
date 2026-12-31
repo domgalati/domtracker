@@ -96,6 +96,7 @@ The effects are ordinary Roller commands, so you can write the same sound into a
 | `GATE` | Chop into pulses | `1/8` `GAT 28`, `1/16` `GAT 48`, `1/32` `GAT 88`, `1/64` `GAT C8` |
 | `CRUSH` | Bitcrush | `LOW` `CRU 64`, `MID` `CRU A8`, `HIGH` `CRU DC` |
 | `LP SWEEP` | Close a lowpass filter over this many beats, then open it and start again | `1/2BT` `LPS C4`, `1 BT` `LPS C7`, `2 BT` `LPS CB`, `4 BT` `LPS CF` |
+| `COMB` | Ring at a note, like a plucked string or a metal tube. Changing the note while it plays slides to it | `C-2` to `C-5` in semitones: `C-2` `CMB 24`, `C-3` `CMB 30`, `C-4` `CMB 3C`, `C-5` `CMB 48` |
 | `ECHO` | Throw the track into the echo; the tail rings on | `LOW` `EHT 60`, `MID` `EHT C0`, `HIGH` `EHT FF` |
 | `REVERB` | Throw the track into the reverb; the tail rings on | `LOW` `RVT 60`, `MID` `RVT C0`, `HIGH` `RVT FF` |
 
@@ -461,7 +462,8 @@ Some effects go both ways from a center of `80`: higher values go up and lower o
 | `CRU` | `XY` | BITCRUSH X:BITS Y:RATE (00=OFF) |
 | `DRV` | `XY` | DISTORT PEDAL X:GAIN Y:TONE (00=OFF) |
 | `JET` | `XY` | JET FLANGER X:RATE Y:FB (00=OFF) |
-| `CMB` | `XY` | COMB FILTER X:PITCH Y:FB (00=OFF) |
+| `CMB` | `XX` | COMB FILTER NOTE (00=OFF) |
+| `CMF` | `XX` | COMB FEEDBACK (00=NORMAL) |
 | `RNG` | `XY` | RING MOD X:FREQ Y:DRIFT (00=OFF) |
 | `DET` | `XY` | DETUNE SPREAD X:CENTS Y:WID (00=OFF) |
 | `SHF` | `XY` | PITCH SHIFT X:INT Y:MIX (00=OFF) |
@@ -474,6 +476,8 @@ Some effects go both ways from a center of `80`: higher values go up and lower o
 | `EHT` | `XX` | ECHO THROW SEND (00=RELEASE) |
 | `RVT` | `XX` | REVERB THROW SEND (00=RELEASE) |
 | `FXO` | `00` | CLEAR ALL ROLLER FX ON TRACK |
+
+`CMB` tunes the comb filter to a note, so you can play melodies on it: each step with a `CMB` slides it to that note, and `CMB 00` switches it off. On its value, a big step is an octave, and the panel beside the phrase names the note. The note is always the one you set, whatever the chain transposes. `CMF` sets how long it rings, and lasts until `CMF 00` or `FXO`. It also changes `COMB` on PERFORM.
 
 ## Command line
 ```text

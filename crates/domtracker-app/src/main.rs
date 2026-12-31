@@ -649,6 +649,17 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
         (u.phrase_row, u.phrase_col, u.song_track) = (12, 6, 3);
         u.dirty = true;
     })?;
+    let comb = |u: &mut UiState, p: &mut Project| {
+        (u.screen, u.phrase_id) = (Screen::Phrase, 5);
+        (u.phrase_row, u.phrase_col, u.song_track) = (12, 6, 3);
+        p.phrases[5].rows[12].fx[1] = domtracker_core::fx::FxSlot::new(domtracker_core::fx::FxCmd::Cmb, 0x3D);
+    };
+    shot("phrase_comb", &|u, p| comb(u, p))?;
+    shot("phrase_comb_picker", &|u, p| {
+        comb(u, p);
+        u.phrase_col = 5;
+        u.set_button(Button::Edit, true, p);
+    })?;
     shot("inst_synth", &|u, _| (u.screen, u.inst_row) = (Screen::Instrument, 11))?;
     shot("inst_pad", &|u, p| {
         (u.screen, u.inst_row) = (Screen::Instrument, 9);

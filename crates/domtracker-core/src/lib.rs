@@ -207,6 +207,19 @@ mod tests {
         assert!(super::fx::FxCategory::ALL.iter().all(|&g| FxCmd::in_category(g).len() <= 13));
     }
 
+    #[test]
+    fn the_combs_values_are_notes() {
+        assert_eq!(FxCmd::Cmb.note_name(60).as_deref(), Some("C-4"));
+        assert_eq!((FxCmd::Cmb.note_name(0), FxCmd::Cmf.note_name(60)), (None, None));
+        assert_eq!(FxCmd::Cmb.step_val(60, true, true), 72);
+        assert_eq!(FxCmd::Cmb.step_val(0x7F, true, false), 0x7F);
+        assert_eq!(FxCmd::Cut.step_val(0x20, false, true), 0x10);
+        let comb = super::perform::FxMove::ALL.iter().find(|m| m.cmd == FxCmd::Cmb).unwrap();
+        for &(name, val) in comb.amounts {
+            assert_eq!(FxCmd::Cmb.note_name(val).as_deref(), Some(name));
+        }
+    }
+
     /// Up and down were once separate commands; songs saved with them must still open.
     #[test]
     fn old_up_and_down_effects_load_as_the_centered_ones() {

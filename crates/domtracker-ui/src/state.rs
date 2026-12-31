@@ -1685,8 +1685,7 @@ impl UiState {
                     }
                     4 | 6 | 8 => {
                         let fi = (self.phrase_col - 3) / 2;
-                        let next = (row.fx[fi].val as i32 + step).clamp(0, 255) as u8;
-                        row.fx[fi].val = next;
+                        row.fx[fi].val = row.fx[fi].cmd.step_val(row.fx[fi].val, sign > 0, coarse);
                         let slot = row.fx[fi];
                         self.remember_fx(slot);
                     }
@@ -1808,7 +1807,7 @@ impl UiState {
                     }
                     3 | 5 | 7 => {
                         let fi = (self.table_col - 2) / 2;
-                        row.fx[fi].val = (row.fx[fi].val as i32 + step).clamp(0, 255) as u8;
+                        row.fx[fi].val = row.fx[fi].cmd.step_val(row.fx[fi].val, sign > 0, coarse);
                         let slot = row.fx[fi];
                         self.remember_fx(slot);
                     }
