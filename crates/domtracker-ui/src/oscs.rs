@@ -56,6 +56,24 @@ impl UiState {
         }
     }
 
+    pub(crate) fn osc_clear_label(at: usize) -> Option<&'static str> {
+        if at >= FM_ROW {
+            return Some("FM OFF");
+        }
+        [None, Some("SILENCE"), Some("RESET"), Some("RESET")][at % ROWS_EACH]
+    }
+
+    /// What the D-pad does while Edit is held.
+    pub(crate) fn osc_edit_help(at: usize) -> &'static str {
+        match at % ROWS_EACH {
+            _ if at >= FM_ROW => "←→:+-1  ↑↓:+-16",
+            0 => "{D}:CHANGE",
+            1 => "←→:+-1  ↑↓:+-16",
+            2 => "←→:SEMITONE  ↑↓:OCTAVE",
+            _ => "←→:+-1  ↑↓:+-10",
+        }
+    }
+
     /// Silences an oscillator from its LEVEL row, puts it back in tune, or turns FM off.
     pub(crate) fn osc_clear(inst: &mut Instrument, at: usize) {
         if at >= FM_ROW {

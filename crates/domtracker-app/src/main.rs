@@ -829,6 +829,15 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
         tap(u, p, &[Button::Shift, Button::Opt]);
         tap(u, p, &[Button::Opt]);
     })?;
+    shot("held_shift_keys", &|u, p| {
+        (u.pad_hints, u.screen) = (false, Screen::Phrase);
+        u.set_button(Button::Shift, true, p);
+        u.map_peek = Some(999);
+    })?;
+    shot("held_edit", &|u, p| {
+        u.screen = Screen::Phrase;
+        u.set_button(Button::Edit, true, p);
+    })?;
     shot("rendering", &|u, _| {
         u.screen = Screen::Project;
         u.project_sub = ProjectSubView::RenderView;

@@ -403,11 +403,37 @@ impl UiState {
         self.selection = None;
         self.set_grid_cursor(r0, c0);
         self.set_status(format!(
-            "{} {}X{} - {{A}}+{{O}}:PASTE",
+            "{} {}X{}",
             if cut { "CUT" } else { "COPIED" },
             r1 - r0 + 1,
             c1 - c0 + 1
         ));
+    }
+
+    /// What another Shift+Opt will do to the block. `None` if there isn't one.
+    pub(crate) fn next_selection(&self) -> Option<&'static str> {
+        let (rows, cols) = self.grid_dims()?;
+        let (top, left, bottom, right) = self.selection_rect()?;
+        Some(if (top, bottom) != (0, rows - 1) {
+            "WHOLE COLUMN"
+        } else if (left, right) != (0, cols - 1) {
+            "SELECT ALL"
+        } else {
+            "CANCEL"
+        })
+    }
+
+    /// Whether the clipboard has something that would go in here.
+    pub(crate) fn can_paste(&self, project: &Project) -> bool {
+        let Some(&first) = self.clipboard.cells.first().and_then(|r| r.first()) else { return false };
+        if self.grid_dims().is_none() || self.on_song_row() {
+            return false;
+        }
+        let (row, col) = self.selection_rect().map_or(self.grid_cursor(), |(top, left, ..)| (top, left));
+        let here = self.read_cell(project, row, col);
+        self.clipboard.screen == Some(self.screen)
+            || here.same_kind(first)
+            || matches!((here, first), (Cell::FxVal(_), Cell::FxCmd(_)))
     }
 
     pub(crate) fn paste(&mut self, project: &mut Project) {

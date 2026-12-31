@@ -1,6 +1,7 @@
 pub mod edit;
 pub mod font;
 pub mod framebuffer;
+mod hints;
 pub mod lab;
 pub mod peaks;
 mod loops;
@@ -573,8 +574,11 @@ mod tests {
     #[test]
     fn help_lines_fit_the_screen_on_every_device() {
         use crate::state::ProjectSubView as Sub;
-        let p = create_demo_project(44100);
-        let mut ui = UiState::default();
+        let mut p = create_demo_project(44100);
+        let mut ui = phrase_ui(0, 0, 0);
+        // With something to paste, as that adds to the hints
+        tap(&mut ui, &mut p, &[Button::Shift, Button::Opt]);
+        tap(&mut ui, &mut p, &[Button::Opt]);
         let check = |ui: &mut UiState| {
             for (pad, dirs) in [(true, "DPAD"), (false, "ARROWS")] {
                 ui.pad_hints = pad;
@@ -582,6 +586,20 @@ mod tests {
                 assert!(help.chars().count() <= 52, "too long: {help}");
                 assert!(!help.contains('{'), "unknown button in: {help}");
                 assert_eq!(ui.hint("{D}"), dirs);
+                // Every combination of held buttons
+                for bits in 1..32u8 {
+                    let on = |i: u8| bits & (1 << i) != 0;
+                    let h = &mut ui.held;
+                    (h.edit, h.opt, h.shift, h.alt, h.select) = (on(0), on(1), on(2), on(3), on(4));
+                    ui.perform.held = on(0) as u8;
+                    if let Some((buttons, help)) = ui.held_help(&p) {
+                        let line = format!("{} {}", ui.hint(buttons), ui.hint(&help));
+                        assert!(line.chars().count() <= 52, "too long: {line}");
+                        assert!(!line.contains('{'), "unknown button in: {line}");
+                    }
+                }
+                ui.held = Default::default();
+                ui.perform.held = 0;
             }
         };
         use Screen::*;
@@ -620,6 +638,78 @@ mod tests {
         for sub in [Sub::Main, Sub::NameEdit, Sub::ThemeView, Sub::RenderView, Sub::TimeStats] {
             ui.project_sub = sub;
             check(&mut ui);
+        }
+    }
+
+    #[test]
+    fn the_bottom_row_says_what_a_held_button_does() {
+        let mut p = create_demo_project(44100);
+        let mut ui = phrase_ui(0, 0, 0);
+        ui.pad_hints = true;
+        let line = |ui: &UiState, p: &domtracker_core::model::Project| match ui.held_help(p) {
+            Some((buttons, help)) => format!("{} {}", ui.hint(buttons), ui.hint(&help)),
+            None => ui.hint(&ui.context_help(p)),
+        };
+        let idle = line(&ui, &p);
+        assert!(idle.contains("L1+B:BLOCK"), "{idle}");
+        for (btn, want) in [
+            (Button::Edit, "A+ ←→:SEMITONE  ↑↓:OCTAVE  B:CLEAR"),
+            (Button::Opt, "B+ ←→:TRACK  ↑↓:PHRASE  A:CLEAR"),
+            (Button::Shift, "L1+ DPAD:SCREEN  B:BLOCK  START:SONG"),
+            (Button::Alt, "R1+ A:UNDO  L1+A:REDO"),
+            (Button::Select, "SELECT+ DPAD:SCREEN"),
+        ] {
+            ui.set_button(btn, true, &mut p);
+            assert_eq!(line(&ui, &p), want);
+            ui.set_button(btn, false, &mut p);
+            assert_eq!(line(&ui, &p), idle);
+        }
+
+        // Selecting a block shows how to paste over it, and holding a button what that does to it
+        tap(&mut ui, &mut p, &[Button::Shift, Button::Opt]);
+        assert_eq!(line(&ui, &p), "B:COPY  B+A:CUT  R1+B:PASTE  L1+B:MORE");
+        ui.set_button(Button::Shift, true, &mut p);
+        assert!(line(&ui, &p).contains("B:WHOLE COLUMN"));
+        ui.set_button(Button::Shift, false, &mut p);
+        ui.set_button(Button::Opt, true, &mut p);
+        assert_eq!(line(&ui, &p), "B+ RELEASE:COPY  A:CUT");
+        ui.set_button(Button::Opt, false, &mut p);
+
+        // Once copied, the message leaves pasting to the bottom row, wherever the block can go
+        assert_eq!(ui.status_msg, "COPIED 1X1");
+        assert!(line(&ui, &p).contains("R1+B:PASTE"));
+        ui.set_button(Button::Alt, true, &mut p);
+        assert!(line(&ui, &p).contains("B:PASTE"));
+        ui.set_button(Button::Alt, false, &mut p);
+        ui.screen = Screen::Song;
+        assert!(!line(&ui, &p).contains("PASTE"), "notes don't go in the song");
+
+        // The LAB's second page changes how a slice plays, not where it is
+        (ui.screen, ui.inst_id, ui.held.shift) = (Screen::Lab, 3, true);
+        for (row, splits) in [(LabRow::Slice, true), (LabRow::Pitch, false)] {
+            ui.lab.row = row;
+            assert_eq!(line(&ui, &p).contains("A:SPLIT"), splits);
+        }
+        (ui.held.shift, ui.held.edit) = (false, true);
+        assert_eq!(line(&ui, &p), "A+ ←→:SEMITONE  ↑↓:OCTAVE  B:RESET");
+
+        // FM is below the oscillators, and isn't laid out like them
+        (ui.screen, ui.inst_id) = (Screen::Instrument, 5);
+        p.instruments[5].kind = InstrumentKind::Analog;
+        for row in [12, 13] {
+            ui.inst_page = InstPage::Osc(row);
+            assert_eq!(line(&ui, &p), "A+ ←→:+-1  ↑↓:+-16  B:FM OFF");
+        }
+
+        // CMB's value is a note
+        (ui.screen, ui.phrase_col, ui.table_col) = (Screen::Phrase, 4, 3);
+        for (cmd, want) in [(FxCmd::Cut, "↑↓:+-16"), (FxCmd::Cmb, "↑↓:OCTAVE")] {
+            p.phrases[ui.phrase_id as usize].rows[ui.phrase_row].fx[0].cmd = cmd;
+            p.tables[ui.table_id as usize].rows[ui.table_row].fx[0].cmd = cmd;
+            for screen in [Screen::Phrase, Screen::Table] {
+                ui.screen = screen;
+                assert!(line(&ui, &p).contains(want), "{}", line(&ui, &p));
+            }
         }
     }
 

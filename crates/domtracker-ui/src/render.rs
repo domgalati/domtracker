@@ -185,25 +185,26 @@ impl UiState {
             Screen::Lab => self.render_lab(fb, project, &t),
         }
 
-        // 3. Controls (y = 227..239). Nothing else goes here: messages show in the header
-        fb.fill_rect(0, 227, FB_W, 1, t.border);
-        fb.fill_rect(0, 228, FB_W, 12, t.bg);
-        let help = if self.fx_picker.open {
-            "←→:GROUP  ↑↓:EFFECT  RELEASE {E}:APPLY  {O}:CLEAR".to_string()
-        } else {
-            self.context_help(project)
-        };
-        fb.draw_str_px(7, 230, &self.hint(&help), t.dim, None);
-
-        // 4. The effect picker, beside the slot being edited
+        // 3. The effect picker beside the slot being edited, or the screen map while Select (or
+        // Shift on a keyboard) is held
         if self.fx_picker.open {
             self.render_fx_picker(fb, project, &t);
-            return;
+        } else if self.map_visible() {
+            self.render_map(fb, any_bent, &t);
         }
 
-        // 5. Screen map while Select (or Shift on a keyboard) is held
-        if self.map_visible() {
-            self.render_map(fb, any_bent, &t);
+        // 4. Controls (y = 227..239), clear of the map's shade. Nothing else goes here: messages
+        // show in the header
+        fb.fill_rect(0, 227, FB_W, 1, t.border);
+        fb.fill_rect(0, 228, FB_W, 12, t.bg);
+        if let Some((buttons, help)) = self.held_help(project) {
+            // Brighter, to stand out as being about the held button
+            let buttons = self.hint(buttons);
+            fb.draw_str_px(7, 230, &buttons, t.accent, None);
+            let x = if buttons.is_empty() { 7 } else { 7 + (buttons.chars().count() + 1) * 6 };
+            fb.draw_str_px(x, 230, &self.hint(&help), t.fg, None);
+        } else {
+            fb.draw_str_px(7, 230, &self.hint(&self.context_help(project)), t.dim, None);
         }
     }
 
@@ -339,21 +340,24 @@ impl UiState {
     /// The controls for the cursor position, and only those. At most 52 characters fit.
     pub(crate) fn context_help(&self, project: &Project) -> String {
         if self.selection.is_some() {
-            return "{E}+{D}:ADJUST  {O}:COPY  {O}+{E}:CUT  {S}+{O}:MORE".to_string();
+            return "{O}:COPY  {O}+{E}:CUT  {A}+{O}:PASTE  {S}+{O}:MORE".to_string();
         }
+        // Once there is something to paste, that matters more than how to select a block, which
+        // holding Shift still shows
+        let block = if self.can_paste(project) { "{A}+{O}:PASTE" } else { "{S}+{O}:BLOCK" };
         match self.screen {
             Screen::Phrase => {
                 let row = project.phrases[self.phrase_id as usize].rows[self.phrase_row];
                 if matches!(self.phrase_col, 3 | 5 | 7) {
                     if row.fx[(self.phrase_col - 3) / 2].cmd == FxCmd::None {
-                        return "HOLD {E}:CHOOSE EFFECT  {S}+{O}:BLOCK".to_string();
+                        return format!("HOLD {{E}}:CHOOSE EFFECT  {block}");
                     }
-                    return "HOLD {E}:CHANGE EFFECT  {O}+{E}:CLEAR  {S}+{O}:BLOCK".to_string();
+                    return format!("HOLD {{E}}:CHANGE EFFECT  {{O}}+{{E}}:CLEAR  {block}");
                 }
                 if self.phrase_col == 0 {
-                    return "{E}+{D}:NOTE  {O}+{E}:CLEAR/OFF  {S}+{O}:BLOCK".to_string();
+                    return format!("{{E}}+{{D}}:NOTE  {{O}}+{{E}}:CLEAR/OFF  {block}");
                 }
-                "{E}+{D}:EDIT  {O}+{E}:CLEAR  {S}+{O}:BLOCK".to_string()
+                format!("{{E}}+{{D}}:EDIT  {{O}}+{{E}}:CLEAR  {block}")
             }
             Screen::Instrument => {
                 let inst = &project.instruments[self.inst_id as usize];
@@ -381,13 +385,13 @@ impl UiState {
             Screen::Mixer if self.mixer_col >= TRACK_COUNT => "↑↓:MOVE  ←:TRACKS  {E}+{D}:CHANGE".to_string(),
             Screen::Mixer if self.mixer_pan => "{E}+{D}:PAN (80=C)  ↑:LEVEL  {O}:MUTE  {S}+{O}:SOLO".to_string(),
             Screen::Mixer => "{E}+{D}:LEVEL  ↓:PAN  {O}:MUTE  {S}+{O}:SOLO".to_string(),
-            Screen::Table => "{O}+{D}:TABLE  {E}+{D}:EDIT  {S}+{O}:BLOCK".to_string(),
+            Screen::Table => format!("{{O}}+{{D}}:TABLE  {{E}}+{{D}}:EDIT  {block}"),
             Screen::Lab => self.lab_help(project).to_string(),
             Screen::Groove => "←→:GROOVE  {E}+{D}:TICKS".to_string(),
-            Screen::Chain => "{O}+{D}:TRACK/ROW  {E}+{D}:EDIT  {S}+{O}:BLOCK".to_string(),
+            Screen::Chain => format!("{{O}}+{{D}}:TRACK/ROW  {{E}}+{{D}}:EDIT  {block}"),
             Screen::Song if self.on_song_row() => "{P}:LAUNCH/STOP ROW  {A}+{P}:STOP ALL".to_string(),
             Screen::Song if self.live => "{P}:LAUNCH  {S}+{P}:ROW  {A}+{P}:STOP ALL".to_string(),
-            Screen::Song => "{E}+{D}:EDIT  {S}+{O}:BLOCK  {M}+←:LIVE MODE".to_string(),
+            Screen::Song => format!("{{E}}+{{D}}:EDIT  {block}  {{M}}+←:LIVE MODE"),
             Screen::Project => match self.project_sub {
                 ProjectSubView::Main => "{E}+{D}:EDIT  {E}:OPEN/RUN  HOLD {M}:MAP",
                 ProjectSubView::NameEdit => "↑↓:CHAR  ←→:POS  {A}:DEL  {E}:OK  {O}:BACK",
@@ -2059,6 +2063,12 @@ impl UiState {
             fb.draw_str_px(7, 204, &self.hint(kind_lbl), if ent.is_dir { t.accent } else { t.green }, None);
             let short: String = ent.name.chars().take(50).collect();
             fb.draw_str_px(7, 215, &short, t.fg, None);
+        }
+        if self.held.shift {
+            fb.draw_str_px(7, 228, &self.hint("{S}+"), t.accent, None);
+            let x = 7 + self.hint("{S}+ ").chars().count() * 6;
+            fb.draw_str_px(x, 228, "↑↓:JUMP 8 FILES", t.fg, None);
+            return;
         }
         fb.draw_str_px(7, 228, &self.hint(if is_proj {
             "↑↓:MOVE  ←:UP  {E}:LOAD  {O}:BACK"
