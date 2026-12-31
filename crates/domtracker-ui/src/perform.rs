@@ -235,7 +235,7 @@ impl UiState {
         fb.fill_rect(214, 39, 94, 1, t.border);
         for row in 0..MOVES {
             // Bends and effects are separate layers, so leave a gap between them
-            let y = 44 + row * 11 + if row >= FIRST_FX { 4 } else { 0 };
+            let y = 44 + row * 10 + if row >= FIRST_FX { 4 } else { 0 };
             let (name, amount) = match self.perform.at(row) {
                 Move::Bend(Bend::Reverse) => ("REVERSE", String::new()),
                 Move::Bend(bend) => ("LOOP", bend.amount()),
