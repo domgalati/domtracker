@@ -11,6 +11,8 @@
 - In LIVE mode, `Play` on a chain that's already playing stops it on the next bar, instead of restarting it.
 - In LIVE mode, move left from track 1 onto the row numbers. `Play` there launches the whole row, or stops it.
 - On the LAB, the slice rows come first and `OFFSET` is below `START`.
+- While you hold a button, the bottom row shows what the others do together with it.
+- The bottom row shows how to paste while a block is selected, and after you copy one. The `COPIED` message no longer does.
 
 ### Fixes
 - Waveforms of long samples show every peak. They used to skip parts, so hits could be missing or too small.

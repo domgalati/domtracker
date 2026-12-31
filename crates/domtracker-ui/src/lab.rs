@@ -52,7 +52,7 @@ impl LabRow {
     ];
     const FIRST_PAGE: usize = 5;
 
-    fn on_second_page(self) -> bool {
+    pub(crate) fn on_second_page(self) -> bool {
         self as usize >= Self::FIRST_PAGE
     }
 

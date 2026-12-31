@@ -78,6 +78,15 @@ impl UiState {
         }
     }
 
+    pub(crate) fn mod_clear_label(at: usize) -> Option<&'static str> {
+        (at % ROWS_EACH == 0).then_some("REMOVE")
+    }
+
+    /// What the D-pad does while Edit is held.
+    pub(crate) fn mod_edit_help(at: usize) -> &'static str {
+        if at % ROWS_EACH < 2 { "{D}:CHANGE" } else { "←→:+-1  ↑↓:+-16" }
+    }
+
     pub(crate) fn mod_help(at: usize) -> &'static str {
         match at % ROWS_EACH {
             0 => "{E}+←→:ENVELOPE OR LFO  {O}+{E}:REMOVE",

@@ -48,10 +48,10 @@ Going up or down and back returns you to the screen you came from. Moving right 
 * **`Shift + Edit`**: Clone Chain or Phrase into next unused slot
 * **`Play`**: Play the song, or loop the current phrase on the `PHRASE` screen. `Shift + Play` does the other one
 
-The bottom row always shows the controls for where you are, with gamepad or keyboard names, following whichever you used last. Messages appear at the top, in place of the song name for a moment.
+The bottom row always shows the controls for where you are, with gamepad or keyboard names, following whichever you used last. While you hold `Edit`, `Opt`, `Shift`, `Audition` or `Select`, it shows what the other buttons do together with it. Messages appear at the top, in place of the song name for a moment.
 
 ### Working with blocks
-Blocks work on `SONG`, `CHAIN`, `PHRASE` and `TABLE`. Press `Shift + Opt` to select the cell under the cursor. Press it again for the whole column, again for everything, and once more to cancel. The D-Pad resizes the block, and an effect's name always brings its value along.
+Blocks work on `SONG`, `CHAIN`, `PHRASE` and `TABLE`. Press `Shift + Opt` to select the cell under the cursor. Press it again for the whole column, again for everything, and once more to cancel. The D-Pad resizes the block, and an effect's name always brings its value along. Once you've copied something, the bottom row shows how to paste it wherever it fits.
 
 * **`Edit + Left/Right`**: Move every value in the block by 1, or notes by a semitone
 * **`Edit + Up/Down`**: Move every value by 16, or notes by an octave

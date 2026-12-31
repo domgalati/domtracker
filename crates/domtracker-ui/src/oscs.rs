@@ -48,6 +48,20 @@ impl UiState {
         }
     }
 
+    pub(crate) fn osc_clear_label(at: usize) -> Option<&'static str> {
+        [None, Some("SILENCE"), Some("RESET"), Some("RESET")][at % ROWS_EACH]
+    }
+
+    /// What the D-pad does while Edit is held.
+    pub(crate) fn osc_edit_help(at: usize) -> &'static str {
+        match at % ROWS_EACH {
+            0 => "{D}:CHANGE",
+            1 => "←→:+-1  ↑↓:+-16",
+            2 => "←→:SEMITONE  ↑↓:OCTAVE",
+            _ => "←→:+-1  ↑↓:+-10",
+        }
+    }
+
     /// Silences an oscillator from its LEVEL row, or puts it back in tune.
     pub(crate) fn osc_clear(inst: &mut Instrument, at: usize) {
         let o = &mut inst.oscs[at / ROWS_EACH];
