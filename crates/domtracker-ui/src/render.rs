@@ -85,7 +85,12 @@ impl UiState {
         scope: &[f32; SCOPE_LEN],
     ) {
         fb.font = self.font;
-        self.render_screen(fb, project, play_mode, playheads, peaks, scope);
+        if let Some(game) = &self.game {
+            let help = self.hint("{D}:MOVE  {E}:MUTE NOISE  {P}:SONG  {O}:BACK");
+            game.render(fb, &help, &self.hint("{E}:START"), &self.custom_theme);
+        } else {
+            self.render_screen(fb, project, play_mode, playheads, peaks, scope);
+        }
         self.render_confirm(fb, &self.custom_theme);
     }
 
