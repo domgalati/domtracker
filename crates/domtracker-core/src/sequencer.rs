@@ -160,6 +160,12 @@ struct TrackRuntime {
     vib_speed: u8,
     vib_depth: u8,
     vib_phase: f32,
+    trem_speed: u8,
+    trem_depth: u8,
+    /// Where the tremolo is in its cycle, in 64ths. Every new note starts it over.
+    trem_pos: u8,
+    /// The volume last sent to the voice has tremolo in it.
+    trem_heard: bool,
     vol_slide_per_tick: f32,
     flt_slide_per_tick: f32,
     tmb_slide_per_tick: f32,
@@ -211,6 +217,10 @@ impl Default for TrackRuntime {
             vib_speed: 0,
             vib_depth: 0,
             vib_phase: 0.0,
+            trem_speed: 0,
+            trem_depth: 0,
+            trem_pos: 0,
+            trem_heard: false,
             vol_slide_per_tick: 0.0,
             flt_slide_per_tick: 0.0,
             tmb_slide_per_tick: 0.0,
@@ -230,6 +240,14 @@ impl Default for TrackRuntime {
             table_heard: 0,
             hop_to: None,
         }
+    }
+}
+
+impl TrackRuntime {
+    /// For a new note, which also starts at its own volume again.
+    fn restart_tremolo(&mut self) {
+        self.trem_pos = 0;
+        self.trem_heard = false;
     }
 }
 
@@ -604,6 +622,7 @@ impl Sequencer {
             if let Some(b) = perf.bent.take() {
                 b.sounding.with(perf.over).morph_into(&perf.sounding.with(perf.over), t, out);
                 perf.rejoining = true;
+                self.tracks[t].trem_heard |= b.runtime.trem_heard;
             }
             return;
         };
@@ -919,6 +938,8 @@ impl Sequencer {
             tr.porta_speed = 0.0;
             tr.vib_speed = 0;
             tr.vib_depth = 0;
+            tr.trem_speed = 0;
+            tr.trem_depth = 0;
             tr.vol_slide_per_tick = 0.0;
             tr.flt_slide_per_tick = 0.0;
             tr.tmb_slide_per_tick = 0.0;
@@ -1009,6 +1030,7 @@ impl Sequencer {
                 self.tracks[t].current_note = final_note as f32;
                 self.tracks[t].target_note = final_note as f32;
                 self.tracks[t].last_jump = jump;
+                self.tracks[t].restart_tremolo();
                 out.push(SeqEvent::NoteOn {
                     track: t,
                     instrument: inst_id,
@@ -1126,6 +1148,10 @@ impl Sequencer {
                 let dn = (lo as f32) / 64.0;
                 self.tracks[t].vol_slide_per_tick = up - dn;
             }
+            FxCmd::Trm => {
+                self.tracks[t].trem_speed = hi;
+                self.tracks[t].trem_depth = lo;
+            }
             FxCmd::Pan => {
                 out.push(SeqEvent::SetPan {
                     track: t,
@@ -1227,6 +1253,7 @@ impl Sequencer {
                     self.tracks[t].current_note = note as f32;
                     self.tracks[t].target_note = note as f32;
                     self.tracks[t].last_jump = jump;
+                    self.tracks[t].restart_tremolo();
                     out.push(SeqEvent::NoteOn {
                         track: t,
                         instrument: inst_id,
@@ -1366,13 +1393,24 @@ impl Sequencer {
         }
 
         // Volume / Filter / Timbre / Color slides
-        if tick > 0 && self.tracks[t].vol_slide_per_tick != 0.0 {
-            self.tracks[t].volume =
-                (self.tracks[t].volume + self.tracks[t].vol_slide_per_tick).clamp(0.0, 1.0);
-            out.push(SeqEvent::SetVolume {
-                track: t,
-                volume: self.tracks[t].volume,
-            });
+        let tr = &mut self.tracks[t];
+        let slides = tick > 0 && tr.vol_slide_per_tick != 0.0;
+        if slides {
+            tr.volume = (tr.volume + tr.vol_slide_per_tick).clamp(0.0, 1.0);
+        }
+        if tr.trem_speed > 0 && tr.trem_depth > 0 {
+            // As in modules: 64 steps a cycle, each depth step is 4/64 of full volume, and it holds
+            // on the first tick. The volume underneath stays as it was
+            if tick > 0 {
+                let swing = (tr.trem_pos as f32 * std::f32::consts::TAU / 64.0).sin();
+                let volume = (tr.volume + swing * tr.trem_depth as f32 / 16.0).clamp(0.0, 1.0);
+                tr.trem_pos = (tr.trem_pos + tr.trem_speed) % 64;
+                tr.trem_heard = true;
+                out.push(SeqEvent::SetVolume { track: t, volume });
+            }
+        } else if slides || tr.trem_heard {
+            tr.trem_heard = false;
+            out.push(SeqEvent::SetVolume { track: t, volume: tr.volume });
         }
         if tick > 0 && self.tracks[t].flt_slide_per_tick != 0.0 {
             self.tracks[t].cutoff =

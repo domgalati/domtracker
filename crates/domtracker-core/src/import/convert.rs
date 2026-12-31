@@ -115,6 +115,7 @@ struct Channel {
     target: Option<f64>,
     porta: u8,
     vibrato: (u8, u8),
+    tremolo: (u8, u8),
     offset: u8,
     pan: Option<u8>,
     // In DomTracker
@@ -365,6 +366,17 @@ impl Converter<'_> {
             }
         }
 
+        if cell.effect == 0x7 {
+            let (speed, depth) = ch.tremolo;
+            ch.tremolo = (if x > 0 { x } else { speed }, if y > 0 { y } else { depth });
+            let (speed, depth) = ch.tremolo;
+            if speed > 0 && depth > 0 && ch.alive {
+                // The steps are the same, but as with `VSL`, softer notes need bigger ones
+                let depth = (depth as f64 / scale.max(0.01)).round().min(15.0) as u8;
+                put(Rank::Volume, FxCmd::Trm, speed << 4 | depth);
+            }
+        }
+
         if let Some(pan) = ch.pan.filter(|&p| ch.alive && late == 0 && p != ch.pan_heard) {
             put(Rank::Pan, FxCmd::Pan, pan);
             ch.pan_heard = pan;
@@ -385,9 +397,6 @@ impl Converter<'_> {
             Some((0x7, 1..)) => self.tally.add("TREMOLO WAVEFORMS (E7X)"),
             Some((0xF, 1..)) => self.tally.add("INVERTED LOOPS (EFX)"),
             _ => {}
-        }
-        if cell.effect == 0x7 {
-            self.tally.add("TREMOLO (7XY)");
         }
         (row, fx)
     }
@@ -780,6 +789,21 @@ mod tests {
         assert_eq!(fx(row(&p, 0)), fx(row(&p, 1)));
         assert_eq!(fx(row(&p, 2))[0], fx(row(&p, 0))[0]);
         assert_eq!(fx(row(&p, 2))[1], (FxCmd::Vsl, 1));
+    }
+
+    #[test]
+    fn tremolo_remembers_its_speed_and_depth() {
+        let (p, r) = song(&[
+            (0, 0, c(0, 0, 0x7, 0x40)), // nothing to hear yet, but the speed is kept
+            (1, 0, c(428, 1, 0xC, 32)),
+            (2, 0, c(0, 0, 0x7, 0x06)),
+            (3, 0, c(0, 0, 0x7, 0)),
+            (4, 0, c(0, 0, 0x7, 0x80)),
+        ]);
+        assert_eq!([0, 2, 3, 4].map(|i| fx(row(&p, i))), [vec![], vec![(FxCmd::Trm, 0x46)], vec![(FxCmd::Trm, 0x46)], vec![(FxCmd::Trm, 0x86)]]);
+        assert_eq!(fx(row(&p, 5)), [], "the volume comes back by itself");
+        assert!((state(&p, 36).1 * 64.0 - 32.0).abs() < 0.3);
+        assert_eq!(r.notes, []);
     }
 
     #[test]

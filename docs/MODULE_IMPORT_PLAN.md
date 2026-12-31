@@ -103,7 +103,7 @@ Imported instruments need the filter off and an envelope that holds at full leve
 | `Fxx` speed / tempo | `GRV` / `TMP` | See below |
 | `5xy`, `6xy` | Two effects | Uses two slots |
 | `E1x`, `E2x`, `EAx`, `EBx` fine slides | None | Work out volume changes and write `VOL`. Pitch ones become a `PSL` over the row |
-| `7xy` tremolo | None | Report |
+| `7xy` tremolo | `TRM` | Direct |
 
 A row has three effect slots. If more are needed, keep timing first, then pitch, then volume, and report the rest.
 

@@ -166,7 +166,7 @@ These sound different from the original:
 
 | In the module | In DomTracker |
 | --- | --- |
-| Tremolo (`7xy`), glissando (`E3x`), finetune changes (`E5x`), vibrato waveforms (`E4x`), inverted loops (`EFx`) | Left out |
+| Glissando (`E3x`), finetune changes (`E5x`), vibrato and tremolo waveforms (`E4x`, `E7x`), inverted loops (`EFx`) | Left out |
 | Tempos below 40 | Raised to 40 |
 
 Playing from partway through can start at the wrong speed, because the module set it earlier in the song. It's right again at the next speed change.
@@ -366,7 +366,7 @@ Hold `Edit` on an effect column to open the picker beside it. `Left/Right` chang
 | --- | --- |
 | `SEQ` | Timing, chance, jumps, tempo and tables |
 | `PITCH` | Slides, vibrato and offsets |
-| `MIX` | Volume, pan, filter and sends |
+| `MIX` | Volume, tremolo, pan, filter and sends |
 | `SOUND` | The instrument's own controls: slices and direction for a sampler, shape and timbre for a synth |
 | `GLITCH` | Stutters, stretches and tape effects. One at a time per track |
 | `COLOR` | Distortion, flangers, pitch and filter sweeps |
@@ -377,6 +377,8 @@ Values are hexadecimal. `XX` is one value; `XY` is two, one per digit. Effects m
 Some effects go both ways from a center of `80`: higher values go up and lower ones go down, faster or further the more you move away. `PSL 90` slides the pitch up and `PSL 70` slides it down just as fast. For `RPT`, only the first digit does this: each repeat goes up a semitone with `9`, two with `A`, and down a semitone with `7`, two with `6`. `8` is off.
 
 `VSL` slides the volume while its step plays: the first digit slides up and the second slides down, in 64ths of full volume on each tick after the first. At the usual 6 ticks a step, `VSL 0F` takes a full-volume note to silence within the step, and `VSL 04` takes off about a third. To keep sliding, put it on the next steps too.
+
+`TRM` makes the volume rise and fall while its step plays, then puts it back. The first digit is the speed: `4` takes 16 ticks to go up and down once, `8` takes 8. The second is how far it goes each way, in 16ths of full volume, so `TRM 84` moves a quarter up and a quarter down. A note already at full volume can only get quieter. Put it on the next steps too to keep it going. Either digit at `0` does nothing.
 
 | Command | Value | What it does |
 | --- | --- | --- |
@@ -400,6 +402,7 @@ Some effects go both ways from a center of `80`: higher values go up and lower o
 | `BSY` | `XX` | BEAT SYNC LINES |
 | `VOL` | `XX` | VOICE VOLUME |
 | `VSL` | `XY` | VOL SLIDE X UP Y DN |
+| `TRM` | `XY` | TREMOLO SPD X DEP Y |
 | `PAN` | `XX` | STEREO PAN (80=C) |
 | `CUT` | `XX` | FILTER CUTOFF |
 | `RES` | `XX` | FILTER RESONANCE |
