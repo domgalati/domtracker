@@ -36,6 +36,11 @@ fn main() {
         "vendor/braids/resources.cpp",
         "vendor/stmlib/utils/random.cpp",
         "src/wrapper.cpp",
+        "vendor/rings/dsp/resonator.cpp",
+        "vendor/rings/dsp/string.cpp",
+        "vendor/rings/resources.cpp",
+        "vendor/stmlib/dsp/units.cpp",
+        "src/rings_wrapper.cpp",
     ];
 
     // Apple's compiler builds for either kind of Mac, but has to be told which
@@ -63,6 +68,8 @@ fn main() {
             .arg("-fno-exceptions")
             .arg("-fno-rtti")
             .arg("-Wno-unused-parameter")
+            // Rings' maths without its assembly, which is for the 32-bit ARM chip in the module
+            .arg("-DTEST")
             .arg(format!("-I{}", vendor_dir.display()))
             .status()
             .unwrap_or_else(|e| panic!("failed to spawn {cxx}: {e}"));

@@ -1,8 +1,8 @@
-Mutable Instruments Braids and stmlib
+Mutable Instruments Braids, Rings and stmlib
 https://github.com/pichenettes/eurorack
 Bundled in crates/braids-sys/vendor, with changes for running on a computer.
 
-Copyright 2012 Emilie Gillet.
+Copyright 2012-2015 Emilie Gillet.
 
 Author: Emilie Gillet (emilie.o.gillet@gmail.com)
 

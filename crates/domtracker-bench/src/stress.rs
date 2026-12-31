@@ -166,6 +166,9 @@ pub fn probe_instruments() -> Vec<(String, Instrument)> {
         v.push((format!("wavsynth {s}"), sustained(InstrumentKind::Wavsynth, s)));
         v.push((format!("chiptune {s}"), sustained(InstrumentKind::Chiptune, s)));
     }
+    for s in 0..3u8 {
+        v.push((format!("rings {s}"), sustained(InstrumentKind::Rings, s)));
+    }
     v.push(("analog 3 saws + sub".into(), probe_analog()));
     v.push(("analog 3 saws + sub + FM".into(), Instrument { fm: [0xFF; 2], ..probe_analog() }));
     for fm in [FilterMode::LowPass, FilterMode::LowPass24, FilterMode::HighPass, FilterMode::BandPass, FilterMode::LpHp] {
@@ -182,10 +185,10 @@ pub fn probe_instruments() -> Vec<(String, Instrument)> {
     v
 }
 
-pub fn roller_cmds() -> [FxCmd; 28] {
+pub fn roller_cmds() -> [FxCmd; 29] {
     [
         Stu, Rpt, Rls, Frz, Rnd, Tps, Tpu, Spn, Hlf, Dbl, Aka, Slk, Pre, Cru, Drv, Jet, Cmb, Rng, Det, Shf,
-        Wob, Gat, Pch, Skp, Lps, Hps, Eht, Rvt,
+        Wob, Gat, Pch, Skp, Lps, Hps, Eht, Rvt, Rsn,
     ]
 }
 

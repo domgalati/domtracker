@@ -20,6 +20,8 @@ fn dest_name(kind: InstrumentKind, dest: ModDest) -> &'static str {
     match (kind, dest) {
         (InstrumentKind::Analog, ModDest::Timbre) => "WIDTH",
         (InstrumentKind::Analog, ModDest::Color) => "SUB",
+        (InstrumentKind::Rings, ModDest::Timbre) => "STRUCT",
+        (InstrumentKind::Rings, ModDest::Color) => "BRIGHT",
         _ => dest.name(),
     }
 }

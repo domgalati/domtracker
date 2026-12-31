@@ -94,7 +94,7 @@ impl UiState {
     }
 
     fn map_allowed(&self) -> bool {
-        self.confirm.is_none() && !self.sample_browser.open && !self.fx_picker.open
+        self.confirm.is_none() && !self.sample_browser.open && !self.fx_picker.open && self.kind_picker.is_none()
     }
 
     pub(crate) fn map_open(&self) -> bool {

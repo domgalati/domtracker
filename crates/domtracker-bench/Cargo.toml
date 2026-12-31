@@ -11,5 +11,6 @@ name = "dtbench"
 path = "src/main.rs"
 
 [dependencies]
+braids-sys = { path = "../braids-sys" }
 domtracker-core = { path = "../domtracker-core" }
 domtracker-dsp = { path = "../domtracker-dsp" }

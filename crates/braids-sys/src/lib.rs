@@ -1,4 +1,6 @@
-//! Safe Rust wrapper around the audited Mutable Instruments Braids C++ macro oscillator.
+//! Safe Rust wrapper around the audited Mutable Instruments Braids C++ macro oscillator, and Rings in [`rings`].
+
+pub mod rings;
 
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicI32, Ordering};

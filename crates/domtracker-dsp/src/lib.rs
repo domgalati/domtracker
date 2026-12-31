@@ -3,6 +3,7 @@ pub mod chip;
 pub mod components;
 pub mod engine;
 pub mod fx_bus;
+pub mod rings;
 pub mod roller_fx;
 pub mod voice;
 pub mod wavsynth;
@@ -63,6 +64,26 @@ mod tests {
     }
 
     #[test]
+    fn every_track_of_the_demo_song_is_heard_and_nothing_clips() {
+        let p = domtracker_core::demo::demo_song();
+        let mut engine = AudioEngine::new(44100);
+        engine.start_song(&p, 0);
+        let mut heard = [0.0f32; 8];
+        let mut buf = vec![0.0f32; 4410 * 2];
+        // Eight parts of four bars, and into the first again
+        let tenths = (8.5 * 16.0 * 60.0 / p.bpm * 10.0) as usize;
+        for i in 0..tenths {
+            engine.render(&p, &mut buf);
+            let peak = buf.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+            assert!(peak > 0.005 && peak < 0.95, "{:.1} s: {peak}", i as f32 / 10.0);
+            for (most, now) in heard.iter_mut().zip(engine.track_peaks) {
+                *most = most.max(now);
+            }
+        }
+        assert!(heard.iter().all(|&h| h > 0.02), "{heard:?}");
+    }
+
+    #[test]
     fn roller_ram_budget_fits_512mb_handhelds_easily() {
         let engine = AudioEngine::new(44100);
         let bytes = engine.roller_mem_bytes();
@@ -93,8 +114,8 @@ mod tests {
         let mut sample_idx = 22050usize;
         for &cmd in &all_roller {
             rack.apply_command(cmd, 0x68, 132.0);
-            // CMF only shapes a comb that's on
-            if !matches!(cmd, FxCmd::Fxo | FxCmd::Cmf) {
+            // CMF and RSD only shape an effect that's on
+            if !matches!(cmd, FxCmd::Fxo | FxCmd::Cmf | FxCmd::Rsd) {
                 assert!(rack.has_active_fx(), "{:?} did not latch active", cmd);
             }
             for _ in 0..1024 {
@@ -293,6 +314,149 @@ mod tests {
         engine.sequencer.set_fx(3, None);
         engine.render(&p, &mut buf);
         assert!(peak(&buf) > 0.01, "did not come back");
+    }
+
+    /// Every shared effect hears the track after its Roller effects, so a stopped track goes quiet
+    /// there too once the tails have rung out.
+    #[test]
+    fn sends_stop_with_a_tape_stop() {
+        use domtracker_core::perform::FxMove;
+        let peak = |buf: &[f32]| buf.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        for send in 0..3 {
+            let mut p = create_demo_project(44100);
+            let inst = &mut p.instruments[3];
+            (inst.chorus_send, inst.delay_send, inst.reverb_send) = (0, 0, 0);
+            *[&mut inst.chorus_send, &mut inst.delay_send, &mut inst.reverb_send][send] = 0xFF;
+            p.mixer.delay_feedback = 0x20;
+            let mut engine = AudioEngine::new(44100);
+            engine.start_phrase(&p, 3, 4);
+            let stop = FxMove::ALL.iter().find(|f| f.cmd == FxCmd::Tps).unwrap().at(1);
+            engine.sequencer.set_fx(3, Some(stop));
+            engine.render(&p, &mut vec![0.0f32; 44100 * 2 * 8]);
+            let mut buf = vec![0.0f32; 44100 * 2];
+            engine.render(&p, &mut buf);
+            assert!(peak(&buf) < 1e-3, "send {send} still hears the track: {}", peak(&buf));
+
+            engine.sequencer.set_fx(3, None);
+            engine.render(&p, &mut buf);
+            assert!(peak(&buf) > 0.01, "send {send}: did not come back");
+        }
+    }
+
+    /// Freeze holds one sound while the phrase plays on silently. The reverb must hear the frozen
+    /// sound, even once the note that made it is over, and none of the notes behind it.
+    #[test]
+    fn the_reverb_hears_frozen_sound_and_not_the_notes_behind_it() {
+        use domtracker_core::fx::FxSlot;
+        use domtracker_core::model::{InstrumentKind, Project};
+        let play = |hidden_notes: bool, reverb: u8| {
+            let mut p = Project::default();
+            p.instruments[0].kind = InstrumentKind::Wavsynth;
+            p.instruments[0].reverb_send = reverb;
+            let rows = &mut p.phrases[0].rows;
+            (rows[0].note, rows[0].instrument) = (48, 0);
+            rows[1].fx[0] = FxSlot::new(FxCmd::Frz, 0x84);
+            if hidden_notes {
+                for row in [4, 7, 10] {
+                    (rows[row].note, rows[row].instrument) = (72, 0);
+                }
+            }
+            let mut engine = AudioEngine::new(44100);
+            engine.start_phrase(&p, 0, 0);
+            let mut buf = vec![0.0f32; 44100 * 3]; // 1.5 s, inside the phrase
+            engine.render(&p, &mut buf);
+            buf
+        };
+        let difference = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
+        let frozen = play(false, 0xFF);
+        let leak = difference(&frozen, &play(true, 0xFF));
+        assert!(leak < 1e-4, "hidden notes reach the reverb: {leak}");
+        let late = 44100 * 2;
+        let wet = difference(&frozen[late..], &play(false, 0)[late..]);
+        assert!(wet > 0.01, "the frozen sound doesn't reach the reverb: {wet}");
+    }
+
+    /// Track 1 plays short thumps and track 2 holds a note, which is all that's returned.
+    fn ducked_note(edit: impl Fn(&mut domtracker_core::model::Project)) -> Vec<f32> {
+        use domtracker_core::model::{InstrumentKind, Project};
+        let mut p = Project::default();
+        for i in 0..2 {
+            p.instruments[i].kind = InstrumentKind::Wavsynth;
+            p.instruments[i].reverb_send = 0;
+        }
+        (p.instruments[0].env_decay, p.instruments[0].env_sustain) = (0x18, 0);
+        p.instruments[1].env_sustain = 0xFF;
+        for row in [4, 12] {
+            (p.phrases[0].rows[row].note, p.phrases[0].rows[row].instrument) = (36, 0);
+        }
+        (p.phrases[1].rows[0].note, p.phrases[1].rows[0].instrument) = (60, 1);
+        for t in 0..2 {
+            p.chains[t].rows[0].phrase = t as u8;
+            p.song[0][t] = t as u8;
+        }
+        p.mixer.track_solo[1] = true;
+        edit(&mut p);
+        let mut engine = AudioEngine::new(44100);
+        engine.start_song(&p, 0);
+        let mut buf = vec![0.0f32; 44100 * 3]; // 1.5 s, inside the phrase
+        engine.render(&p, &mut buf);
+        buf
+    }
+
+    /// Loudest sample between two steps of a 16-step phrase at the default tempo.
+    fn loudest(buf: &[f32], from: f32, to: f32) -> f32 {
+        let step = 60.0 / domtracker_core::model::Project::default().bpm / 4.0 * 44100.0;
+        let at = |s: f32| (s * step) as usize * 2;
+        buf[at(from)..at(to)].iter().fold(0.0, |m, s| m.max(s.abs()))
+    }
+
+    #[test]
+    fn a_track_dips_under_the_one_that_ducks_it() {
+        let plain = ducked_note(|_| {});
+        for (amount, left) in [(0xFF, 0.0), (0x80, 0.5)] {
+            // Soloed, as stems are, so the thumps themselves are silent but still duck
+            let ducked = ducked_note(|p| (p.mixer.duck_by[1], p.mixer.duck_amount[1]) = (1, amount));
+            assert_eq!(loudest(&ducked, 0.5, 3.9), loudest(&plain, 0.5, 3.9), "before the thump");
+            let dip = loudest(&ducked, 4.12, 4.2) / loudest(&plain, 4.12, 4.2);
+            assert!((dip - left).abs() < 0.03, "{amount:02X} leaves {dip}");
+            let back = loudest(&ducked, 11.0, 11.9) / loudest(&plain, 11.0, 11.9);
+            assert!(back > 0.95, "comes back to {back}");
+        }
+        // Nothing to do, so nothing changes
+        assert!(ducked_note(|p| (p.mixer.duck_by[1], p.mixer.duck_amount[1]) = (1, 0)) == plain);
+        assert!(ducked_note(|p| p.mixer.duck_by[1] = 5) == plain, "an empty track ducks nothing");
+    }
+
+    #[test]
+    fn a_ducked_track_never_clicks() {
+        let jump = |b: &[f32]| b.chunks(2).zip(b.chunks(2).skip(1)).map(|(a, b)| (a[0] - b[0]).abs()).fold(0.0, f32::max);
+        // A smooth wave, so a sudden change of level would show
+        let sine = |p: &mut domtracker_core::model::Project| p.instruments[1].shape = 0;
+        let plain = ducked_note(sine);
+        let ducked = ducked_note(|p| {
+            sine(p);
+            (p.mixer.duck_by[1], p.mixer.duck_amount[1]) = (1, 0xFF);
+        });
+        let past_start = 44100 / 5;
+        let (was, now) = (jump(&plain[past_start..]), jump(&ducked[past_start..]));
+        assert!(now < was * 1.25 + 0.005, "{now} against {was}");
+    }
+
+    #[test]
+    fn ducking_quietens_the_sends_and_two_tracks_can_duck_each_other() {
+        let wet = |amount| {
+            ducked_note(|p| {
+                p.instruments[1].reverb_send = 0xFF;
+                (p.mixer.duck_by[1], p.mixer.duck_amount[1]) = (1, amount);
+                p.phrases[0].rows[0] = p.phrases[0].rows[4];
+                p.instruments[0].env_sustain = 0xFF; // Ducks for as long as the note lasts
+            })
+        };
+        assert!(loudest(&wet(0xFF), 1.0, 3.9) < 0.1 * loudest(&wet(0), 1.0, 3.9));
+
+        let both = ducked_note(|p| (p.mixer.duck_by[0], p.mixer.duck_by[1]) = (2, 1));
+        let one = ducked_note(|p| p.mixer.duck_by[1] = 1);
+        assert!(both == one, "a track is heard before its own ducking");
     }
 
     /// Launching from the SONG screen joins a phrase started on the PHRASE screen, not replaces it.

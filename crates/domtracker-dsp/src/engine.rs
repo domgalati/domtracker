@@ -27,6 +27,9 @@ pub struct AudioEngine {
     auditioned: Option<usize>,
     /// Smoothed 0..1 mute/solo gain per track, applied after the Roller racks.
     mute_gain: [f32; TRACK_COUNT],
+    /// How much of each track goes to the chorus, delay and reverb, taken after its Roller rack.
+    send_gain: [[f32; 3]; TRACK_COUNT],
+    ducker: Ducker,
     pub track_peaks: [f32; TRACK_COUNT],
     pub scope: [f32; SCOPE_LEN],
     scope_pos: usize,
@@ -34,6 +37,81 @@ pub struct AudioEngine {
 
 /// Long enough to avoid a click, short enough to feel instant.
 const MUTE_FADE_SECS: f32 = 0.003;
+
+/// How fast the sends follow a new note while an effect is still playing the last one's sound.
+const SEND_SMOOTH_SECS: f32 = 0.003;
+
+/// Loud enough to duck others by the full amount, so a kick needn't be turned up to pump a pad.
+const DUCK_FULL_LEVEL: f32 = 0.1;
+/// Quick enough to get out of a kick's way, slow enough not to click.
+const DUCK_ATTACK_SECS: f32 = 0.002;
+/// Bridges the gaps between the waves of a low note, which would otherwise make the dip buzz.
+const DUCK_HOLD_SECS: f32 = 0.012;
+/// Three of these, about 150 ms, bring a ducked track back.
+const DUCK_RECOVERY_SECS: f32 = 0.05;
+
+/// Turns tracks down while the one they're ducked by plays.
+struct Ducker {
+    /// How loud each track is, from 0 to 1 at `DUCK_FULL_LEVEL`, falling away when it stops.
+    level: [f32; TRACK_COUNT],
+    hold: [u32; TRACK_COUNT],
+    gain: [f32; TRACK_COUNT],
+    hold_frames: u32,
+    recovery: f32,
+    attack: f32,
+}
+
+impl Ducker {
+    fn new(sample_rate: u32) -> Self {
+        let sr = sample_rate as f32;
+        Self {
+            level: [0.0; TRACK_COUNT],
+            hold: [0; TRACK_COUNT],
+            gain: [1.0; TRACK_COUNT],
+            hold_frames: (DUCK_HOLD_SECS * sr) as u32,
+            recovery: (-1.0 / (DUCK_RECOVERY_SECS * sr)).exp(),
+            attack: 1.0 - (-1.0 / (DUCK_ATTACK_SECS * sr)).exp(),
+        }
+    }
+
+    fn reset(&mut self) {
+        (self.level, self.hold, self.gain) = ([0.0; TRACK_COUNT], [0; TRACK_COUNT], [1.0; TRACK_COUNT]);
+    }
+
+    /// Hears every track before any of them is ducked, so their order makes no difference and
+    /// two can duck each other.
+    fn process(&mut self, ducks: &[Option<(usize, f32)>; TRACK_COUNT], heard: &[u8], tracks: &mut [[f32; 6]; TRACK_COUNT]) {
+        for &t in heard {
+            let t = t as usize;
+            let now = (tracks[t][0].abs().max(tracks[t][1].abs()) / DUCK_FULL_LEVEL).min(1.0);
+            if now >= self.level[t] {
+                (self.level[t], self.hold[t]) = (now, self.hold_frames);
+            } else if self.hold[t] > 0 {
+                self.hold[t] -= 1;
+            } else {
+                // The floor keeps silence from slowing the maths down
+                self.level[t] = if self.level[t] > 1e-5 { self.level[t] * self.recovery } else { 0.0 };
+            }
+        }
+        for t in 0..TRACK_COUNT {
+            let want = ducks[t].map_or(1.0, |(by, amount)| 1.0 - amount * self.level[by]);
+            let gain = &mut self.gain[t];
+            if *gain == want {
+                if want == 1.0 {
+                    continue;
+                }
+            } else {
+                *gain += (want - *gain) * self.attack;
+                if (want - *gain).abs() < 1e-5 {
+                    *gain = want;
+                }
+            }
+            for s in &mut tracks[t] {
+                *s *= *gain;
+            }
+        }
+    }
+}
 
 /// 1.0 if the track should be heard given every mute and solo, otherwise 0.0.
 fn mute_target(project: &Project, track: usize) -> f32 {
@@ -57,6 +135,8 @@ impl AudioEngine {
             preview_pos: 0.0,
             auditioned: None,
             mute_gain: [1.0; TRACK_COUNT],
+            send_gain: [[0.0; 3]; TRACK_COUNT],
+            ducker: Ducker::new(sample_rate),
             track_peaks: [0.0; TRACK_COUNT],
             scope: [0.0; SCOPE_LEN],
             scope_pos: 0,
@@ -79,7 +159,13 @@ impl AudioEngine {
         for r in &mut self.roller {
             r.clear_all();
         }
+        self.ducker.reset();
         self.events.clear();
+    }
+
+    /// How far each track is being ducked right now, from 0 to 1 for silence.
+    pub fn ducked(&self) -> [f32; TRACK_COUNT] {
+        self.ducker.gain.map(|g| 1.0 - g)
     }
 
     pub fn start_song(&mut self, project: &Project, start_row: usize) {
@@ -240,6 +326,22 @@ impl AudioEngine {
             v.track_pan = (pan as f32 - 128.0) / 255.0;
         }
         let mute_step = 1.0 / (MUTE_FADE_SECS * self.sample_rate as f32);
+        let send_step = 1.0 - (-1.0 / (SEND_SMOOTH_SECS * self.sample_rate as f32)).exp();
+        let ducks: [Option<(usize, f32)>; TRACK_COUNT] = std::array::from_fn(|t| project.mixer.duck(t));
+        // Only the tracks that duck another need listening to
+        let mut heard = [0u8; TRACK_COUNT];
+        let mut heard_count = 0;
+        for t in 0..TRACK_COUNT {
+            if ducks.iter().flatten().any(|d| d.0 == t) {
+                heard[heard_count] = t as u8;
+                heard_count += 1;
+            } else {
+                (self.ducker.level[t], self.ducker.hold[t]) = (0.0, 0);
+            }
+        }
+        let heard = &heard[..heard_count];
+        // Still needed for a moment after ducking is switched off, to come back without a click
+        let ducking = heard_count > 0 || self.ducker.gain != [1.0; TRACK_COUNT];
         let avg_ticks = project.grooves[0].avg_ticks_per_line();
         let bpm = self.sequencer.bpm.max(40.0);
         let beats_per_sample = (bpm as f64) / (self.sample_rate as f64 * 60.0);
@@ -254,6 +356,8 @@ impl AudioEngine {
             self.events.clear();
             self.sequencer.advance_frames(project, chunk, &mut self.events);
             self.dispatch_events(project);
+            // Only events change these, so once a block is enough
+            let sends: [[f32; 3]; TRACK_COUNT] = std::array::from_fn(|t| self.voices[t].sends(project));
 
             for i in 0..chunk {
                 let mut dry_l = 0.0f32;
@@ -265,21 +369,35 @@ impl AudioEngine {
                 let mut rvb_l = 0.0f32;
                 let mut rvb_r = 0.0f32;
 
-                for t in 0..TRACK_COUNT {
-                    let mut v = self.voices[t].next_frame(project, bpm, avg_ticks, gains[t]);
-                    let mut rfx = self.roller[t].process_sample(v[0], v[1], bpm, self.beat_pos);
+                let mut tracks: [[f32; 6]; TRACK_COUNT] = std::array::from_fn(|t| {
+                    let [l, r] = self.voices[t].next_frame(project, bpm, avg_ticks, gains[t]);
+                    self.roller[t].process_sample(l, r, bpm, self.beat_pos)
+                });
+                // Before the mutes, so a muted track still ducks others. Stems are made by soloing
+                // each track, and would lose their ducking otherwise.
+                if ducking {
+                    self.ducker.process(&ducks, heard, &mut tracks);
+                }
 
+                for (t, rfx) in tracks.iter_mut().enumerate() {
                     // Mute after the Roller: Stutter, Freeze and friends replay captured audio,
                     // so silencing only their input would leave them sounding.
                     let delta = mute_targets[t] - self.mute_gain[t];
                     self.mute_gain[t] += delta.clamp(-mute_step, mute_step);
                     let mute = self.mute_gain[t];
-                    for s in &mut v[2..] {
+                    for s in rfx.iter_mut() {
                         *s *= mute;
                     }
-                    for s in &mut rfx {
-                        *s *= mute;
+
+                    // Straight to the new note's sends, unless an effect may be holding an older sound
+                    if self.roller[t].is_idle() {
+                        self.send_gain[t] = sends[t];
+                    } else {
+                        for (g, want) in self.send_gain[t].iter_mut().zip(sends[t]) {
+                            *g += (want - *g) * send_step;
+                        }
                     }
+                    let [cho, dly, rvb] = self.send_gain[t];
 
                     let pk = rfx[0].abs().max(rfx[1].abs());
                     if pk > self.track_peaks[t] {
@@ -287,12 +405,12 @@ impl AudioEngine {
                     }
                     dry_l += rfx[0];
                     dry_r += rfx[1];
-                    cho_l += v[2];
-                    cho_r += v[3];
-                    dly_l += v[4] + rfx[2];
-                    dly_r += v[5] + rfx[3];
-                    rvb_l += v[6] + rfx[4];
-                    rvb_r += v[7] + rfx[5];
+                    cho_l += rfx[0] * cho;
+                    cho_r += rfx[1] * cho;
+                    dly_l += rfx[0] * dly + rfx[2];
+                    dly_r += rfx[1] * dly + rfx[3];
+                    rvb_l += rfx[0] * rvb + rfx[4];
+                    rvb_r += rfx[1] * rvb + rfx[5];
                 }
 
                 self.beat_pos += beats_per_sample;

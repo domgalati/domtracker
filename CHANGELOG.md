@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### New
+- Ducking: a track can dip whenever another one plays, to make room for a kick or make a pad pump. On `MIXER`, set `DUCK BY` and `AMOUNT` below a track's pan. Exported mixes and stems include it. Older versions can open songs that use it, but leave it out.
+- `RINGS` is a new instrument, from Mutable Instruments Rings: bells and bars (`MODAL`), a plucked string (`STRING`), or a string that sets others ringing (`SYMPATH`). Notes ring over each other, and `DAMP` sets how long. `TRG` works on it too. Older versions open songs that use it, but leave the instrument empty.
+- `RSN` runs a whole track through Rings, so a break or a synth rings at the note you choose. `RSD` sets its structure and how long it rings. They're in the picker's `COLOR` group. Older versions ignore them.
+- A new demo song, LOWTIDE, opens when DomTracker starts. It's slow, in D minor, and uses `RINGS`, `RSN` and ducking.
+
+### Controls
+- Hold `Edit` on `TYPE` on `INST` to choose the kind of instrument from a list that describes each one. Browsing no longer plays a sound or changes anything until you let go, and `Opt` cancels.
+
+### Sound
+- The shared chorus, delay and reverb now hear a track after its `GLITCH`, `COLOR` and `MOVE` effects, in phrases and on PERFORM. Freeze or tape-stop a track with reverb on it, and the reverb follows instead of playing on with the notes underneath. Songs that use those effects on a track with `CHORUS`, `DELAY` or `REVERB` turned up will sound different. Others sound the same.
+
 ## 0.9.0-beta.7
 
 A manual you can find your way around, and a little something extra.

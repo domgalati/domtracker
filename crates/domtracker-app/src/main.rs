@@ -17,6 +17,7 @@ use std::time::Instant;
 
 use domtracker_core::fx::{FxCmd, FxSlot};
 use domtracker_core::import::{self, convert::Report};
+use domtracker_core::demo::demo_song;
 use domtracker_core::io::{
     bundle_project, create_demo_project, load_project, load_wav, save_project, write_wav_stereo_i16,
 };
@@ -481,7 +482,7 @@ fn apply_ui_action(
             Err(e) => ui.set_status(format!("BACKUP ERR: {e}")),
         },
         UiAction::ResetDemo => {
-            *ui_project = create_demo_project(SAMPLE_RATE);
+            *ui_project = demo_song();
             let demo = ui_project.clone();
             let mut g = shared.lock().unwrap();
             g.project = demo;
@@ -709,6 +710,22 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
         p.instruments[0].kind = InstrumentKind::Analog;
         p.instruments[0].oscs[2].level = 0x30;
     })?;
+    for (name, shape) in [("inst_rings", 0), ("inst_rings_sympath", 2)] {
+        shot(name, &|u, p| {
+            (u.screen, u.inst_row) = (Screen::Instrument, 1);
+            let inst = &mut p.instruments[0];
+            *inst = Default::default();
+            inst.set_kind(InstrumentKind::Rings);
+            (inst.shape, inst.name) = (shape, "BELL".into());
+        })?;
+    }
+    shot("inst_kinds", &|u, p| {
+        u.screen = Screen::Instrument;
+        for b in [Button::Edit, Button::Down] {
+            u.set_button(b, true, p);
+        }
+    })?;
+    shot("inst_none", &|u, _| (u.screen, u.inst_id) = (Screen::Instrument, 0x7F))?;
     shot("inst_chip", &|u, p| {
         (u.screen, u.inst_row) = (Screen::Instrument, 2);
         (p.instruments[0].kind, p.instruments[0].shape) = (InstrumentKind::Chiptune, 3);
@@ -728,7 +745,9 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
     shot("chain", &|u, _| u.screen = Screen::Chain)?;
     shot("mixer", &|u, _| u.screen = Screen::Mixer)?;
     shot("mixer_pan", &|u, p| {
-        (u.screen, u.mixer_col, u.mixer_pan) = (Screen::Mixer, 2, true);
+        (u.screen, u.mixer_col, u.mixer_row) = (Screen::Mixer, 1, 2);
+        (p.mixer.duck_by[1], p.mixer.duck_by[2], p.mixer.duck_amount[2]) = (4, 4, 0x60);
+        u.ducked[1] = 0.5;
         p.mixer.track_pan = [0x40, 0xC0, 0xC0, 0x40, 0x80, 0x00, 0xFF, 0x80];
         p.mixer.track_muted[4] = true;
     })?;
@@ -1004,13 +1023,15 @@ fn main() {
     }
 
     let mut project = if project_path.exists() {
-        let mut p = load_project(&project_path).unwrap_or_else(|_| create_demo_project(SAMPLE_RATE));
+        let mut p = load_project(&project_path).unwrap_or_else(|_| demo_song());
         if p.samples.is_empty() {
             p.samples.push(domtracker_core::io::make_demo_breakbeat(SAMPLE_RATE));
         }
         p
+    } else if dump_dir.is_some() {
+        create_demo_project(SAMPLE_RATE) // what the pictures were set up around
     } else {
-        create_demo_project(SAMPLE_RATE)
+        demo_song()
     };
 
     if let Some(wav_path) = custom_sample {
@@ -1341,15 +1362,17 @@ fn main() {
         }
 
         // Take a ~1-microsecond telemetry snapshot, then render the entire UI completely unlocked!
-        let (play_mode, heads, peaks, scope) = {
+        let (play_mode, heads, peaks, ducked, scope) = {
             let g = shared.lock().unwrap();
             (
                 g.engine.sequencer.mode,
                 g.engine.playheads(),
                 g.engine.track_peaks,
+                g.engine.ducked(),
                 g.engine.scope,
             )
         };
+        ui.ducked = ducked;
         ui.render(&mut fb, &ui_project, play_mode, &heads, &peaks, &scope);
 
         unsafe {

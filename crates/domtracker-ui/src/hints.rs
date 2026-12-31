@@ -35,6 +35,9 @@ impl UiState {
         if self.fx_picker.open {
             return Some(("", "←→:GROUP  ↑↓:EFFECT  RELEASE {E}:APPLY  {O}:CLEAR".to_string()));
         }
+        if self.kind_picker.is_some() {
+            return Some(("", "{D}:TYPE  RELEASE {E}:APPLY  {O}:CANCEL".to_string()));
+        }
         let h = self.held;
         // In the order that presses are handled
         let (buttons, help) = if self.map_open() {
@@ -151,7 +154,7 @@ impl UiState {
             }),
             Screen::Instrument => self.inst_edit_help(project),
             Screen::Groove => Some("{D}:+-1 TICK"),
-            Screen::Mixer => Some(if self.mixer_col == 10 { "{D}:+-1" } else { BY_16 }),
+            Screen::Mixer => Some(if self.mixer_col == 10 || (self.mixer_col < TRACK_COUNT && self.mixer_row == 2) { "{D}:+-1" } else { BY_16 }),
             Screen::Project => self.project_edit_help(),
             Screen::Perform => {
                 (self.perform.held != 0).then_some("↑↓:MOVE  ←→:AMOUNT  {O}:LATCH")
@@ -179,6 +182,9 @@ impl UiState {
             InstPage::Loop(_) => return Some("{D}:CHANGE"),
             InstPage::Main => {}
         }
+        if self.inst_row == 0 {
+            return None; // its picker has its own
+        }
         let shared = Self::inst_shared_row(inst.kind);
         if self.inst_row >= shared {
             // FILTER is a choice, the rest are values
@@ -189,8 +195,9 @@ impl UiState {
             (InstrumentKind::Sampler | InstrumentKind::Analog, 1) => None,
             (InstrumentKind::Sampler, 3) => Some(BY_16),
             (InstrumentKind::Sampler, 4) | (InstrumentKind::Macrosynth, 1) => Some(BY_8),
-            (InstrumentKind::Sampler, _) | (_, 0 | 1) => Some("{D}:CHANGE"),
-            (_, 4) => Some("{D}:SEMITONE"),
+            (InstrumentKind::Sampler, _) | (_, 1) => Some("{D}:CHANGE"),
+            (InstrumentKind::Rings, 4 | 5) => Some(BY_16),
+            (InstrumentKind::Rings, 6) | (_, 4) => Some("{D}:SEMITONE"),
             _ => Some(BY_16),
         }
     }

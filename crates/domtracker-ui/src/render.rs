@@ -9,6 +9,7 @@ use domtracker_core::model::{
 use domtracker_core::sequencer::{PlayMode, TrackPlayhead};
 use domtracker_dsp::engine::SCOPE_LEN;
 use domtracker_dsp::chip::{chip_params, CHIP_SHAPES};
+use domtracker_dsp::rings::RINGS_MODELS;
 use domtracker_dsp::wavsynth::WAVSYNTH_SHAPES;
 
 use crate::edit::{ConfirmKind, CONFIRM_HOLD_MS};
@@ -190,10 +191,12 @@ impl UiState {
             Screen::Lab => self.render_lab(fb, project, &t),
         }
 
-        // 3. The effect picker beside the slot being edited, or the screen map while Select (or
+        // 3. The effect or instrument picker beside what's being edited, or the screen map while Select (or
         // Shift on a keyboard) is held
         if self.fx_picker.open {
             self.render_fx_picker(fb, project, &t);
+        } else if self.kind_picker.is_some() {
+            self.render_kind_picker(fb, project, &t);
         } else if self.map_visible() {
             self.render_map(fb, any_bent, &t);
         }
@@ -372,6 +375,9 @@ impl UiState {
                     InstPage::Loop(at) => return Self::loop_help(at).to_string(),
                     InstPage::Main => {}
                 }
+                if self.inst_row == 0 {
+                    return "←→:INST  {O}+←→:+-16  HOLD {E}:CHOOSE A TYPE".to_string();
+                }
                 if inst.kind == InstrumentKind::Analog && self.inst_row == 1 {
                     return "{E}:OPEN THE OSCILLATORS  {A}:AUDITION".to_string();
                 }
@@ -388,8 +394,10 @@ impl UiState {
             }
             Screen::Perform => "↑↓:MOVE  ←→:AMOUNT  HOLD {E}:PLAY IT".to_string(),
             Screen::Mixer if self.mixer_col >= TRACK_COUNT => "↑↓:MOVE  ←:TRACKS  {E}+{D}:CHANGE".to_string(),
-            Screen::Mixer if self.mixer_pan => "{E}+{D}:PAN (80=C)  ↑:LEVEL  {O}:MUTE  {S}+{O}:SOLO".to_string(),
-            Screen::Mixer => "{E}+{D}:LEVEL  ↓:PAN  {O}:MUTE  {S}+{O}:SOLO".to_string(),
+            Screen::Mixer => {
+                let what = ["LEVEL", "PAN (80=C)", "DUCK BY", "AMOUNT"][self.mixer_row];
+                format!("{{E}}+{{D}}:{what}  {{O}}:MUTE  {{S}}+{{O}}:SOLO")
+            }
             Screen::Table => format!("{{O}}+{{D}}:TABLE  {{E}}+{{D}}:EDIT  {block}"),
             Screen::Lab => self.lab_help(project).to_string(),
             Screen::Groove => "←→:GROOVE  {E}+{D}:TICKS".to_string(),
@@ -475,6 +483,8 @@ impl UiState {
         let mut x = 190 - width;
         let name: String = inst.name.chars().take((x - 38) / 6).collect();
         fb.draw_str_px(8, 26, &format!("I{:02X}  {name}", self.inst_id), t.dim, None);
+        // The instrument picker would half cover them
+        let pages = if self.kind_picker.is_some() { &[] } else { pages };
         for (i, page) in pages.iter().enumerate() {
             if i + 1 == open {
                 fb.draw_str_px(x, 26, "↑", t.accent, None);
@@ -678,6 +688,7 @@ impl UiState {
                         }
                         InstrumentKind::Chiptune => CHIP_SHAPES[(inst.shape as usize) % CHIP_SHAPES.len()],
                         InstrumentKind::Analog => "ANALOG",
+                        InstrumentKind::Rings => RINGS_MODELS[inst.shape as usize % RINGS_MODELS.len()],
                         _ => "--",
                     };
                     fb.draw_str_px(230, 139, sub, t.fg, None);
@@ -864,9 +875,13 @@ impl UiState {
                         self.draw_sample_wave(fb, buf, inst, &chops, (230, 68, 78, 46), t);
                     }
                 }
-                InstrumentKind::Macrosynth => {
-                    let sh = SHAPE_NAMES[(inst.shape as usize) % SHAPE_NAMES.len()];
-                    fb.draw_str_px(230, 46, "BRAIDS", t.dim, None);
+                InstrumentKind::Macrosynth | InstrumentKind::Rings => {
+                    let (from, names): (_, &[&str]) = match inst.kind {
+                        InstrumentKind::Rings => ("RINGS", &RINGS_MODELS),
+                        _ => ("BRAIDS", &SHAPE_NAMES),
+                    };
+                    let sh = names[inst.shape as usize % names.len()];
+                    fb.draw_str_px(230, 46, from, t.dim, None);
                     fb.draw_str_px(230, 56, sh, t.accent, None);
                     self.draw_env_curve(fb, inst.env(), 230, 68, 78, 30, t);
                     fb.draw_str_px(230, 103, "TMB", t.dim, None);
@@ -1001,6 +1016,10 @@ impl UiState {
                     ),
                 ),
                 InstrumentKind::Analog => ("OSCS", self.hint(&format!("{} [{{E}}]", osc_summary(&inst.oscs)))),
+                InstrumentKind::Rings => {
+                    let model = inst.shape as usize % RINGS_MODELS.len();
+                    ("MODEL", format!("{:02X} {}", model, RINGS_MODELS[model]))
+                }
                 InstrumentKind::Chiptune => {
                     let sh = inst.shape as usize % CHIP_SHAPES.len();
                     ("CHANNEL", format!("{:02X} {}", sh, CHIP_SHAPES[sh]))
@@ -1019,6 +1038,11 @@ impl UiState {
             } else if inst.kind == InstrumentKind::Analog {
                 rows.push(("WIDTH", format!("{:02X}", inst.timbre)));
                 rows.push(("SUB", format!("{:02X}", inst.color)));
+            } else if inst.kind == InstrumentKind::Rings {
+                rows.push(("STRUCT", format!("{:02X}", inst.timbre)));
+                rows.push(("BRIGHT", format!("{:02X}", inst.color)));
+                rows.push(("DAMP", format!("{:02X}", inst.damp)));
+                rows.push(("POSITN", format!("{:02X}", inst.position)));
             } else {
                 rows.push(("TIMBRE", format!("{:02X}", inst.timbre)));
                 rows.push(("COLOR", format!("{:02X}", inst.color)));
@@ -1049,7 +1073,9 @@ impl UiState {
 
         self.draw_inst_title(fb, inst, t);
 
-        // Rows 9px apart, with a ruled gap and heading at the start of each group
+        // Rows 9px apart, with a ruled gap and heading at the start of each group. RINGS has one more
+        // row than fits, so it goes without the gaps and is a little closer together
+        let tight = rows.len() > 20;
         let mut py = 38usize;
         for (i, (label, val)) in rows.iter().enumerate() {
             let group = match *label {
@@ -1062,14 +1088,16 @@ impl UiState {
             };
             if i > 0 && !group.is_empty() {
                 fb.fill_rect(6, py - 1, 184, 1, t.border);
-                py += 1;
+                py += !tight as usize;
             }
             fb.draw_str_px(190 - group.len() * 6, py, group, t.cyan, None);
 
             let is_cur = i == self.inst_row;
             let bar = match *label {
-                "TIMBRE" | "WIDTH" => Bar::Level(inst.timbre),
-                "COLOR" | "SUB" => Bar::Level(inst.color),
+                "TIMBRE" | "WIDTH" | "STRUCT" => Bar::Level(inst.timbre),
+                "COLOR" | "SUB" | "BRIGHT" => Bar::Level(inst.color),
+                "DAMP" => Bar::Level(inst.damp),
+                "POSITN" => Bar::Level(inst.position),
                 "ATTACK" => Bar::Level(inst.env_attack),
                 "HOLD" => Bar::Level(inst.env_hold),
                 "DECAY" => Bar::Level(inst.env_decay),
@@ -1086,7 +1114,7 @@ impl UiState {
             };
             let val_fg = if inst.kind == InstrumentKind::Sampler && i == 1 { t.green } else { t.fg };
             self.draw_param_row(fb, py, label, val, val_fg, bar, is_cur, t);
-            py += 9;
+            py = if tight { 38 + (i + 1) * 176 / (rows.len() - 1) } else { py + 9 };
         }
 
         // Wider Right Split Lookahead Pane (x=198..314, y=25..224): Waveform / Synth Visualizer!
@@ -1125,13 +1153,16 @@ impl UiState {
                 fb.draw_str_px(205, 148, "ENVELOPE", t.dim, None);
                 self.draw_env_curve(fb, inst.env(), 205, 158, 102, 38, t);
             }
-            InstrumentKind::Macrosynth | InstrumentKind::Wavsynth | InstrumentKind::Analog => {
+            InstrumentKind::Macrosynth | InstrumentKind::Wavsynth | InstrumentKind::Analog | InstrumentKind::Rings => {
                 let shape = inst.shape as usize;
                 let (hdr, sh, params) = match inst.kind {
                     InstrumentKind::Macrosynth => {
                         ("BRAIDS MACRO", SHAPE_NAMES[shape % SHAPE_NAMES.len()].to_string(), ["TIMBRE", "COLOR"])
                     }
                     InstrumentKind::Analog => ("ANALOG", osc_summary(&inst.oscs), ["WIDTH", "SUB"]),
+                    InstrumentKind::Rings => {
+                        ("RINGS", RINGS_MODELS[shape % RINGS_MODELS.len()].to_string(), ["STRUCT", "BRIGHT"])
+                    }
                     _ => ("WAVSYNTH", WAVSYNTH_SHAPES[shape % WAVSYNTH_SHAPES.len()].to_string(), ["TIMBRE", "COLOR"]),
                 };
                 fb.draw_str_px(205, 31, hdr, t.cyan, None);
@@ -1164,13 +1195,8 @@ impl UiState {
             InstrumentKind::None => {
                 fb.draw_str_px(205, 31, "EMPTY SLOT", t.dim, None);
                 fb.fill_rect(205, 41, 102, 1, t.border);
-                fb.draw_str_px(205, 50, &self.hint("HOLD {E}+→ ON"), t.dim, None);
-                fb.draw_str_px(205, 60, "TYPE TO PICK", t.dim, None);
-                fb.draw_str_px(205, 74, "- MACROSYN", t.accent, None);
-                fb.draw_str_px(205, 84, "- WAVSYNTH", t.cyan, None);
-                fb.draw_str_px(205, 94, "- ANALOG", t.cyan, None);
-                fb.draw_str_px(205, 104, "- CHIPTUNE", t.cyan, None);
-                fb.draw_str_px(205, 114, "- SAMPLER", t.green, None);
+                fb.draw_str_px(205, 50, &self.hint("HOLD {E} ON TYPE"), t.dim, None);
+                fb.draw_str_px(205, 60, "TO CHOOSE ONE", t.dim, None);
             }
         }
     }
@@ -1282,21 +1308,28 @@ impl UiState {
         peaks: &[f32; TRACK_COUNT],
         t: &Theme,
     ) {
+        const BLOCKS: usize = 13;
         fb.draw_str_px(8, 26, "8-TRACK MIXER", t.dim, None);
+        // The columns are too narrow to name their settings, so name the one under the cursor
+        if self.mixer_col < TRACK_COUNT {
+            let what = ["LEVEL", "PAN", "DUCK BY", "AMOUNT"][self.mixer_row];
+            fb.draw_str_px(202 - what.len() * 6, 26, what, t.accent, None);
+        }
         fb.fill_rect(6, 36, 196, 1, t.border);
 
         for tr in 0..TRACK_COUNT {
             let bx = 10 + tr * 24;
             let is_cur = self.mixer_col == tr;
-            let (on_level, on_pan) = (is_cur && !self.mixer_pan, is_cur && self.mixer_pan);
+            let on = |row| is_cur && self.mixer_row == row;
+            let (on_level, on_pan) = (on(0), on(1));
 
-            // Segmented vertical level meter (16 blocks, bottom-up!)
-            let vol_blocks = ((project.mixer.track_volume[tr] as usize) * 16) / 255;
-            let pk_blocks = ((peaks[tr].clamp(0.0, 1.0) * 16.0).round() as usize).min(16);
-            for b in 0..16 {
-                let by = 164 - b * 8;
+            // Segmented vertical level meter, bottom-up
+            let vol_blocks = ((project.mixer.track_volume[tr] as usize) * BLOCKS) / 255;
+            let pk_blocks = ((peaks[tr].clamp(0.0, 1.0) * BLOCKS as f32).round() as usize).min(BLOCKS);
+            for b in 0..BLOCKS {
+                let by = 140 - b * 8;
                 let col = if b < pk_blocks {
-                    if b >= 13 { t.red } else { t.green }
+                    if b >= BLOCKS - 2 { t.red } else { t.green }
                 } else if b < vol_blocks {
                     if project.mixer.track_muted[tr] { t.faint } else { t.cyan }
                 } else {
@@ -1307,7 +1340,7 @@ impl UiState {
 
             fb.draw_str_px(
                 bx + 1,
-                175,
+                151,
                 &format!("{:02X}", project.mixer.track_volume[tr]),
                 if on_level { t.on_accent } else { t.fg },
                 if on_level { Some(t.accent) } else { None },
@@ -1315,15 +1348,25 @@ impl UiState {
 
             // Pan, as a mark between left and right
             let pan = project.mixer.track_pan[tr];
-            fb.fill_rect(bx, 191, 15, 1, t.border_hi);
-            fb.fill_rect(bx + pan as usize * 13 / 255, 188, 2, 7, if on_pan { t.accent } else { t.cyan });
+            fb.fill_rect(bx, 167, 15, 1, t.border_hi);
+            fb.fill_rect(bx + pan as usize * 13 / 255, 164, 2, 7, if on_pan { t.accent } else { t.cyan });
             fb.draw_str_px(
                 bx + 1,
-                199,
+                175,
                 &format!("{pan:02X}"),
                 if on_pan { t.on_accent } else { t.dim },
                 if on_pan { Some(t.accent) } else { None },
             );
+
+            // What ducks it, lit up while it does, and how far
+            let by = project.mixer.duck_by[tr];
+            let (by_txt, amount_col) = if by == 0 { ("--".into(), t.faint) } else { (format!("T{by}"), t.dim) };
+            let by_col = if self.ducked[tr] > 0.05 { t.accent } else if by == 0 { t.faint } else { t.cyan };
+            let amount = format!("{:02X}", project.mixer.duck_amount[tr]);
+            for (row, y, txt, col) in [(2, 187, by_txt, by_col), (3, 198, amount, amount_col)] {
+                let (fg, bg) = if on(row) { (t.on_accent, Some(t.accent)) } else { (col, None) };
+                fb.draw_str_px(bx + 1, y, &txt, fg, bg);
+            }
             let flag = if project.mixer.track_muted[tr] {
                 "M"
             } else if project.mixer.track_solo[tr] {
@@ -1880,8 +1923,10 @@ impl UiState {
             fb.fill_rect(mid - (n * 9 - 3) / 2 + i * 9, 41, 6, 2, col);
         }
 
-        for (i, cmd) in self.picker_cmds(project, group).into_iter().enumerate() {
-            let y = 49 + i * 10;
+        let cmds = self.picker_cmds(project, group);
+        let spacing = if cmds.len() > 13 { 9 } else { 10 };
+        for (i, cmd) in cmds.into_iter().enumerate() {
+            let y = 49 + i * spacing;
             let (code_col, name_col) = if cmd == pick.selected {
                 fb.fill_rect(x + 3, y - 1, W - 6, 9, t.accent);
                 (t.on_accent, t.on_accent)

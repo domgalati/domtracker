@@ -87,7 +87,7 @@ pub enum FxCmd {
     Csl, // CSL xx: color slide (0x80 = 0)
     Atk, // ATK xx: envelope attack override
     Dec, // DEC xx: envelope decay override
-    Trg, // TRG xx: re-strike Braids exciter without note reset
+    Trg, // TRG xx: re-strike a Braids or Rings exciter without note reset
     // --- Roller Time / History-Buffer Glitch FX (per-track, latched; 00 = off) ---
     Stu, // STU xy: stutter x=div(1:1/4..5:1/64), y=gate/fade
     Rpt, // RPT xy: repeat, pitching by x-8 semitones each time, y=len (x=8: off)
@@ -108,6 +108,8 @@ pub enum FxCmd {
     Jet, // JET xy: tempo-synced jet flanger x=rate, y=feedback
     Cmb, // CMB xx: level-matched comb filter tuned to note xx
     Cmf, // CMF xx: how long the comb filter rings (00 = the usual amount)
+    Rsn, // RSN xx: Rings resonator tuned to note xx
+    Rsd, // RSD xy: the resonator's structure and how long it rings (00 = the usual amounts)
     Rng, // RNG xy: ring mod x=freq, y=drift
     Det, // DET xy: detune spread x=cents, y=width
     Shf, // SHF xy: real-time pitch shift x=interval, y=mix
@@ -186,6 +188,8 @@ impl FxCmd {
         FxCmd::Jet,
         FxCmd::Cmb,
         FxCmd::Cmf,
+        FxCmd::Rsn,
+        FxCmd::Rsd,
         FxCmd::Rng,
         FxCmd::Det,
         FxCmd::Shf,
@@ -262,6 +266,8 @@ impl FxCmd {
             | FxCmd::Jet
             | FxCmd::Cmb
             | FxCmd::Cmf
+            | FxCmd::Rsn
+            | FxCmd::Rsd
             | FxCmd::Rng
             | FxCmd::Det
             | FxCmd::Shf
@@ -331,10 +337,10 @@ impl FxCmd {
                         return Err("SYNTH ONLY");
                     }
                 }
-                // Braids Macrosynth-only command
+                // Only for models that are struck
                 FxCmd::Trg => {
-                    if kind != InstrumentKind::Macrosynth {
-                        return Err("BRAIDS ONLY");
+                    if !matches!(kind, InstrumentKind::Macrosynth | InstrumentKind::Rings) {
+                        return Err("MACROSYN/RINGS");
                     }
                 }
                 _ => {}
@@ -393,6 +399,8 @@ impl FxCmd {
             FxCmd::Jet => 0x6A,
             FxCmd::Cmb => 0x30,
             FxCmd::Cmf => 0xF0,
+            FxCmd::Rsn => 0x30,
+            FxCmd::Rsd => 0x4B,
             FxCmd::Rng => 0x52,
             FxCmd::Det => 0x5C,
             FxCmd::Shf => 0x6F,
@@ -427,6 +435,8 @@ impl FxCmd {
                 | FxCmd::Jet
                 | FxCmd::Cmb
                 | FxCmd::Cmf
+                | FxCmd::Rsn
+                | FxCmd::Rsd
                 | FxCmd::Rng
                 | FxCmd::Det
                 | FxCmd::Shf
@@ -499,6 +509,8 @@ impl FxCmd {
             FxCmd::Jet => "JET",
             FxCmd::Cmb => "CMB",
             FxCmd::Cmf => "CMF",
+            FxCmd::Rsn => "RSN",
+            FxCmd::Rsd => "RSD",
             FxCmd::Rng => "RNG",
             FxCmd::Det => "DET",
             FxCmd::Shf => "SHF",
@@ -571,6 +583,8 @@ impl FxCmd {
             FxCmd::Jet => "JET XY: JET FLANGER X:RATE Y:FB (00=OFF)",
             FxCmd::Cmb => "CMB XX: COMB FILTER NOTE (00=OFF)",
             FxCmd::Cmf => "CMF XX: COMB FEEDBACK (00=NORMAL)",
+            FxCmd::Rsn => "RSN XX: RESONATOR NOTE (00=OFF)",
+            FxCmd::Rsd => "RSD XY: RESONATOR STRUCT/DAMP (00=NORMAL)",
             FxCmd::Rng => "RNG XY: RING MOD X:FREQ Y:DRIFT (00=OFF)",
             FxCmd::Det => "DET XY: DETUNE SPREAD X:CENTS Y:WID (00=OFF)",
             FxCmd::Shf => "SHF XY: PITCH SHIFT X:INT Y:MIX (00=OFF)",
@@ -644,6 +658,8 @@ impl FxCmd {
             FxCmd::Jet => "JET FLANGER",
             FxCmd::Cmb => "COMB FILTER",
             FxCmd::Cmf => "COMB FEEDBACK",
+            FxCmd::Rsn => "RESONATOR",
+            FxCmd::Rsd => "RESONATOR SHAPE",
             FxCmd::Rng => "RING MOD",
             FxCmd::Det => "DETUNE",
             FxCmd::Shf => "PITCH SHIFT",
@@ -682,6 +698,7 @@ impl FxCmd {
             FxCmd::Drv => ("GAIN", "TONE"),
             FxCmd::Jet => ("RATE", "FEEDBACK"),
             FxCmd::Rng => ("FREQUENCY", "DRIFT"),
+            FxCmd::Rsd => ("STRUCTURE", "DAMP"),
             FxCmd::Det => ("CENTS", "WIDTH"),
             FxCmd::Shf => ("INTERVAL", "MIX"),
             FxCmd::Wob => ("RATE", "RESONANCE"),
@@ -723,7 +740,7 @@ impl FxCmd {
             FxCmd::Trg => "ANY VALUE WORKS",
             FxCmd::Tps | FxCmd::Tpu => "LENGTH IN 1/16 NOTES",
             FxCmd::Pre => "HIGHER IS DIRTIER",
-            FxCmd::Cmb => "THE NOTE IT RINGS AT\n0C IS AN OCTAVE",
+            FxCmd::Cmb | FxCmd::Rsn => "THE NOTE IT RINGS AT\n0C IS AN OCTAVE",
             FxCmd::Cmf => "HIGHER RINGS LONGER\n00 IS NORMAL (E0)",
             FxCmd::Eht | FxCmd::Rvt => "HOW MUCH TO SEND\n00 STOPS THE SEND",
             FxCmd::Fxo => "STOPS ALL GLITCH,\nCOLOR AND MOVE EFFECTS",
@@ -734,12 +751,12 @@ impl FxCmd {
 
     /// The name of the note `val` stands for, for a command whose value is one.
     pub fn note_name(self, val: u8) -> Option<String> {
-        (self == FxCmd::Cmb && val > 0).then(|| format_note(val.min(0x7F)))
+        (matches!(self, FxCmd::Cmb | FxCmd::Rsn) && val > 0).then(|| format_note(val.min(0x7F)))
     }
 
     /// `val` turned up or down by one step, or a coarse one: 10, or an octave where it's a note.
     pub fn step_val(self, val: u8, up: bool, coarse: bool) -> u8 {
-        let (octave, max) = if self == FxCmd::Cmb { (12, 0x7F) } else { (16, 0xFF) };
+        let (octave, max) = if matches!(self, FxCmd::Cmb | FxCmd::Rsn) { (12, 0x7F) } else { (16, 0xFF) };
         let step = if coarse { octave } else { 1 };
         (val as i32 + if up { step } else { -step }).clamp(0, max) as u8
     }

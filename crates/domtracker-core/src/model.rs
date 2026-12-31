@@ -201,6 +201,7 @@ pub enum InstrumentKind {
     Chiptune,   // NES and Game Boy sound channels
     Sampler,    // WAV sampler with Renoise-style Beat Sync
     Analog,     // Three oscillators and a sub, for pads and basses
+    Rings,      // Mutable Instruments Rings: bells and plucked strings
 }
 
 impl InstrumentKind {
@@ -212,20 +213,24 @@ impl InstrumentKind {
             InstrumentKind::Chiptune => "CHIPTUNE",
             InstrumentKind::Sampler => "SAMPLER",
             InstrumentKind::Analog => "ANALOG",
+            InstrumentKind::Rings => "RINGS",
         }
     }
 
+    /// In the order the picker lists them.
+    pub const ALL: [InstrumentKind; 7] = [
+        InstrumentKind::None,
+        InstrumentKind::Macrosynth,
+        InstrumentKind::Rings,
+        InstrumentKind::Wavsynth,
+        InstrumentKind::Analog,
+        InstrumentKind::Chiptune,
+        InstrumentKind::Sampler,
+    ];
+
     pub fn step(self, delta: i32) -> Self {
-        const ALL: [InstrumentKind; 6] = [
-            InstrumentKind::None,
-            InstrumentKind::Macrosynth,
-            InstrumentKind::Wavsynth,
-            InstrumentKind::Analog,
-            InstrumentKind::Chiptune,
-            InstrumentKind::Sampler,
-        ];
-        let idx = ALL.iter().position(|&k| k == self).unwrap_or(0) as i32;
-        ALL[(idx + delta).rem_euclid(ALL.len() as i32) as usize]
+        let idx = Self::ALL.iter().position(|&k| k == self).unwrap_or(0) as i32;
+        Self::ALL[(idx + delta).rem_euclid(Self::ALL.len() as i32) as usize]
     }
 }
 
@@ -560,13 +565,16 @@ pub struct Instrument {
     pub name: String,
     pub kind: InstrumentKind,
     // Synth parameters (Macrosynth / Wavsynth / Chiptune; Analog uses timbre as its pulse width
-    // and color as its sub level)
-    pub shape: u8,    // 0..47 for Braids; 0..7 for Wavsynth and Chiptune
+    // and color as its sub level, and Rings uses them as its structure and brightness)
+    pub shape: u8,    // 0..47 for Braids; 0..7 for Wavsynth and Chiptune; 0..2 for Rings
     pub timbre: u8,   // 0..=255
     pub color: u8,    // 0..=255
     pub oscs: [Osc; 3], // Analog only
     /// Analog only: how far oscillator 2 bends 1, and 3 bends 2
     pub fm: [u8; 2],
+    /// Rings only: how long it rings, and where it's struck
+    pub damp: u8,
+    pub position: u8,
     // Sampler parameters
     pub sample_slot: Option<u16>,
     pub sample_name: String,
@@ -599,7 +607,6 @@ pub struct Instrument {
     pub resonance: u8,   // 0..=255
     pub volume: u8,      // 0..=255
     pub pan: u8,         // 0..=255 (0x80 = center)
-    pub dry: u8,         // 0..=255
     pub chorus_send: u8,
     pub delay_send: u8,
     pub reverb_send: u8,
@@ -617,6 +624,8 @@ impl Default for Instrument {
             color: 0x80,
             oscs: Osc::DEFAULT,
             fm: [0; 2],
+            damp: Self::DAMP,
+            position: Self::POSITION,
             sample_slot: None,
             sample_name: String::new(),
             sample_path: None,
@@ -643,7 +652,6 @@ impl Default for Instrument {
             resonance: 0x00,
             volume: 0xA0,
             pan: 0x80,
-            dry: 0xFF,
             chorus_send: 0x00,
             delay_send: 0x00,
             reverb_send: 0x00,
@@ -654,6 +662,9 @@ impl Default for Instrument {
 }
 
 impl Instrument {
+    pub const DAMP: u8 = 0xA0;
+    pub const POSITION: u8 = 0x40;
+
     /// The volume envelope.
     pub fn env(&self) -> EnvShape {
         EnvShape {
@@ -670,6 +681,8 @@ impl Instrument {
         match kind {
             // Plays the sample as it is, until a note-off
             InstrumentKind::Sampler => EnvShape { sustain: 0xFF, ..Default::default() },
+            // Its damping decides how long it lasts, and a note-off lets it fade
+            InstrumentKind::Rings => EnvShape { sustain: 0xFF, release: 0x80, ..Default::default() },
             _ => Self::default().env(),
         }
     }
@@ -694,6 +707,10 @@ pub struct MixerSettings {
     pub track_volume: [u8; TRACK_COUNT],
     /// Moves everything on a track left or right of where its instruments are. `80` leaves them there.
     pub track_pan: [u8; TRACK_COUNT],
+    /// The track that makes each one dip when it plays: 1 to 8, or 0 for none. Never the track itself.
+    pub duck_by: [u8; TRACK_COUNT],
+    /// How far it dips, from not at all to silence.
+    pub duck_amount: [u8; TRACK_COUNT],
     pub track_muted: [bool; TRACK_COUNT],
     pub track_solo: [bool; TRACK_COUNT],
     pub chorus_depth: u8,
@@ -703,12 +720,41 @@ pub struct MixerSettings {
     pub reverb_damp: u8,
 }
 
+/// Enough to hear as soon as a track is chosen for `DUCK BY`.
+const DUCK_AMOUNT: u8 = 0xC0;
+
+impl MixerSettings {
+    /// The track that ducks this one and how far, if it does anything.
+    pub fn duck(&self, track: usize) -> Option<(usize, f32)> {
+        let by = (self.duck_by[track] as usize).checked_sub(1)?;
+        let amount = self.duck_amount[track];
+        (by < TRACK_COUNT && by != track && amount > 0).then_some((by, amount as f32 / 255.0))
+    }
+
+    /// Steps `DUCK BY` through none and the other tracks.
+    pub fn step_duck_by(&mut self, track: usize, sign: i32) {
+        let mut by = self.duck_by[track] as i32 + sign;
+        if by == track as i32 + 1 {
+            by += sign;
+        }
+        if (0..=TRACK_COUNT as i32).contains(&by) {
+            self.duck_by[track] = by as u8;
+        }
+    }
+
+    pub fn ducking_is_default(&self) -> bool {
+        self.duck_by == [0; TRACK_COUNT] && self.duck_amount == [DUCK_AMOUNT; TRACK_COUNT]
+    }
+}
+
 impl Default for MixerSettings {
     fn default() -> Self {
         Self {
             master_volume: 0xC8,
             track_volume: [0xC0; TRACK_COUNT],
             track_pan: [0x80; TRACK_COUNT],
+            duck_by: [0; TRACK_COUNT],
+            duck_amount: [DUCK_AMOUNT; TRACK_COUNT],
             track_muted: [false; TRACK_COUNT],
             track_solo: [false; TRACK_COUNT],
             chorus_depth: 0x60,
@@ -914,6 +960,8 @@ impl Project {
             && a.master_volume == b.master_volume
             && a.track_volume == b.track_volume
             && a.track_pan == b.track_pan
+            && a.duck_by == b.duck_by
+            && a.duck_amount == b.duck_amount
             && a.chorus_depth == b.chorus_depth
             && a.delay_time == b.delay_time
             && a.delay_feedback == b.delay_feedback

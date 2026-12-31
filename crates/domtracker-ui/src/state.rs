@@ -10,6 +10,7 @@ use domtracker_core::model::{
 };
 use domtracker_core::perform::{Bend, LiveFx};
 use domtracker_dsp::chip::chip_params;
+use domtracker_dsp::rings::RINGS_MODELS;
 
 use crate::edit::{Clipboard, Confirm, History, Selection};
 use crate::font::FontId;
@@ -335,8 +336,10 @@ pub struct UiState {
     pub groove_row: usize,
     // Mixer view
     pub mixer_col: usize, // 0..7 = tracks, 8..13 = master/fx
-    /// On a track's pan rather than its level
-    pub mixer_pan: bool,
+    /// Which of a track's settings: level, pan, `DUCK BY` or `AMOUNT`
+    pub mixer_row: usize,
+    /// How far each track is being ducked right now, from 0 to 1
+    pub ducked: [f32; TRACK_COUNT],
     // Perform view (see perform.rs); its track cursor is `song_track`
     pub perform: PerformState,
     // Lab view (see lab.rs); it shows `inst_id`
@@ -375,6 +378,8 @@ pub struct UiState {
     pub status_ttl: u16,
     // Hold-Edit (Z / A) categorized FX Command Picker modal
     pub fx_picker: FxPickerState,
+    /// The kind chosen so far while the instrument picker is open.
+    pub kind_picker: Option<InstrumentKind>,
     // In-app D-pad Sample Browser modal
     pub sample_browser: SampleBrowserState,
     /// The hidden game, over everything while it is open (see game.rs)
@@ -547,7 +552,8 @@ impl Default for UiState {
             groove_id: 0,
             groove_row: 0,
             mixer_col: 0,
-            mixer_pan: false,
+            mixer_row: 0,
+            ducked: [0.0; TRACK_COUNT],
             perform: PerformState::default(),
             lab: LabState::default(),
             peaks: Default::default(),
@@ -575,6 +581,7 @@ impl Default for UiState {
             status_msg: "HOLD {M}:MAP  {P}:PLAY".to_string(),
             status_ttl: 300,
             fx_picker: FxPickerState::default(),
+            kind_picker: None,
             sample_browser: SampleBrowserState::default(),
             game: None,
             game_best: 0,
@@ -687,18 +694,22 @@ impl UiState {
         }
         let modal = self.sample_browser.open
             || self.fx_picker.open
+            || self.kind_picker.is_some()
             || (self.screen == Screen::Project && self.project_sub != ProjectSubView::Main);
         if down && btn == Button::Edit && self.held.alt && !modal {
             self.undo(project, self.held.shift);
             return UiAction::None;
         }
-        // Releasing Edit (Z / A) while the FX Picker is open commits the selected FX command!
-        let commits_picker = !down && btn == Button::Edit && self.fx_picker.open;
+        // Releasing Edit (Z / A) while a picker is open commits what's selected
+        let commits_picker =
+            !down && btn == Button::Edit && (self.fx_picker.open || self.kind_picker.is_some());
         let mut action = UiAction::None;
         if down || commits_picker {
             let before = project.clone();
             if down {
                 action = self.on_press(btn, project);
+            } else if self.kind_picker.is_some() {
+                self.commit_kind_picker(project);
             } else {
                 self.commit_fx_picker(project);
             }
@@ -1197,6 +1208,10 @@ impl UiState {
             return UiAction::None;
         }
 
+        if let Some(kind) = self.kind_picker {
+            return self.kind_picker_press(kind, btn);
+        }
+
         if self.selection.is_some() && self.selection_press(btn, project) {
             return UiAction::None;
         }
@@ -1212,6 +1227,10 @@ impl UiState {
                 return UiAction::None;
             }
             let inst = &project.instruments[self.inst_id as usize];
+            if self.on_type_row(project) {
+                self.kind_picker = Some(inst.kind);
+                return UiAction::None;
+            }
             let on_source =
                 self.screen == Screen::Instrument && self.page(inst) == InstPage::Main && self.inst_row == 1;
             if on_source && inst.kind == InstrumentKind::Analog {
@@ -1386,7 +1405,11 @@ impl UiState {
 
     /// Index of the ATTACK row on the Instrument screen. From there down, every kind has the same rows.
     pub(crate) fn inst_shared_row(kind: InstrumentKind) -> usize {
-        if kind == InstrumentKind::Sampler { 6 } else { 5 }
+        match kind {
+            InstrumentKind::Rings => 7,
+            InstrumentKind::Sampler => 6,
+            _ => 5,
+        }
     }
 
     /// Index of the TABLE row, the last on the Instrument screen's main page.
@@ -1472,12 +1495,10 @@ impl UiState {
                 self.groove_row = (self.groove_row as i32 + dy).rem_euclid(16) as usize;
             }
             Screen::Mixer => {
-                // Tracks run across, with pan below level; the settings beside them run down
+                // Tracks run across, with their settings below them; the settings beside them run down
                 let col = self.mixer_col as i32;
                 self.mixer_col = if self.mixer_col < TRACK_COUNT {
-                    if dy != 0 {
-                        self.mixer_pan = dy > 0;
-                    }
+                    self.mixer_row = (self.mixer_row as i32 + dy).clamp(0, 3) as usize;
                     (col + dx).clamp(0, TRACK_COUNT as i32)
                 } else if dx < 0 {
                     TRACK_COUNT as i32 - 1
@@ -1727,6 +1748,9 @@ impl UiState {
                 }
             }
             Screen::Instrument => {
+                if self.on_type_row(project) {
+                    return UiAction::None; // its picker does this
+                }
                 let inst = &mut project.instruments[self.inst_id as usize];
                 let page = self.page(inst);
                 if page == InstPage::Main && self.inst_row == Self::inst_table_row(inst.kind) {
@@ -1765,7 +1789,6 @@ impl UiState {
                     }
                 } else if inst.kind == InstrumentKind::Sampler {
                     match self.inst_row {
-                        0 => inst.set_kind(inst.kind.step(sign)),
                         1 => {
                             // Row 1 = SAMPLE (pressing Z opens Sample Browser; no-op on Z+arrows)
                         }
@@ -1785,20 +1808,14 @@ impl UiState {
                     }
                 } else {
                     match self.inst_row {
-                        0 => {
-                            inst.set_kind(inst.kind.step(sign));
-                            if inst.kind == InstrumentKind::Sampler
-                                && inst.sample_slot.is_none()
-                                && !project.samples.is_empty()
-                            {
-                                inst.sample_slot = Some(0);
-                                inst.sample_name = project.samples[0].name.clone();
-                            }
-                        }
                         1 => match inst.kind {
                             InstrumentKind::Macrosynth => {
                                 let d = if coarse { sign * 8 } else { sign };
                                 inst.shape = (inst.shape as i32 + d).rem_euclid(48) as u8;
+                            }
+                            InstrumentKind::Rings => {
+                                let models = RINGS_MODELS.len() as i32;
+                                inst.shape = (inst.shape as i32 % models + sign).rem_euclid(models) as u8;
                             }
                             InstrumentKind::Wavsynth | InstrumentKind::Chiptune => {
                                 inst.shape = (inst.shape as i32 + sign).rem_euclid(8) as u8;
@@ -1811,7 +1828,9 @@ impl UiState {
                                 && chip_params(inst.shape, 0, 0)[r - 2].is_none() => {}
                         2 => adj_u8(&mut inst.timbre),
                         3 => adj_u8(&mut inst.color),
-                        4 => inst.transpose = (inst.transpose as i32 + sign).clamp(-48, 48) as i8,
+                        4 if inst.kind == InstrumentKind::Rings => adj_u8(&mut inst.damp),
+                        5 if inst.kind == InstrumentKind::Rings => adj_u8(&mut inst.position),
+                        4 | 6 => inst.transpose = (inst.transpose as i32 + sign).clamp(-48, 48) as i8,
                         _ => {}
                     }
                 }
@@ -1854,9 +1873,14 @@ impl UiState {
                     (g.steps[self.groove_row] as i32 + sign).clamp(0, 32) as u8;
             }
             Screen::Mixer => match self.mixer_col {
+                0..=7 if self.mixer_row == 2 => project.mixer.step_duck_by(self.mixer_col, sign),
                 0..=7 => {
                     let mx = &mut project.mixer;
-                    let v = if self.mixer_pan { &mut mx.track_pan } else { &mut mx.track_volume };
+                    let v = match self.mixer_row {
+                        0 => &mut mx.track_volume,
+                        1 => &mut mx.track_pan,
+                        _ => &mut mx.duck_amount,
+                    };
                     let v = &mut v[self.mixer_col];
                     *v = (*v as i32 + step).clamp(0, 255) as u8;
                 }

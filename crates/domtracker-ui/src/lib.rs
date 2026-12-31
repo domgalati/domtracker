@@ -3,6 +3,7 @@ pub mod font;
 pub mod framebuffer;
 mod game;
 mod hints;
+mod kinds;
 pub mod lab;
 pub mod peaks;
 mod loops;
@@ -762,12 +763,30 @@ mod tests {
         tap(&mut ui, &mut p, &[Button::Right]);
         tap(&mut ui, &mut p, &[Button::Down]);
         tap(&mut ui, &mut p, &[Button::Right]);
-        assert_eq!((ui.mixer_col, ui.mixer_pan), (2, true));
+        assert_eq!((ui.mixer_col, ui.mixer_row), (2, 1));
         tap(&mut ui, &mut p, &[Button::Edit, Button::Left]);
         assert_eq!((p.mixer.track_pan[2], p.mixer.track_volume), (0x7F, volumes));
         tap(&mut ui, &mut p, &[Button::Up]);
         tap(&mut ui, &mut p, &[Button::Edit, Button::Left]);
         assert_eq!((p.mixer.track_pan[2], p.mixer.track_volume[2]), (0x7F, volumes[2] - 1));
+
+        // Ducking is below pan, and skips the track itself
+        tap(&mut ui, &mut p, &[Button::Down]);
+        tap(&mut ui, &mut p, &[Button::Down]);
+        let mut seen = vec![];
+        for _ in 0..9 {
+            tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
+            seen.push(p.mixer.duck_by[2]);
+        }
+        assert_eq!(seen, [1, 2, 4, 5, 6, 7, 8, 8, 8]);
+        for _ in 0..9 {
+            tap(&mut ui, &mut p, &[Button::Edit, Button::Left]);
+        }
+        assert_eq!(p.mixer.duck_by, [0; 8]);
+        tap(&mut ui, &mut p, &[Button::Down]);
+        tap(&mut ui, &mut p, &[Button::Down]);
+        tap(&mut ui, &mut p, &[Button::Edit, Button::Left]);
+        assert_eq!((ui.mixer_row, p.mixer.duck_amount[2]), (3, 0xBF));
 
         // The settings on the right are a list, and left goes back to the tracks
         for _ in 0..9 {
@@ -1179,6 +1198,28 @@ mod tests {
         let edited = p.instruments[9].env();
         step(&mut p, Button::Right);
         assert_eq!((p.instruments[9].kind, p.instruments[9].env()), (InstrumentKind::Sampler, edited));
+    }
+
+    #[test]
+    fn rings_has_two_more_rows_than_the_other_synths() {
+        use domtracker_core::model::Instrument;
+        let mut p = create_demo_project(44100);
+        p.instruments[9] = Instrument { kind: InstrumentKind::Rings, shape: 0x2F, ..Default::default() };
+        let mut ui = UiState { screen: Screen::Instrument, inst_id: 9, ..Default::default() };
+        let before = p.instruments[9].clone();
+        for row in 0..=20 {
+            assert_eq!((ui.inst_page, ui.inst_row), (InstPage::Main, row));
+            if row > 0 {
+                tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
+            }
+            tap(&mut ui, &mut p, &[Button::Down]);
+        }
+        assert_eq!(ui.inst_page, InstPage::Mod(0));
+        let i = &p.instruments[9];
+        assert_eq!(i.shape, 0, "two is the last model");
+        assert_eq!((i.timbre, i.color, i.damp, i.position), (0x81, 0x81, Instrument::DAMP + 1, Instrument::POSITION + 1));
+        assert_eq!((i.transpose, i.env_attack, i.reverb_send), (1, before.env_attack + 1, 1));
+        assert_ne!(i.default_table, before.default_table);
     }
 
     #[test]
