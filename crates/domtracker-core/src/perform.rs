@@ -232,6 +232,8 @@ impl StepPos {
             project.chains.get(chain as usize).map_or(EMPTY_U8, |c| c.rows[row].phrase)
         };
         match mode {
+            // A phrase started on its own only loops
+            PlayMode::Live | PlayMode::Song if self.chain == EMPTY_U8 => {}
             PlayMode::Chain { chain, .. } => {
                 let len = project.chains[chain as usize].active_len().max(1);
                 self.chain_row = (self.chain_row + len - 1) % len;

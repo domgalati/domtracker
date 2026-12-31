@@ -21,6 +21,7 @@
 
 ### Fixes
 - Waveforms of long samples show every peak. They used to skip parts, so hits could be missing or too small.
+- A phrase started on the PHRASE screen keeps playing when you launch chains in LIVE mode. It used to stop at the first launch.
 - Switching on `CMB` no longer lets through a bit of whatever it last played.
 
 ## 0.9.0-beta.5

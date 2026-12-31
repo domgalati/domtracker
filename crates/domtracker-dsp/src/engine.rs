@@ -88,10 +88,10 @@ impl AudioEngine {
         self.dispatch_events(project);
     }
 
-    /// Launches one song row's cells on the tracks in `mask`: on the next bar if the song is
-    /// playing, otherwise straight away.
+    /// Launches one song row's cells on the tracks in `mask`: on the next bar if
+    /// anything is playing, otherwise straight away.
     pub fn launch(&mut self, project: &Project, row: usize, mask: u8) {
-        if matches!(self.sequencer.mode, PlayMode::Song | PlayMode::Live) {
+        if self.sequencer.mode != PlayMode::Stopped {
             self.sequencer.set_live(true);
             self.sequencer.launch(project, row, mask);
             return;

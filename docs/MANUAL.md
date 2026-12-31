@@ -70,9 +70,9 @@ On the `SONG` screen, `Select + Left` (keyboard: `Shift + Left`) switches betwee
 * **`Shift + Play`**: Launch the whole row from any track, restarting any of its chains that are already playing. Empty cells stop their tracks.
 * **`Audition + Play`**: Stop everything.
 
-Queued cells blink until the bar. If nothing is playing, a launch starts straight away. Launching ends any PERFORM move on that track, and moves made afterwards play on the clip and drop back into it.
+Queued cells blink until the bar. If nothing is playing, a launch starts straight away. A phrase you started on the `PHRASE` screen keeps looping while you launch chains on other tracks. To stop it, launch something else on its track, or press `Play` on an empty cell there. Launching ends any PERFORM move on that track, and moves made afterwards play on the clip and drop back into it.
 
-Switching back to SONG interrupts nothing: each track finishes its chain, then plays on down the song from that row. Tracks may be on different rows by then; launch a row first to line them up.
+Switching back to SONG interrupts nothing: each track finishes its chain, then plays on down the song from that row. A phrase started on the `PHRASE` screen just keeps looping. Tracks may be on different rows by then; launch a row first to line them up.
 
 ### PERFORM: independent playheads and live effects
 Every track has its own playhead that you can bend while the song plays, and effects you can play over it. The song keeps running silently underneath, so a track always comes home exactly on time, and nothing you do here edits the song.

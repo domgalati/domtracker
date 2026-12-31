@@ -577,7 +577,7 @@ impl UiState {
                     format!("{:02X}", c)
                 };
                 let is_cur = !on_row && r == self.song_row && tr == self.song_track;
-                let is_play = playheads[tr].active && playheads[tr].song_row == r;
+                let is_play = playheads[tr].plays_row(r);
                 let base = if c == EMPTY_U8 { t.faint } else { t.fg };
                 let (fg, bg) = self.cell_colors(r, tr, is_cur, base, t);
                 if is_play {

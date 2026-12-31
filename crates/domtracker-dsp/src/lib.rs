@@ -295,6 +295,28 @@ mod tests {
         assert!(peak(&buf) > 0.01, "did not come back");
     }
 
+    /// Launching from the SONG screen joins a phrase started on the PHRASE screen, not replaces it.
+    #[test]
+    fn launching_a_clip_keeps_a_lone_phrase_playing() {
+        let p = create_demo_project(44100);
+        let mut engine = AudioEngine::new(44100);
+        engine.start_phrase(&p, 3, 4);
+        let mut buf = vec![0.0f32; 44100 * 2];
+        engine.render(&p, &mut buf);
+        let before = engine.playheads()[3].phrase_row;
+        assert!(before > 0);
+        engine.launch(&p, 0, 1);
+        let heads = engine.playheads();
+        assert_eq!((heads[3].active, heads[3].phrase, heads[3].phrase_row), (true, 4, before));
+        assert_eq!((heads[0].active, heads[0].queued), (false, Some(0)));
+        for _ in 0..2 {
+            engine.render(&p, &mut buf);
+        }
+        let heads = engine.playheads();
+        assert_eq!((heads[0].active, heads[3].active, heads[3].phrase), (true, true, 4));
+        assert!(engine.track_peaks[3] > 0.0);
+    }
+
     /// A half-step roll repeats the same slice of audio every 1/32 note.
     #[test]
     fn a_roll_repeats_faster_than_a_step() {

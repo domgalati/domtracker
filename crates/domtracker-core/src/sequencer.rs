@@ -139,6 +139,18 @@ pub struct TrackPlayhead {
     pub queued: Option<usize>,
 }
 
+impl TrackPlayhead {
+    /// Playing a phrase started on its own, which loops without belonging to any song cell.
+    pub fn is_loose(&self) -> bool {
+        self.chain == EMPTY_U8
+    }
+
+    /// Whether the track is playing its cell of this song row.
+    pub fn plays_row(&self, row: usize) -> bool {
+        self.active && !self.is_loose() && self.song_row == row
+    }
+}
+
 #[derive(Debug, Clone)]
 struct TrackRuntime {
     head: TrackPlayhead,
@@ -485,7 +497,7 @@ impl Sequencer {
         let (mut playing, mut stopping) = (0u8, true);
         for t in (0..TRACK_COUNT).filter(|t| mask & (1 << t) != 0) {
             let head = &self.tracks[t].head;
-            if head.active && head.song_row == song_row {
+            if head.plays_row(song_row) {
                 playing |= 1 << t;
                 stopping &= self.launches[t].is_some_and(|l| l.stop);
             } else if Self::cell_phrase(project, t, song_row) != EMPTY_U8 {
@@ -500,9 +512,13 @@ impl Sequencer {
     }
 
     /// Switches between looping cells and playing down the song, without interrupting anything.
+    /// A phrase playing on its own joins LIVE mode too, and loops until something replaces it.
     pub fn set_live(&mut self, live: bool) {
-        if matches!(self.mode, PlayMode::Song | PlayMode::Live) {
-            self.mode = if live { PlayMode::Live } else { PlayMode::Song };
+        match self.mode {
+            PlayMode::Stopped => {}
+            _ if live => self.mode = PlayMode::Live,
+            PlayMode::Live => self.mode = PlayMode::Song,
+            _ => {}
         }
     }
 
@@ -716,6 +732,7 @@ impl Sequencer {
             PlayMode::Phrase { .. } => {
                 // Loop current phrase
             }
+            PlayMode::Live | PlayMode::Song if tr.head.is_loose() => {}
             PlayMode::Chain { chain, .. } => {
                 let c = &project.chains[chain as usize];
                 let len = c.active_len().max(1);

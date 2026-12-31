@@ -806,6 +806,40 @@ mod tests {
     }
 
     #[test]
+    fn a_phrase_started_on_its_own_plays_on_when_clips_are_launched() {
+        let (p, mut seq) = clip_song();
+        seq.start_phrase(&p, 0, 0xA2, &mut Vec::new());
+        run_steps(&mut seq, &p, 5);
+        seq.set_live(true);
+        assert!(!seq.playhead(0).plays_row(0), "it isn't the song's first cell");
+        assert!(!seq.toggle_stop(&p, 0, 1));
+        seq.launch(&p, 0, 0b10);
+        let ev = run_steps(&mut seq, &p, 11);
+        assert!(!ev.contains(&SeqEvent::NoteOff { track: 0 }));
+        for t in 0..2 {
+            assert!(ev.iter().any(|e| matches!(e, SeqEvent::NoteOn { track, .. } if *track == t)));
+        }
+        assert_eq!((seq.playhead(0).phrase, seq.playhead(0).phrase_row), (0xA2, 0));
+        assert!(seq.playhead(1).plays_row(0));
+
+        // Reversing past its start stays in the phrase
+        seq.set_bend(0, Some(Bend::Reverse));
+        run_steps(&mut seq, &p, 3);
+        assert_eq!((seq.playhead(0).phrase, seq.playhead(0).phrase_row), (0xA2, 13));
+        seq.set_bend(0, None);
+
+        // It keeps looping back in SONG mode, until a cell takes over its track
+        seq.set_live(false);
+        run_steps(&mut seq, &p, 29);
+        assert_eq!((seq.playhead(0).phrase, seq.playhead(0).phrase_row), (0xA2, 0));
+        seq.set_live(true);
+        seq.launch(&p, 1, 1);
+        run_steps(&mut seq, &p, 16);
+        assert_eq!(seq.playhead(0).phrase, 0xA1);
+        assert!(seq.playhead(0).plays_row(1));
+    }
+
+    #[test]
     fn bends_come_home_to_the_clip_and_end_when_another_is_launched() {
         let (mut p, mut seq) = clip_song();
         p.phrases[0xA1].rows[2].fx[0] = FxSlot::new(FxCmd::Cru, 0x66);
