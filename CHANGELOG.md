@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.9.0-beta.7
+
+A manual you can find your way around, and a little something extra.
+
+### New
+- There's something hidden in here. Finding it is up to you.
+
+### Controls
+- On TIME STATS, only Option goes back now. Edit used to as well.
 
 ### Docs
 - The manual has a contents list, a new order that follows how you make a song, and more pictures.
