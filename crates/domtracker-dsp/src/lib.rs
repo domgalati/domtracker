@@ -93,7 +93,8 @@ mod tests {
         let mut sample_idx = 22050usize;
         for &cmd in &all_roller {
             rack.apply_command(cmd, 0x68, 132.0);
-            if cmd != FxCmd::Fxo {
+            // CMF only shapes a comb that's on
+            if !matches!(cmd, FxCmd::Fxo | FxCmd::Cmf) {
                 assert!(rack.has_active_fx(), "{:?} did not latch active", cmd);
             }
             for _ in 0..1024 {
