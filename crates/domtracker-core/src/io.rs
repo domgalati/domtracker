@@ -558,6 +558,9 @@ pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
             }
             out.push('\n');
         }
+        if inst.fm != [0; 2] {
+            out.push_str(&format!("FM {:02X} {} {}\n", ii, inst.fm[0], inst.fm[1]));
+        }
         if !inst.slice_starts.is_empty() {
             out.push_str(&format!("SL {:02X}", ii));
             for s in &inst.slice_starts {
@@ -876,6 +879,14 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
                                 fine: signed(f[3], Osc::MAX_FINE),
                             };
                         }
+                    }
+                }
+            }
+            // Oscillators bending each other; older versions skip this and play them plain
+            "FM" if parts.len() >= 4 => {
+                if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
+                    if ii < p.instruments.len() {
+                        p.instruments[ii].fm = [parts[2].parse().unwrap_or(0), parts[3].parse().unwrap_or(0)];
                     }
                 }
             }

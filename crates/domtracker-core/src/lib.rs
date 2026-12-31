@@ -112,6 +112,8 @@ mod tests {
         p.instruments[1].default_table = 0x0A;
         p.instruments[2].oscs[1] =
             super::model::Osc { wave: super::model::OscWave::Noise, level: 0x12, tune: -24, fine: 33 };
+        p.instruments[2].fm = [0x40, 0xFF];
+        p.instruments[2].mods[0].dest = super::model::ModDest::Fm;
         p.grooves[2].steps[0] = 8;
         p.mixer.track_volume[4] = 0x33;
         (p.mixer.track_pan[0], p.mixer.track_pan[7]) = (0x00, 0xFF);

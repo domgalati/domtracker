@@ -223,7 +223,7 @@ Every instrument has two modulators, on a second page of `INST`. Press `Down` pa
 | Rows | What they do |
 | --- | --- |
 | `TYPE` | `ENVELOPE`, which runs once per note, or an LFO, which repeats: `LFO SIN`, `LFO TRI`, `LFO RMP` or `LFO SQR`. `Opt + Edit` here removes the modulator |
-| `DEST` | What it moves: `PITCH`, `VOLUME`, `CUTOFF`, `RES`, `TIMBRE`, `COLOR` or `PAN`. On `ANALOG`, those two are `WIDTH` and `SUB`. Samplers have neither |
+| `DEST` | What it moves: `PITCH`, `VOLUME`, `CUTOFF`, `RES`, `TIMBRE`, `COLOR` or `PAN`. On `ANALOG`, those two are `WIDTH` and `SUB`, and there is also `FM 2>1`. Samplers have neither |
 | `AMOUNT` | How far, from `-7F` to `+7F`. Negative amounts move it the other way |
 | `ATTACK`, `DECAY`, `SUSTAIN`, `RELEASE` | An envelope's shape. They work like the volume envelope's |
 | `RATE` | An LFO's speed |
@@ -238,12 +238,15 @@ Three oscillators play together through one filter, in the style of a Juno or SH
 | `WAVE` | `SAW`, `PULSE`, `SINE` or `NOISE` |
 | `LEVEL` | How loud it is in the mix. `00` turns it off |
 | `TUNE`, `FINE` | Semitones and cents above or below the note |
+| `FM 2>1` | How far oscillator 2 bends oscillator 1: a little growls, a lot clangs |
+| `FM 3>2` | How far oscillator 3 bends oscillator 2. With `FM 2>1` up too, it reaches oscillator 1 |
 
 On the main page, `WIDTH` is the pulse width of every `PULSE` oscillator (`80` is a square), and `SUB` is the level of a square one octave below oscillator 1. In a phrase, `TMB` sets the width, `CLR` the sub, and `SHP 00` to `SHP 03` the wave of oscillator 1.
 
 * **Pad:** use two or three oscillators, a few cents apart. Give it a slow `ATTACK`, some `SUSTAIN` and a long `RELEASE`, then point a slow `LFO TRI` at `WIDTH` and turn up `CHORUS`.
 * **Chords from one track:** tune the oscillators to `+00`, `+04` and `+07` for major, or `+00`, `+03` and `+07` for minor. The shape is the same on every note, and a new note cuts off the last one's tail.
 * **Mono bass:** use one `SAW` with plenty of `SUB`, and `LP 24DB` with `CUTOFF` around `40` and `RES` around `A0`. Add a short envelope to `CUTOFF` on the MOD page. `PRT` on a step slides to its note without starting it again.
+* **FM bell or pluck:** an oscillator bends the next one even with its `LEVEL` at `00`. Make oscillators 1 and 2 `SINE`, turn 2 down to `00` and tune it to `+19`. Leave `FM 2>1` at `00`, and on the MOD page point an `ENVELOPE` with a short `DECAY` at it. A `TUNE` of `+12` or `+19` sounds musical, and `+06` or `+11` clangs.
 
 ### Loading a sample
 1. On `INST`, choose an instrument and set `TYPE` to `SAMPLER`.

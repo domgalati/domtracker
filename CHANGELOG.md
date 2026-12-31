@@ -6,6 +6,7 @@
 - `TRM` is a tremolo effect: the first digit is its speed and the second its depth. Older versions can open songs that use it, but leave it out.
 - Tremolo in `.mod` files (`7xy`) is kept, as `TRM`. To get it in a song you've already made from a `.mod`, open the `.mod` again.
 - Each slice can play its own way: reversed, louder or quieter, tuned, faded, or stopping at its end instead of playing on. The settings are on a new second page of the LAB, below `SENS`, and never change the `.wav`. Older versions can open these songs, but play the slices as recorded.
+- `ANALOG` has FM, at the bottom of its `OSCS` page: `FM 2>1` makes oscillator 2 bend oscillator 1, and `FM 3>2` makes oscillator 3 bend oscillator 2. Envelopes and LFOs on the MOD page can move `FM 2>1`. Older versions can open songs that use it, but play them without the FM.
 - The comb filter is tuned to notes, so you can play melodies on it. `CMB` now takes a note, such as `CMB 30` for C-3, and `CMF` sets how long it rings.
 - `COMB` on PERFORM plays the comb filter live, over three octaves. Change the note while holding it to slide there.
 
