@@ -299,11 +299,11 @@ On a step with a note, they start the note from there. **On a step without one, 
 C   C-4  03  SLC 02    a new note, from slice 02
 ```
 
-A slice plays on into the next one until something moves or stops it. `RET` repeats from the last slice or offset.
+A slice plays on into the next one until something moves or stops it, unless its `END` is `STOP` [in the LAB](#how-each-slice-plays). `RET` repeats from the last slice or offset.
 
 ### LAB: find offsets and slice samples
 <p align="center">
-  <img src="images/lab.png" alt="The LAB screen: a drum break cut into 12 slices, numbered along the top, with offsets along the bottom and five rows of settings underneath">
+  <img src="images/lab.png" alt="The LAB screen: a drum break cut into 12 slices, numbered along the top, with offsets along the bottom and the rows for slicing it underneath">
 </p>
 
 `LAB` is above `INST` on the map and shows the same instrument's sample. If it has none yet, [load one](#loading-a-sample) first. Slices are red and labelled along the top; offsets are labelled along the bottom. Zoom in to see every one labelled.
@@ -312,9 +312,9 @@ A slice plays on into the next one until something moves or stops it. `RET` repe
 
 | Row | What it does |
 | --- | --- |
-| `OFFSET` | `Left/Right` moves the cursor by one offset, `Edit + Up/Down` by `10`. `Shift + Edit` starts a slice here |
 | `SLICE` | `Left/Right` moves the cursor by one slice, `Edit + Up/Down` by 4. `Shift + Edit` splits it in two, and `Opt + Edit` removes it, joining it to the one before |
 | `START` | Where the slice starts, in sample frames, as six hex digits. `Left/Right` chooses a digit, `Edit + Up/Down` changes it and plays the slice, `Opt + Left/Right` changes slice |
+| `OFFSET` | For finding `OFS` values, and for adding a slice exactly where you want one. `Left/Right` moves the cursor by one offset, `Edit + Up/Down` by `10`. `Shift + Edit` starts a slice here |
 | `SLICES` | How many equal slices. This replaces any you've placed yourself. `Opt + Edit` turns slices off |
 | `SENS` | `Edit` puts a slice on every drum hit. Keep holding it and use the D-Pad to change the sensitivity: higher finds quieter hits |
 
@@ -322,9 +322,31 @@ A slice plays on into the next one until something moves or stops it. `RET` repe
 * **`Opt + Up/Down`**: Zoom in or out.
 * **`Opt + Left/Right`**: Go to the previous or next instrument with a sample (except on `START`).
 
-Slices stay in order, so one can't be moved past its neighbours. Adding or removing a slice renumbers the ones after it, and slicing again can renumber them all, but `SLC` values in your phrases don't change. It's easiest to finish slicing before writing the phrase. All of it can be undone.
+Slices stay in order, so one can't be moved past its neighbours. Adding or removing a slice renumbers the ones after it, and slicing again can renumber them all, but `SLC` values in your phrases don't change. If you slice again, slices that still start in the same place keep [their settings](#how-each-slice-plays), and the rest lose them. It's easiest to finish slicing before writing the phrase. All of it can be undone.
 
 Bright lines are the jumps in the open phrase: blue for `SLC`, purple for `OFS`. The `OFFSET` or `SLICE` row says which steps use the one under the cursor. If the phrase row you came from has a jump, the cursor starts there.
+
+#### How each slice plays
+<p align="center">
+  <img src="images/lab-settings.png" alt="The second page of the LAB: slice 04 is highlighted and louder, slice 02 fades out and slice 09 is reversed, with rows for END, DIR, VOL, PITCH and FADE underneath">
+</p>
+
+Go down past `SENS` for a second page, with settings for the slice under the cursor. Every `SLC` that goes to the slice uses them. Your `.wav` file never changes.
+
+`Left/Right` changes slice from any row, so you can stay on `VOL` and level a whole break. `Edit + D-Pad` changes a setting and plays the slice, and `Opt + Edit` puts it back.
+
+| Row | What it does |
+| --- | --- |
+| `SLICE` | The slice these settings are for. `Opt + Edit` puts them all back |
+| `END` | `NEXT` plays on into the next slice, and `STOP` goes quiet at the end of this one. Reversed slices and ones that fade out always stop |
+| `DIR` | `FWD` plays forwards, and `REV` backwards from the end of the slice. In a sample that's already playing backwards, `REV` turns the slice forwards |
+| `VOL` | `80` leaves the volume alone, `00` mutes the slice and `FF` nearly doubles it |
+| `PITCH` | Up to 24 semitones either way. Like a note, it changes the speed too |
+| `FADE` | How much of the slice fades: `OUT 7F` fades out over all of it, and `IN 7F` fades in. Turn it up for `OUT` and down for `IN` |
+
+The waveform shows the result. Slices with settings of their own have orange numbers, and an orange dot marks the end of each one that stops.
+
+When a slice plays on into the next, its volume and pitch carry on too, until an `SLC`, an `OFS` or a new note. A slice that has stopped only goes quiet: the note is still there, so an `SLC` without a note starts it again.
 
 The small waveform on `PHRASE` has the same markers. The current row's is brighter and moves as you change its value.
 

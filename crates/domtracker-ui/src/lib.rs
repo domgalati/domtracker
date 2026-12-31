@@ -2,6 +2,7 @@ pub mod edit;
 pub mod font;
 pub mod framebuffer;
 pub mod lab;
+pub mod peaks;
 mod loops;
 pub mod map;
 mod mods;

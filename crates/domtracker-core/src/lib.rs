@@ -100,6 +100,11 @@ mod tests {
         let mut p = create_demo_project(44100);
         p.instruments[3].play_mode = super::model::SamplePlayMode::PingPong;
         p.instruments[3].set_slice_starts(vec![0, 0x1234, 0x1_0000]);
+        p.instruments[3].set_slice_shape(
+            1,
+            super::model::SliceShape { stop: true, reverse: true, volume: 0xC0, pitch: -24, fade: -0x7F },
+        );
+        p.instruments[3].set_slice_shape(2, super::model::SliceShape { fade: 0x20, ..Default::default() });
         (p.instruments[3].loop_start, p.instruments[3].loop_end) = (0x0123, 0x1_4567);
         p.instruments[1].transpose = -7;
         (p.instruments[1].env_sustain, p.instruments[1].env_release) = (0x80, 0x90);
@@ -125,6 +130,26 @@ mod tests {
     }
 
     #[test]
+    fn slices_keep_how_they_play_when_the_sample_is_sliced_again() {
+        use super::model::{Instrument, SliceShape};
+        let loud = SliceShape { volume: 0xFF, ..Default::default() };
+        let mut inst = Instrument::default();
+        inst.set_equal_slices(4);
+        inst.set_slice_shape(2, loud);
+        // Halfway is slice 4 of 8, and there again among hits
+        inst.reslice(1600, |i| i.set_equal_slices(8));
+        assert_eq!((inst.slice_shape(4), inst.slice_shape(2)), (loud, SliceShape::default()));
+        inst.reslice(1600, |i| i.set_slice_starts(vec![0, 800, 900]));
+        assert_eq!((inst.slice_shape(1), inst.slice_shapes.len()), (loud, 2));
+        // Numbers past the last slice start again, as `SLC` does
+        assert_eq!((inst.slice_shape(4), inst.slice_end(4, 1600)), (loud, Some(900.0)));
+        inst.set_slice_shape(1, SliceShape::default());
+        assert!(inst.slice_shapes.is_empty());
+        inst.set_equal_slices(0);
+        assert_eq!((inst.slice_shape(1), inst.slice_end(1, 1600)), (SliceShape::default(), None));
+    }
+
+    #[test]
     fn songs_without_slice_starts_keep_their_equal_slices() {
         let p = create_demo_project(44100);
         let tmp = std::env::temp_dir().join("domtracker_test_equal_slices.dtr");
@@ -132,6 +157,7 @@ mod tests {
         let text = std::fs::read_to_string(&tmp).unwrap();
         assert!(!text.contains("\nSL "), "only songs that use them get the new line");
         assert!(!text.contains("\nLP "), "and the same for loop points");
+        assert!(!text.contains("\nSS "), "and for how slices play");
         let l = load_project(&tmp).expect("load failed");
         assert_eq!((l.instruments[3].slices, l.instruments[3].slice_starts.len()), (16, 0));
         assert_eq!(l.instruments[3].slice_frame(4, 1600), Some(400.0));

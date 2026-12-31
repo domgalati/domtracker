@@ -510,6 +510,47 @@ impl Modulator {
     }
 }
 
+/// How a slice plays when `SLC` goes to it. The sample itself never changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SliceShape {
+    /// Stop at the end of the slice instead of playing on into the next. See `stops`.
+    pub stop: bool,
+    pub reverse: bool,
+    /// 0x80 leaves it alone, and 0xFF is nearly twice as loud.
+    pub volume: u8,
+    /// Semitones.
+    pub pitch: i8,
+    /// How much of the slice fades, in 127ths: the end of it above 0, or the start below.
+    pub fade: i8,
+}
+
+impl Default for SliceShape {
+    fn default() -> Self {
+        Self { stop: false, reverse: false, volume: 0x80, pitch: 0, fade: 0 }
+    }
+}
+
+impl SliceShape {
+    pub const MAX_PITCH: i8 = 24;
+    pub const MAX_FADE: i8 = 0x7F;
+
+    /// A reversed slice has nowhere to play on to, and a faded one has gone silent.
+    pub fn stops(&self) -> bool {
+        self.stop || self.reverse || self.fade > 0
+    }
+
+    /// The volume a fraction of the way through the slice, in the order it's heard.
+    pub fn gain_at(&self, through: f32) -> f32 {
+        let part = self.fade.unsigned_abs() as f32 / Self::MAX_FADE as f32;
+        let fade = match self.fade {
+            0 => 1.0,
+            1.. => (1.0 - through) / part,
+            _ => through / part,
+        };
+        fade.clamp(0.0, 1.0) * self.volume as f32 / 128.0
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Instrument {
     pub name: String,
@@ -535,6 +576,8 @@ pub struct Instrument {
     pub slices: u8,      // 0 = off, up to MAX_SLICES
     /// First frame of each slice, in order. Empty while the slices are equal.
     pub slice_starts: Vec<u32>,
+    /// How each slice plays, up to the last one that's been changed. See `slice_shape`.
+    pub slice_shapes: Vec<SliceShape>,
     pub base_note: u8,   // default 60 (C-4)
     // Common voice parameters
     pub transpose: i8,
@@ -578,6 +621,7 @@ impl Default for Instrument {
             loop_end: 0,
             slices: 0,
             slice_starts: Vec::new(),
+            slice_shapes: Vec::new(),
             base_note: 60,
             transpose: 0,
             transpose_enabled: true,
@@ -702,6 +746,46 @@ impl Instrument {
             Some(&s) => (s as usize).min(frames.saturating_sub(1)) as f64,
             None => i as f64 / self.slices as f64 * frames as f64,
         })
+    }
+
+    /// The frame after the last one of slice `i`.
+    pub fn slice_end(&self, i: u8, frames: usize) -> Option<f64> {
+        let i = i.checked_rem(self.slices)?;
+        if i + 1 == self.slices { Some(frames as f64) } else { self.slice_frame(i + 1, frames) }
+    }
+
+    pub fn slice_shape(&self, i: u8) -> SliceShape {
+        let i = i.checked_rem(self.slices);
+        i.and_then(|i| self.slice_shapes.get(i as usize)).copied().unwrap_or_default()
+    }
+
+    pub fn set_slice_shape(&mut self, i: u8, shape: SliceShape) {
+        let i = i as usize;
+        if self.slice_shapes.len() <= i {
+            self.slice_shapes.resize(i + 1, SliceShape::default());
+        }
+        self.slice_shapes[i] = shape;
+        self.trim_slice_shapes();
+    }
+
+    /// Drops the untouched ones off the end, so instruments that play the same are equal.
+    fn trim_slice_shapes(&mut self) {
+        while self.slice_shapes.last() == Some(&SliceShape::default()) {
+            self.slice_shapes.pop();
+        }
+    }
+
+    /// Slices a sample of `frames` some other way. Slices that still start on the same frame keep
+    /// the way they play.
+    pub fn reslice(&mut self, frames: usize, edit: impl FnOnce(&mut Self)) {
+        let starts = |inst: &Self| -> Vec<u32> {
+            (0..inst.slices).filter_map(|i| inst.slice_frame(i, frames)).map(|f| f as u32).collect()
+        };
+        let old: Vec<_> = starts(self).into_iter().zip(0..).map(|(f, i)| (f, self.slice_shape(i))).collect();
+        edit(self);
+        let kept = |f: u32| old.iter().find(|(start, _)| *start == f).map(|(_, shape)| *shape);
+        self.slice_shapes = starts(self).into_iter().map(|f| kept(f).unwrap_or_default()).collect();
+        self.trim_slice_shapes();
     }
 
     /// The frame a jump lands on. `None` for a slice while slices are off.

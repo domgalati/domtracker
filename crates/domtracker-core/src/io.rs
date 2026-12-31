@@ -7,7 +7,7 @@ use std::path::Path;
 use crate::fx::{FxCmd, FxSlot};
 use crate::model::{
     BeatSyncMode, FilterMode, Groove, Instrument, InstrumentKind, ModDest, ModKind, Modulator, Osc, OscWave, Project,
-    SampleBuffer, SamplePlayMode, EMPTY_U8, FX_COLS, GROOVE_STEPS, PHRASE_STEPS, SONG_ROWS,
+    SampleBuffer, SamplePlayMode, SliceShape, EMPTY_U8, FX_COLS, GROOVE_STEPS, MAX_SLICES, PHRASE_STEPS, SONG_ROWS,
     TABLE_STEPS, TRACK_COUNT,
 };
 
@@ -565,6 +565,14 @@ pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
             }
             out.push('\n');
         }
+        for (i, s) in inst.slice_shapes.iter().take(inst.slices as usize).enumerate() {
+            if *s != SliceShape::default() {
+                out.push_str(&format!(
+                    "SS {:02X} {:02X} {} {} {} {} {}\n",
+                    ii, i, s.stop as u8, s.reverse as u8, s.volume, s.pitch, s.fade
+                ));
+            }
+        }
         if inst.has_loop_points() {
             out.push_str(&format!("LP {:02X} {:06X} {:06X}\n", ii, inst.loop_start, inst.loop_end));
         }
@@ -878,6 +886,22 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
                 if let (Ok(ii), Ok(starts)) = (usize::from_str_radix(parts[1], 16), starts) {
                     if ii < p.instruments.len() && starts.windows(2).all(|w| w[0] < w[1]) {
                         p.instruments[ii].set_slice_starts(starts);
+                    }
+                }
+            }
+            // How a slice plays; older versions skip this and play it as recorded
+            "SS" if parts.len() >= 8 => {
+                if let (Ok(ii), Ok(i)) = (usize::from_str_radix(parts[1], 16), u8::from_str_radix(parts[2], 16)) {
+                    if ii < p.instruments.len() && (i as usize) < MAX_SLICES {
+                        let signed = |s: &str, max: i8| s.parse().unwrap_or(0i8).clamp(-max, max);
+                        let shape = SliceShape {
+                            stop: parts[3] == "1",
+                            reverse: parts[4] == "1",
+                            volume: parts[5].parse().unwrap_or(0x80),
+                            pitch: signed(parts[6], SliceShape::MAX_PITCH),
+                            fade: signed(parts[7], SliceShape::MAX_FADE),
+                        };
+                        p.instruments[ii].set_slice_shape(i, shape);
                     }
                 }
             }
