@@ -11,8 +11,8 @@ use crate::model::{
     TABLE_STEPS, TRACK_COUNT,
 };
 
-const DEMO_BREAK_NAME: &str = "BRK140";
-const DEMO_BREAK_RATE: u32 = 44100;
+pub(crate) const DEMO_BREAK_NAME: &str = "BRK140";
+pub(crate) const DEMO_BREAK_RATE: u32 = 44100;
 
 /// Generates a crisp 1-bar synthesized drum break at 140 BPM native tempo so the
 /// Sampler's Renoise-style Beat Sync (sync_lines = 16) can be demonstrated at any song BPM!
@@ -89,7 +89,7 @@ pub fn make_demo_breakbeat(sample_rate: u32) -> SampleBuffer {
     SampleBuffer::from_mono(DEMO_BREAK_NAME, sample_rate, &mono)
 }
 
-/// Creates a playable demo project showcasing Braids, Wavsynth, Beat-Synced Breakbeat Sampler,
+/// The demo from before `demo::demo_song`, kept for tests, benchmarks and pictures: showcases Braids, Wavsynth, Beat-Synced Breakbeat Sampler,
 /// and Renoise/M8 FX commands (ARP, TMB, PRB, OFS, RET, REV).
 pub fn create_demo_project(sample_rate: u32) -> Project {
     let mut p = Project::default();
@@ -478,6 +478,7 @@ pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
             InstrumentKind::Sampler => 3,
             InstrumentKind::Chiptune => 4,
             InstrumentKind::Analog => 5,
+            InstrumentKind::Rings => 6,
         };
         let sync_id = match inst.beat_sync {
             BeatSyncMode::Off => 0,
@@ -524,7 +525,7 @@ pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
             out.push_str(&format!("INAME {:02X} {}\n", ii, inst.name.trim()));
         }
         out.push_str(&format!(
-            "IX {:02X} {} {} {} {} {} {} 255 {}", // 255 was a sample length that never did anything
+            "IX {:02X} {} {} {} {} {} {} 255 255", // a sample length and a dry level that nothing could change
             ii,
             inst.play_mode as u8,
             inst.transpose,
@@ -532,7 +533,6 @@ pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
             inst.fine_tune,
             inst.base_note,
             inst.sample_start,
-            inst.dry,
         ));
         for m in &inst.mods {
             out.push_str(&format!(
@@ -560,6 +560,9 @@ pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
         }
         if inst.fm != [0; 2] {
             out.push_str(&format!("FM {:02X} {} {}\n", ii, inst.fm[0], inst.fm[1]));
+        }
+        if (inst.damp, inst.position) != (Instrument::DAMP, Instrument::POSITION) {
+            out.push_str(&format!("RG {:02X} {} {}\n", ii, inst.damp, inst.position));
         }
         if !inst.slice_starts.is_empty() {
             out.push_str(&format!("SL {:02X}", ii));
@@ -604,6 +607,13 @@ pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
     if mx.track_pan != [0x80; TRACK_COUNT] {
         out.push_str("TP");
         for v in mx.track_pan {
+            out.push_str(&format!(" {v}"));
+        }
+        out.push('\n');
+    }
+    if !mx.ducking_is_default() {
+        out.push_str("DK");
+        for v in mx.duck_by.iter().chain(&mx.duck_amount) {
             out.push_str(&format!(" {v}"));
         }
         out.push('\n');
@@ -776,6 +786,7 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
                             3 => InstrumentKind::Sampler,
                             4 => InstrumentKind::Chiptune,
                             5 => InstrumentKind::Analog,
+                            6 => InstrumentKind::Rings,
                             _ => InstrumentKind::None,
                         };
                         inst.shape = parts[3].parse().unwrap_or(0);
@@ -842,7 +853,6 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
                         inst.fine_tune = parts[5].parse().unwrap_or(0);
                         inst.base_note = parts[6].parse().unwrap_or(60);
                         inst.sample_start = parts[7].parse().unwrap_or(0);
-                        inst.dry = parts[9].parse().unwrap_or(0xFF);
                         for (mi, m) in inst.mods.iter_mut().enumerate() {
                             let f = &parts[10 + mi * 5..15 + mi * 5];
                             m.kind = ModKind::Off.step(f[0].parse::<u8>().unwrap_or(0) as i32);
@@ -887,6 +897,15 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
                 if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
                     if ii < p.instruments.len() {
                         p.instruments[ii].fm = [parts[2].parse().unwrap_or(0), parts[3].parse().unwrap_or(0)];
+                    }
+                }
+            }
+            // How long Rings rings, and where it's struck
+            "RG" if parts.len() >= 4 => {
+                if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
+                    if let Some(inst) = p.instruments.get_mut(ii) {
+                        inst.damp = parts[2].parse().unwrap_or(Instrument::DAMP);
+                        inst.position = parts[3].parse().unwrap_or(Instrument::POSITION);
                     }
                 }
             }
@@ -951,6 +970,14 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
             "TP" if parts.len() > TRACK_COUNT => {
                 for (v, s) in p.mixer.track_pan.iter_mut().zip(&parts[1..]) {
                     *v = s.parse().unwrap_or(*v);
+                }
+            }
+            "DK" if parts.len() > TRACK_COUNT * 2 => {
+                let (by, amount) = parts[1..].split_at(TRACK_COUNT);
+                for (t, (by, amount)) in by.iter().zip(amount).enumerate() {
+                    let by = by.parse().unwrap_or(0);
+                    p.mixer.duck_by[t] = if by as usize > TRACK_COUNT || by as usize == t + 1 { 0 } else { by };
+                    p.mixer.duck_amount[t] = amount.parse().unwrap_or(p.mixer.duck_amount[t]);
                 }
             }
             "SP" if parts.len() >= 3 => {

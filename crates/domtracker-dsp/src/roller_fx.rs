@@ -11,6 +11,7 @@ use std::f32::consts::PI;
 use domtracker_core::fx::FxCmd;
 
 use crate::components::sin_turns;
+use crate::rings::Resonator;
 
 const TWO_PI: f64 = std::f64::consts::TAU;
 
@@ -301,6 +302,11 @@ impl Reader {
     }
 }
 
+/// How much of the track is left under the resonator, so its hits still cut through, and how much
+/// ringing goes over it.
+const RESONATOR_DRY: f32 = 0.6;
+const RESONATOR_WET: f32 = 0.5;
+
 /// Keeps a ringing comb within +/-4: untouched up to 2, then rounded off instead of clipped.
 #[inline]
 fn soft_limit(x: f32) -> f32 {
@@ -325,9 +331,10 @@ enum ColourSlot {
     Gate = 11,
     Skip = 12,
     PanChop = 13,
+    Resonator = 14,
 }
 
-const NUM_COLOUR: usize = 14;
+const NUM_COLOUR: usize = 15;
 
 #[derive(Clone, Default)]
 struct ColourState {
@@ -402,6 +409,9 @@ pub struct RollerRack {
     comb_ring: [Ring; 2],
     /// The comb's last `CMF`, which waits here for a `CMB` if none is on.
     comb_feedback: u8,
+    resonator: Resonator,
+    /// The last `RSD`, which waits here for an `RSN` if none is on.
+    resonator_shape: u8,
     jet_ring: [Ring; 2],
     spread_ring: Ring,
     lp_sweep: RollerSvf,
@@ -452,6 +462,8 @@ impl RollerRack {
                 Ring::new((sr / 20.0) as usize),
             ],
             comb_feedback: 0,
+            resonator: Resonator::new(sample_rate),
+            resonator_shape: 0,
             jet_ring: [
                 Ring::new((sr * 0.02) as usize),
                 Ring::new((sr * 0.02) as usize),
@@ -486,6 +498,7 @@ impl RollerRack {
             c.active = false;
         }
         self.comb_feedback = 0;
+        self.resonator_shape = 0;
         self.preamp.set_drive_db(0.0);
         self.echo_throw_target = 0.0;
         self.reverb_throw_target = 0.0;
@@ -513,6 +526,7 @@ impl RollerRack {
             *c = ColourState::default();
         }
         self.comb_feedback = 0;
+        self.resonator_shape = 0;
         self.echo_throw_target = 0.0;
         self.echo_throw_amt = 0.0;
         self.reverb_throw_target = 0.0;
@@ -540,6 +554,12 @@ impl RollerRack {
             && self.reverb_throw_target == 0.0
             && self.reverb_throw_amt == 0.0
             && !self.colour.iter().any(|c| c.active || c.amount > 0.0)
+    }
+
+    /// Whether sound passes straight through, with no effect on or fading out.
+    #[inline]
+    pub fn is_idle(&self) -> bool {
+        self.idle
     }
 
     /// Applies a latched Roller tracker command (`val == 0` disables that effect; `FXO` clears all).
@@ -573,6 +593,16 @@ impl RollerRack {
             let comb = &self.colour[ColourSlot::Comb as usize];
             if comb.active {
                 self.set_colour(ColourSlot::Comb, comb.val);
+            }
+            return;
+        }
+
+        // --- Resonator Shape ---
+        if cmd == FxCmd::Rsd {
+            self.resonator_shape = val;
+            let resonator = &self.colour[ColourSlot::Resonator as usize];
+            if resonator.active {
+                self.set_colour(ColourSlot::Resonator, resonator.val);
             }
             return;
         }
@@ -631,6 +661,7 @@ impl RollerRack {
             FxCmd::Drv => Some(ColourSlot::Drive),
             FxCmd::Jet => Some(ColourSlot::JetFlanger),
             FxCmd::Cmb => Some(ColourSlot::Comb),
+            FxCmd::Rsn => Some(ColourSlot::Resonator),
             FxCmd::Rng => Some(ColourSlot::RingMod),
             FxCmd::Det => Some(ColourSlot::DetuneSpread),
             FxCmd::Shf => Some(ColourSlot::PitchShift),
@@ -708,6 +739,12 @@ impl RollerRack {
                 let fb = 0.98 * if self.comb_feedback == 0 { 0xE0 } else { self.comb_feedback } as f64 / 255.0;
                 [d, fb, 0.0, 0.0, 0.0, 0.0]
             }
+            ColourSlot::Resonator => {
+                // Structure is most in tune at 4
+                let shape = if self.resonator_shape == 0 { 0x48 } else { self.resonator_shape };
+                let digit = |d: u8| d as f64 / 15.0;
+                [val.min(0x7F) as f64, digit(shape >> 4), digit(shape & 0x0F), 0.0, 0.0, 0.0]
+            }
             ColourSlot::LowpassSweep | ColourSlot::HighpassSweep => {
                 let is_lp = slot == ColourSlot::LowpassSweep;
                 let sweep_beats = 0.25 * (16.0f64).powf(lo / 15.0); // 0.25..4 beats
@@ -766,6 +803,9 @@ impl RollerRack {
             }
             // Its delay and feedback, which slide to new values only while it is sounding
             ColourSlot::Comb if fresh => (s.phase, s.phase2) = (params[0], params[1]),
+            ColourSlot::Resonator if fresh => {
+                self.resonator.start([params[0] as f32, params[1] as f32, params[2] as f32]);
+            }
             ColourSlot::LowpassSweep if fresh => self.lp_sweep.reset(),
             ColourSlot::HighpassSweep if fresh => self.hp_sweep.reset(),
             ColourSlot::BandWobble if fresh => self.band.reset(),
@@ -1362,6 +1402,13 @@ impl RollerRack {
                 wl = yl * makeup;
                 wr = yr * makeup;
             }
+            ColourSlot::Resonator => {
+                let [note, structure, damping, ..] = self.colour[idx].p;
+                let settings = [note as f32, structure as f32, damping as f32];
+                let (rl, rr) = self.resonator.next(0.5 * (*l + *r), settings);
+                wl = soft_limit(*l * RESONATOR_DRY + rl * RESONATOR_WET);
+                wr = soft_limit(*r * RESONATOR_DRY + rr * RESONATOR_WET);
+            }
             ColourSlot::JetFlanger => {
                 let cycle_beats = match val >> 4 {
                     0..=2 => 16.0,
@@ -1505,7 +1552,7 @@ impl RollerRack {
         self.hist_r[w_idx] = in_r;
 
         // Fast-path bypass when no Roller FX are active or fading out:
-        // skips all 14 colour processors & prevents subnormal/denormal spikes on silent tracks!
+        // skips every colour processors & prevents subnormal/denormal spikes on silent tracks!
         if self.idle {
             self.now += 1;
             return [in_l, in_r, 0.0, 0.0, 0.0, 0.0];
@@ -1553,6 +1600,7 @@ impl RollerRack {
             ColourSlot::Drive,
             ColourSlot::RingMod,
             ColourSlot::Comb,
+            ColourSlot::Resonator,
             ColourSlot::JetFlanger,
             ColourSlot::LowpassSweep,
             ColourSlot::HighpassSweep,
@@ -1692,5 +1740,78 @@ mod tests {
         // Past the fade in, which starts from the dry input
         let ringing = peak(&out[4410..]);
         assert!(ringing > 0.5 && ringing < 1.2, "{ringing}");
+    }
+
+    #[test]
+    fn the_resonator_rings_at_its_pitch() {
+        for note in [36u8, 48, 57, 69, 81] {
+            let level = |semis: f64| {
+                let hz = 440.0 * 2.0f64.powf((note as f64 + semis - 69.0) / 12.0);
+                let mut rack = RollerRack::new(SR);
+                rack.apply_command(FxCmd::Rsn, note, 120.0);
+                run(&mut rack, 22050, |i| 0.1 * sine(hz, i));
+                // What's left after the sound stops is all ringing
+                peak(&run(&mut rack, 4410, |_| 0.0)[100..])
+            };
+            let on = level(0.0);
+            for semis in [-0.5, 0.5, -6.0, 6.0] {
+                assert!(level(semis) < 0.7 * on, "{note} {semis}: {} against {on}", level(semis));
+            }
+        }
+    }
+
+    #[test]
+    fn resonator_shape_sets_how_long_it_rings_in_either_order() {
+        let ring = |cmds: &[(FxCmd, u8)]| {
+            let mut rack = RollerRack::new(SR);
+            for &(cmd, val) in cmds {
+                rack.apply_command(cmd, val, 120.0);
+            }
+            run(&mut rack, 4410, |i| sine(220.0, i));
+            peak(&run(&mut rack, 44100, |_| 0.0)[33075..])
+        };
+        let (rsn, usual) = ((FxCmd::Rsn, 57), ring(&[(FxCmd::Rsn, 57)]));
+        assert!(ring(&[rsn, (FxCmd::Rsd, 0x4E)]) > 1.5 * usual);
+        assert!(ring(&[rsn, (FxCmd::Rsd, 0x44)]) < 0.3 * usual);
+        assert_eq!(ring(&[(FxCmd::Rsd, 0x4E), rsn]), ring(&[rsn, (FxCmd::Rsd, 0x4E)]));
+        assert_eq!(ring(&[(FxCmd::Rsd, 0x4E), (FxCmd::Fxo, 0), rsn]), usual);
+    }
+
+    #[test]
+    fn a_sounding_resonator_slides_to_a_new_pitch_without_a_click() {
+        let mut rack = RollerRack::new(SR);
+        let mut at = 0;
+        let mut play = |rack: &mut RollerRack, n| {
+            let from = at;
+            at += n;
+            run(rack, n, |i| sine(220.0, from + i))
+        };
+        rack.apply_command(FxCmd::Rsn, 57, 120.0);
+        play(&mut rack, 20000);
+        let mut out = vec![];
+        for (note, shape) in [(60, 0), (45, 0x4F), (69, 0x86), (57, 0x2C)] {
+            rack.apply_command(FxCmd::Rsn, note, 120.0);
+            rack.apply_command(FxCmd::Rsd, shape, 120.0);
+            out.extend(play(&mut rack, 5000));
+        }
+        rack.apply_command(FxCmd::Rsn, 0, 120.0);
+        out.extend(play(&mut rack, 5000));
+        assert!(biggest_step(&out) < 0.08, "{}", biggest_step(&out));
+        assert!(!rack.has_active_fx() && rack.is_idle());
+    }
+
+    #[test]
+    fn the_resonator_starts_silent_and_stays_bounded() {
+        let mut rack = RollerRack::new(SR);
+        for (note, shape) in [(33, 0x4F), (57, 0x4F), (81, 0xFF), (57, 0x0F)] {
+            rack.apply_command(FxCmd::Rsn, note, 120.0);
+            assert_eq!(peak(&run(&mut rack, 5000, |_| 0.0)), 0.0, "played what it last heard");
+            rack.apply_command(FxCmd::Rsd, shape, 120.0);
+            let hz = 440.0 * 2.0f64.powf((note as f64 - 69.0) / 12.0);
+            let loud = peak(&run(&mut rack, SR as usize, |i| 5.0 * sine(hz, i)));
+            assert!(loud > 0.2 && loud < 2.5, "{note} {shape:02X}: {loud}");
+            rack.apply_command(FxCmd::Rsn, 0, 120.0);
+            run(&mut rack, 5000, |_| 0.0);
+        }
     }
 }

@@ -25,6 +25,7 @@ PICTURES = {
     "chain": "chain",
     "effects": "phrase_comb_picker",
     "instrument": "inst_chip",
+    "instrument-types": "inst_kinds",
     "lab": "lab_hits_pad",
     "lab-settings": "lab_settings",
     "live": "song_live",
@@ -34,6 +35,7 @@ PICTURES = {
     "mod": "inst_mod",
     "perform": "perform",
     "phrase": "phrase_fx",
+    "rings": "inst_rings",
 }
 
 # Drawn like settings, but headings beside them

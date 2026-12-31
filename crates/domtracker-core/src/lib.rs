@@ -1,3 +1,4 @@
+pub mod demo;
 pub mod fx;
 pub mod import;
 pub mod io;
@@ -113,10 +114,13 @@ mod tests {
         p.instruments[2].oscs[1] =
             super::model::Osc { wave: super::model::OscWave::Noise, level: 0x12, tune: -24, fine: 33 };
         p.instruments[2].fm = [0x40, 0xFF];
+        (p.instruments[2].damp, p.instruments[2].position) = (0x12, 0xFE);
         p.instruments[2].mods[0].dest = super::model::ModDest::Fm;
         p.grooves[2].steps[0] = 8;
         p.mixer.track_volume[4] = 0x33;
         (p.mixer.track_pan[0], p.mixer.track_pan[7]) = (0x00, 0xFF);
+        (p.mixer.duck_by[1], p.mixer.duck_amount[1], p.mixer.duck_by[7]) = (8, 0x44, 1);
+        assert!(!p.same_content(&create_demo_project(44100)));
         p.mixer.delay_time = 5;
         p.phrases[0].rows[1].note = super::model::NOTE_OFF;
         let tmp = std::env::temp_dir().join("domtracker_test_full_roundtrip.dtr");
@@ -178,7 +182,7 @@ mod tests {
         use crate::model::InstrumentKind;
         let mut p = crate::model::Project::default();
         let mut kind = InstrumentKind::None;
-        for i in 0..6 {
+        for i in 0..7 {
             p.instruments[i].kind = kind;
             p.instruments[i].shape = 5;
             kind = kind.step(1);
@@ -188,7 +192,7 @@ mod tests {
         crate::io::save_project(&p, &path).unwrap();
         let q = crate::io::load_project(&path).unwrap();
         let _ = std::fs::remove_file(&path);
-        for i in 1..6 {
+        for i in 1..7 {
             assert_eq!(q.instruments[i].kind, p.instruments[i].kind);
             assert_eq!(q.instruments[i].shape, 5);
         }
@@ -203,13 +207,14 @@ mod tests {
             assert!(c.value_note().lines().all(|l| l.len() <= 22), "{}", c.code());
             assert_eq!(c.xy_labels().is_some(), c.help().contains(" XY:"), "{}", c.code());
         }
-        // The picker has room for 13 rows
-        assert!(super::fx::FxCategory::ALL.iter().all(|&g| FxCmd::in_category(g).len() <= 13));
+        // The picker has room for 14 rows
+        assert!(super::fx::FxCategory::ALL.iter().all(|&g| FxCmd::in_category(g).len() <= 14));
     }
 
     #[test]
     fn the_combs_values_are_notes() {
         assert_eq!(FxCmd::Cmb.note_name(60).as_deref(), Some("C-4"));
+        assert_eq!(FxCmd::Rsn.note_name(0x30).as_deref(), Some("C-3"));
         assert_eq!((FxCmd::Cmb.note_name(0), FxCmd::Cmf.note_name(60)), (None, None));
         assert_eq!(FxCmd::Cmb.step_val(60, true, true), 72);
         assert_eq!(FxCmd::Cmb.step_val(0x7F, true, false), 0x7F);

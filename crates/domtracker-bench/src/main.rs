@@ -5,6 +5,7 @@
 //!   dtbench --probe [--secs S]                      cost of each instrument, filter and Roller effect
 //!   dtbench --make-stress DIR                       write the STRESS1..4 songs used for testing
 
+mod rings;
 mod stress;
 
 use std::path::{Path, PathBuf};
@@ -23,6 +24,8 @@ usage: dtbench [--secs S] [--buf FRAMES] song.dtr...   load of each song, the id
        dtbench --dump DIR                              render each Roller effect and STRESS song to raw f32
        dtbench --compare DIR_A DIR_B                   how far two dumps differ, file by file
        dtbench --parts [--secs S]                      what the idle engine spends its time on
+       dtbench --rings [--secs S]                      what Mutable Instruments Rings would cost
+       dtbench --rings-wav DIR                         a tune on each way of simplifying Rings
        dtbench --trace [--secs S] [--buf FRAMES]       where the slow buffers fall, rendering flat out
                                                        and paced like the app";
 
@@ -340,6 +343,14 @@ fn main() {
             }
             "--parts" => {
                 parts(secs.min(10.0));
+                return;
+            }
+            "--rings" => {
+                rings::measure(secs.min(4.0));
+                return;
+            }
+            "--rings-wav" => {
+                rings::listen(Path::new(&args.next().expect("--rings-wav needs a folder")));
                 return;
             }
             "--make-stress" => {

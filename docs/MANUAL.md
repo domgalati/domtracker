@@ -32,6 +32,7 @@ New here? Start with the [README](../README.md), which covers what DomTracker is
   * [Choosing an instrument](#choosing-an-instrument)
   * [Shaping the sound](#shaping-the-sound)
   * [MOD: envelopes and LFOs for the filter and more](#mod-envelopes-and-lfos-for-the-filter-and-more)
+  * [RINGS: bells and plucked strings](#rings-bells-and-plucked-strings)
   * [ANALOG: pads and basses](#analog-pads-and-basses)
   * [Loading a sample](#loading-a-sample)
   * [Looping part of a sample](#looping-part-of-a-sample)
@@ -41,7 +42,7 @@ New here? Start with the [README](../README.md), which covers what DomTracker is
 * **[Playing live](#playing-live)**
   * [LIVE mode: launch chains like clips](#live-mode-launch-chains-like-clips)
   * [PERFORM: independent playheads and live effects](#perform-independent-playheads-and-live-effects)
-  * [MIXER: levels, pan, mutes and shared effects](#mixer-levels-pan-mutes-and-shared-effects)
+  * [MIXER: levels, pan, ducking, mutes and shared effects](#mixer-levels-pan-ducking-mutes-and-shared-effects)
 * **[Songs and files](#songs-and-files)**
   * [PROJECT: song settings, files and export](#project-song-settings-files-and-export)
   * [Saving](#saving)
@@ -63,6 +64,7 @@ New here? Start with the [README](../README.md), which covers what DomTracker is
   * [Chop up a drum break](#chop-up-a-drum-break)
   * [Make a pad pump](#make-a-pad-pump)
   * [Throw one snare into the echo](#throw-one-snare-into-the-echo)
+  * [Tune a break to a song](#tune-a-break-to-a-song)
   * [Build a snare roll](#build-a-snare-roll)
   * [Play chords like an old game](#play-chords-like-an-old-game)
   * [Loosen up the hi-hats](#loosen-up-the-hi-hats)
@@ -232,9 +234,16 @@ The table starts over on every step that names an instrument. In a phrase, `TBL 
   <img src="images/instrument.png" alt="The INST screen, set to an NES pulse channel, with its settings on the left and its wave and envelope on the right">
 </p>
 
-On `INST`, `Left/Right` chooses an instrument, `Up/Down` chooses a row and `Edit + D-Pad` changes it. The strip at the top shows the instrument's pages, with the open one lit and arrows to the ones above and below. `TYPE` sets what kind it is:
+On `INST`, `Left/Right` chooses an instrument, `Up/Down` chooses a row and `Edit + D-Pad` changes it. The strip at the top shows the instrument's pages, with the open one lit and arrows to the ones above and below.
+
+`TYPE` sets what kind it is. Hold `Edit` on it to open a list that describes each one, choose with the D-pad and let go. `Opt` closes the list without changing anything.
+
+<p align="center">
+  <img src="images/instrument-types.png" alt="The list of instrument types open on INST, describing RINGS">
+</p>
 
 * **MACROSYN**: the 48 models of Mutable Instruments Braids.
+* **RINGS**: bells and plucked strings, from Mutable Instruments Rings. See [below](#rings-bells-and-plucked-strings).
 * **WAVSYNTH**: `PULSE`, `SAW`, `TRI`, `SINE`, `NOISE`, `SUPRSAW`, `RING` and `FOLD`.
 * **ANALOG**: three oscillators and a sub, for pads and basses. See [below](#analog-pads-and-basses).
 * **CHIPTUNE**: the Game Boy and NES sound channels: `GBPULSE`, `GBWAVE`, `GBNOISE`, `NESPULSE`, `NESTRI`, `NESNOISE`, `NESDPCM` (built-in 1-bit drums) and `NESSAW` (the VRC6 cartridge chip; a stock NES has no saw). The two parameter rows are named for the channel, such as `DUTY` and `SWEEP`. `TMB` and `CLR` control them, and `SHP` switches channel.
@@ -254,9 +263,9 @@ Every kind of instrument has these:
 | `CHORUS`, `DELAY`, `REVERB` | How much goes to the shared effects on `MIXER` |
 | `TABLE` | The table its notes run, if any. `Edit` picks an unused one, `Opt + Edit` removes it |
 
-The synths also have a sound to choose (`SHAPE`, `WAVE` or `CHANNEL`), two controls for shaping it, and `TRANSPOS`, which shifts the instrument by up to 48 semitones either way.
+The synths also have a sound to choose (`SHAPE`, `MODEL`, `WAVE` or `CHANNEL`), two controls or more for shaping it, and `TRANSPOS`, which shifts the instrument by up to 48 semitones either way.
 
-A new `SAMPLER` starts with `SUSTAIN` at `FF` and the rest of its envelope at `00`, so the sample plays as it is until a note-off, the next note or its end. If you change `TYPE` after editing the envelope, your settings stay.
+A new `SAMPLER` starts with `SUSTAIN` at `FF` and the rest of its envelope at `00`, so the sample plays as it is until a note-off, the next note or its end. A new `RINGS` instrument is the same, except that `RELEASE` is `80`, so it fades after a note-off. If you change `TYPE` after editing the envelope, your settings stay.
 
 When you audition a sound with `SUSTAIN`, it lasts for as long as you hold the button. For a pad, try a slow `ATTACK`, some `SUSTAIN` and a long `RELEASE`, then end its notes with note-offs. `KIL` still cuts a note dead, whatever its `RELEASE`.
 
@@ -270,12 +279,40 @@ Every instrument has two modulators, on a second page of `INST`. Press `Down` pa
 | Rows | What they do |
 | --- | --- |
 | `TYPE` | `ENVELOPE`, which runs once per note, or an LFO, which repeats: `LFO SIN`, `LFO TRI`, `LFO RMP` or `LFO SQR`. `Opt + Edit` here removes the modulator |
-| `DEST` | What it moves: `PITCH`, `VOLUME`, `CUTOFF`, `RES`, `TIMBRE`, `COLOR` or `PAN`. On `ANALOG`, those two are `WIDTH` and `SUB`, and there is also `FM 2>1`. Samplers have neither |
+| `DEST` | What it moves: `PITCH`, `VOLUME`, `CUTOFF`, `RES`, `TIMBRE`, `COLOR` or `PAN`. On `ANALOG`, those two are `WIDTH` and `SUB`, and there is also `FM 2>1`. On `RINGS`, they're `STRUCT` and `BRIGHT`. Samplers have neither |
 | `AMOUNT` | How far, from `-7F` to `+7F`. Negative amounts move it the other way |
 | `ATTACK`, `DECAY`, `SUSTAIN`, `RELEASE` | An envelope's shape. They work like the volume envelope's |
 | `RATE` | An LFO's speed |
 
 **For a filter envelope, turn `CUTOFF` down first.** The envelope adds to it, so a filter that's already open has nowhere to go. A modulator's `RELEASE` is only heard while the sound is fading, so the instrument needs some `RELEASE` too.
+
+### RINGS: bells and plucked strings
+<p align="center">
+  <img src="images/rings.png" alt="A RINGS instrument on INST, with the MODAL model and its STRUCT, BRIGHT, DAMP and POSITN">
+</p>
+
+Each note strikes or plucks something, then leaves it to ring. `MODEL` chooses what:
+
+| Model | Sounds like |
+| --- | --- |
+| `MODAL` | Bells, bars, plates and bowls |
+| `STRING` | One plucked string, from nylon to stiff metal |
+| `SYMPATH` | A plucked string with three others that ring along with it, a little like a sitar |
+
+| Rows | What they do | In a phrase |
+| --- | --- | --- |
+| `STRUCT` | On `MODAL` and `STRING`, what it's made of: around `40` is the most in tune, and higher is more metallic. On `SYMPATH`, the octaves and fifths the other strings are tuned to | `TMB` |
+| `BRIGHT` | How much high end it has | `CLR` |
+| `DAMP` | How long it rings: higher is longer | |
+| `POSITN` | Where it's struck: `00` and `FF` are the ends, and `80` is the middle, which sounds hollow | |
+
+A new note doesn't cut off what's still ringing, but carries it to the new pitch, as there's one voice for each track. `SHP 00` to `SHP 02` change the model, and `TRG` strikes it again without a new note.
+
+* **Leave the volume envelope alone to start with.** It stays open, so `DAMP` decides the length. For a shorter note, lower `DAMP`, or use a note-off and a small `RELEASE`.
+* **Notes that never stop:** a string with `DAMP` near `FF` rings until a note-off, `KIL` or the next note.
+* **On `SYMPATH`, the other strings shimmer on quietly for many seconds, even with `DAMP` at `00`.** That's how Rings works. A note-off fades them too.
+* **Glassy bell:** `MODAL` with `STRUCT` around `90`, `DAMP` around `C0` and some `REVERB`.
+* **Moving pluck:** `STRING`, with an `LFO` on `STRUCT` or `BRIGHT` from the MOD page, so each pluck is a little different.
 
 ### ANALOG: pads and basses
 Three oscillators play together through one filter, in the style of a Juno or SH-101. Press `Edit` on `OSCS`, or `Opt + Up`, to open their page, and `Opt + Down` to go back.
@@ -459,14 +496,25 @@ A track can have one bend and one effect at a time: latch `LOOP 4`, then hold `L
 
 The solid block is what you hear; the outline is where the track will come home to. The effect's name and amount appear above the track. The header says `BENT` on every screen while any track has a bend or effect. Loops of odd lengths (`LOOP 3`) drift against the other tracks. Long samples are cut and looped too, even if they were only triggered once.
 
-### MIXER: levels, pan, mutes and shared effects
+### MIXER: levels, pan, ducking, mutes and shared effects
 <p align="center">
-  <img src="images/mixer.png" alt="The MIXER screen: a level and pan for each track, with track 5 muted, and the shared effects on the right">
+  <img src="images/mixer.png" alt="The MIXER screen: a level, pan and ducking for each track, with tracks 2 and 3 ducked by track 4, track 5 muted, and the shared effects on the right">
 </p>
 
-`Left/Right` moves along the eight tracks and then to the settings on the right. On a track, `Down` goes to its pan and `Up` back to its level. `Edit + D-Pad` changes the value.
+`Left/Right` moves along the eight tracks and then to the settings on the right. On a track, `Up/Down` moves through its level, pan, `DUCK BY` and `AMOUNT`. The one you're on is named above the tracks. `Edit + D-Pad` changes the value.
 
 Pan moves everything on the track left (`00`) or right (`FF`) of where its instruments are. `80` leaves them where they are. The `PAN` effect sets an exact position instead, which the track's pan doesn't move.
+
+**Ducking** turns a track down whenever another one plays, then lets it back up. Use it to make room for a kick, or to make a pad pump.
+
+| Setting | What it does |
+| --- | --- |
+| `DUCK BY` | The track that makes this one dip, `T1` to `T8`, or `--` for none. It lights up during a dip |
+| `AMOUNT` | How far it dips: `00` not at all, `80` to half, `FF` to silence. It does nothing until `DUCK BY` is set |
+
+The track comes back over about 150 ms once the other one goes quiet. Its reverb and echoes dip too, but the ones already ringing carry on. Only very quiet sounds duck it less. The other track's effects count too: tape-stop it and it stops ducking.
+
+**A muted track still ducks others**, so you can mute a kick and keep the pumping. To stop it, set `DUCK BY` to `--`.
 
 * **`Opt`**: Mute or unmute the track. **`Shift + Opt`**: Solo it, or end the solo.
 
@@ -617,14 +665,14 @@ Which of these the picker offers depends on the instrument.
 | `SLC XX` | Samplers: plays from slice XX |
 | `REV XX` | Samplers: `00` plays backwards and `01` forwards. `02` turns a sample round while it's playing, so use it on a step without a note |
 | `BSY XX` | Samplers: makes this note's sample last XX steps, whatever `BEATSYNC` says. `BSY 00` plays it at its own speed. Only works on a step with a note |
-| `SHP XX` | Synths: chooses the model, wave or channel by number. `MACROSYN` has `00` to `2F`, `WAVSYNTH` and `CHIPTUNE` `00` to `07`, in the order `INST` lists them. On `ANALOG` it's the wave of oscillator 1 |
+| `SHP XX` | Synths: chooses the model, wave or channel by number. `MACROSYN` has `00` to `2F`, `WAVSYNTH` and `CHIPTUNE` `00` to `07`, `RINGS` `00` to `02`, in the order `INST` lists them. On `ANALOG` it's the wave of oscillator 1 |
 | `TMB XX` | Synths: sets the first of the two sound controls. On `INST` it may have another name, such as `WIDTH` or `DUTY` |
 | `CLR XX` | Synths: sets the second one |
 | `TSL XX` | Synths: slides `TMB`, up above `80` and down below it, as fast as `FLT` |
 | `CSL XX` | Synths: slides `CLR` the same way |
 | `ATK XX` | Starts the volume envelope again with this `ATTACK`. On a step without a note, the sound swells again without restarting |
 | `DEC XX` | Starts the volume envelope again with this `DECAY` |
-| `TRG XX` | `MACROSYN`: strikes the model again without a new note, for the plucked, bell and drum models. Any value works |
+| `TRG XX` | `MACROSYN` and `RINGS`: strikes the model again without a new note. On `MACROSYN`, it's for the plucked, bell and drum models. Any value works |
 
 ### GLITCH: stutters, stretches and tape effects
 These replay what the track has just played, up to about 3 seconds of it. A track has one at a time: starting another replaces it.
@@ -655,6 +703,8 @@ These change the tone. You can stack as many as you like.
 | `JET XY` | Flanger. X is how long a sweep takes: `0`-`2` 4 bars, `3`-`5` 2 bars, `6`-`8` 1 bar, `9`-`B` 2 beats, `C`-`F` 1 beat. Higher Y rings more, from `7` up |
 | `CMB XX` | Comb filter: rings at a note, so you can play melodies on it. `CMB 30` is C-3, and adding `0C` goes up an octave |
 | `CMF XX` | How long the comb filter rings. Higher is longer, and `00` is the normal amount, the same as `E0` |
+| `RSN XX` | Resonator: runs the track through Mutable Instruments Rings, so every hit and note sets it ringing at note XX. `RSN 30` is C-3. Some of the original stays underneath |
+| `RSD XY` | The resonator's shape. X is its structure: `4` is the most in tune, and higher is more metallic. Higher Y rings longer. `00` is the normal amount, the same as `48` |
 | `RNG XY` | Ring modulator, for bells and robots. X is the frequency, from 30 Hz to 5 kHz. Y makes it drift |
 | `DET XY` | Thickens the sound with a copy tuned up and one tuned down. X is how far, from 3 to 50 cents. Y is the stereo width, and `0` is full width |
 | `SHF XY` | Pitch shift. X in semitones: `1` -12, `2` -7, `3` -5, `4` +5, `5` +7, `6` +12, `7` +24, and `9` to `F` +1 to +7. Y mixes in the original: low is mostly original, `F` and `0` none of it |
@@ -663,6 +713,8 @@ These change the tone. You can stack as many as you like.
 | `HPS XY` | The same with a highpass filter, which takes away the bass |
 
 Each step with a `CMB` slides it to that note, and `CMB 00` switches it off. On its value, a big step is an octave, and the panel beside the phrase names the note. The note is always the one you set, whatever the chain transposes. `CMF` lasts until `CMF 00` or `FXO`, and also changes `COMB` on PERFORM.
+
+`RSN` and `RSD` work the same way. The comb filter buzzes like a string or a tube, and the resonator sounds more like a bell or a bowl.
 
 ### MOVE: gates, pan chops and throws
 You can stack these too, and use them with `COLOR`.
@@ -676,7 +728,7 @@ You can stack these too, and use them with `COLOR`.
 | `RVT XX` | Throws the track into the shared reverb. After `RVT 00` the tail rings on |
 | `FXO 00` | Switches off every `GLITCH`, `COLOR` and `MOVE` effect on the track |
 
-**What comes first:** a track goes through its `GLITCH` effect, then `PRE`, the rest of `COLOR` and `MOVE`, and last of all `EHT` and `RVT`. An instrument's own `CHORUS`, `DELAY` and `REVERB` are taken before all that, so a gated or stopped track can still be heard in the reverb. Use `EHT` and `RVT` if the echo should follow the effect.
+**What comes first:** a track goes through its `GLITCH` effect, then `PRE`, the rest of `COLOR` and `MOVE`, and only then to the shared chorus, delay and reverb. They hear what you hear: stop or gate a track and it stops feeding them too, while echoes and reverb already sounding ring out. That goes for the instrument's `CHORUS`, `DELAY` and `REVERB`, for `CHO`, `DLY` and `RVB`, and for `EHT` and `RVT`.
 
 ## Recipes
 Each of these takes a minute or two to try. They assume the normal groove of 6 ticks a step.
@@ -698,7 +750,15 @@ F   ---  --  SLC 05    and hit it again
 Try `REV 02` on a step to turn the break round, or `RND 46` for a bar of random chops. Switch that one off afterwards with `RND 00`.
 
 ### Make a pad pump
-The table dips the volume and lets it back up once a beat, like a compressor keyed to the kick drum.
+With a kick on another track, let it duck the pad:
+
+1. Put the kick on track 1 and a pad with some `SUSTAIN` on track 2.
+2. On `MIXER`, go to track 2 and press `Down` twice, to `DUCK BY`. Set it to `T1` with `Edit + Right`.
+3. Press `Down` again and set `AMOUNT` to taste. `C0` pumps clearly, and `60` just makes room for the kick.
+
+To pump without the kick being heard, mute track 1.
+
+**Without a kick at all**, a table can dip the volume and let it back up once a beat:
 
 1. Make a pad with some `SUSTAIN`, so it holds.
 2. On its `TABLE` row, press `Edit` to give it a table, and open it.
@@ -728,6 +788,16 @@ ST  NOTE IN  FX1
 ```
 
 Set the echoes with `DLY TM` and `DLY FB` on `MIXER`. A `DLY TM` of 3 gives the classic off-beat bounce. For a big wash, use `RVT` the same way.
+
+### Tune a break to a song
+Give drums a pitch that follows the chords:
+
+1. Put a break on its own track, on step `0` of a phrase.
+2. On the same step, add `RSN` with the root of the chord. The panel beside the phrase names the note.
+3. Next to it, add `RSD 4A` for a longer ring.
+4. Copy the phrase for each chord and change its `RSN`.
+
+Low notes, from `RSN 24` to `RSN 38`, sound like tuned drums, and higher ones like bells. For a part where the break plays plain again, put `RSN 00` or `FXO` on its first step. The demo song does this in its quiet middle part.
 
 ### Build a snare roll
 Fill the last four steps of a phrase with notes that repeat faster and faster:

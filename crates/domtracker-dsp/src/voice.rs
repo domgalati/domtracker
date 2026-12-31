@@ -1,4 +1,4 @@
-//! Per-track stereo voice supporting Braids Macrosynth, Wavsynth, Analog, Chiptune, and Renoise Beat-Sync Sampler.
+//! Per-track stereo voice supporting Braids Macrosynth, Rings, Wavsynth, Analog, Chiptune, and Renoise Beat-Sync Sampler.
 
 use braids_sys::{MacroOscillator, BLOCK_SIZE};
 use domtracker_core::model::{
@@ -9,6 +9,7 @@ use domtracker_core::model::{
 use crate::analog::AnalogOscs;
 use crate::chip::ChipOsc;
 use crate::components::{DcBlocker, Envelope, ModRuntime, StereoFilter};
+use crate::rings::RingsOsc;
 use crate::wavsynth::WavsynthOsc;
 
 /// The slice a sample last went to, if it has settings of its own.
@@ -100,6 +101,7 @@ pub struct Voice {
     wavsynth: WavsynthOsc,
     chip: ChipOsc,
     analog: AnalogOscs,
+    rings: RingsOsc,
     sample_pos: f64,
     sample_dir: f64, // +1.0 or -1.0
     leaving: Option<Leaving>,
@@ -137,6 +139,7 @@ impl Voice {
             wavsynth: WavsynthOsc::default(),
             chip: ChipOsc::default(),
             analog: AnalogOscs::default(),
+            rings: RingsOsc::new(sample_rate),
             sample_pos: 0.0,
             sample_dir: 1.0,
             leaving: None,
@@ -163,6 +166,8 @@ impl Voice {
         if inst.kind == InstrumentKind::None {
             return;
         }
+        let was = project.instruments[self.instrument_id].kind;
+        let ringing = self.active && self.env.is_active() && was == InstrumentKind::Rings;
         self.instrument_id = idx;
         self.active = true;
         self.note = note;
@@ -200,6 +205,7 @@ impl Voice {
             InstrumentKind::Chiptune => {
                 self.chip.reset(inst.shape);
             }
+            InstrumentKind::Rings => self.rings.note(ringing),
             InstrumentKind::Analog => {} // runs on from the last note
             InstrumentKind::Sampler => {
                 if let Some(slot) = inst.sample_slot {
@@ -300,6 +306,7 @@ impl Voice {
 
     pub fn strike(&mut self) {
         self.braids.strike();
+        self.rings.strike();
     }
 
     /// Moves a playing sample to another place. The note, its envelope and its effects carry on.
@@ -357,7 +364,18 @@ impl Voice {
         self.note + inst.transpose as f32 + g + (inst.fine_tune as f32) / 100.0
     }
 
-    /// Renders one stereo frame, returning `(dry_l, dry_r, cho_l, cho_r, dly_l, dly_r, rvb_l, rvb_r)`.
+    /// How much of the track goes to the chorus, delay and reverb. Still answers once the note is
+    /// over, as Freeze and loops can go on sounding after it.
+    pub fn sends(&self, project: &Project) -> [f32; 3] {
+        let inst = &project.instruments[self.instrument_id];
+        [
+            self.chorus_override.unwrap_or(inst.chorus_send as f32 / 255.0),
+            self.delay_override.unwrap_or(inst.delay_send as f32 / 255.0),
+            self.reverb_override.unwrap_or(inst.reverb_send as f32 / 255.0),
+        ]
+    }
+
+    /// Renders one stereo frame, before the track's effects and `sends`.
     #[inline]
     pub fn next_frame(
         &mut self,
@@ -365,15 +383,15 @@ impl Voice {
         bpm: f32,
         avg_ticks_per_line: f32,
         track_gain: f32,
-    ) -> [f32; 8] {
+    ) -> [f32; 2] {
         if !self.active || !self.env.is_active() {
             self.active = false;
-            return [0.0; 8];
+            return [0.0; 2];
         }
         let inst = &project.instruments[self.instrument_id];
         if inst.kind == InstrumentKind::None {
             self.active = false;
-            return [0.0; 8];
+            return [0.0; 2];
         }
 
         let sr_f = self.sample_rate as f32;
@@ -433,6 +451,10 @@ impl Voice {
                 let s = self.wavsynth.next(shape, freq, timbre, color, sr_f);
                 (s, s)
             }
+            InstrumentKind::Rings => {
+                let at = |v: u8| v as f32 / 255.0;
+                self.rings.next(shape, midi, [timbre, color, at(inst.damp), at(inst.position)])
+            }
             InstrumentKind::Analog => {
                 let mut oscs = inst.oscs;
                 if let Some(wave) = self.shape_override {
@@ -479,24 +501,7 @@ impl Voice {
         let pan_l = angle.cos() * std::f32::consts::SQRT_2;
         let pan_r = angle.sin() * std::f32::consts::SQRT_2;
 
-        let sig_l = flt_l * gain * pan_l;
-        let sig_r = flt_r * gain * pan_r;
-
-        let dry = inst.dry as f32 / 255.0;
-        let cho = self.chorus_override.unwrap_or(inst.chorus_send as f32 / 255.0);
-        let dly = self.delay_override.unwrap_or(inst.delay_send as f32 / 255.0);
-        let rvb = self.reverb_override.unwrap_or(inst.reverb_send as f32 / 255.0);
-
-        [
-            sig_l * dry,
-            sig_r * dry,
-            sig_l * cho,
-            sig_r * cho,
-            sig_l * dly,
-            sig_r * dly,
-            sig_l * rvb,
-            sig_r * rvb,
-        ]
+        [flt_l * gain * pan_l, flt_r * gain * pan_r]
     }
 
     /// How far playback moves through the sample per output frame. Negative in reverse.
