@@ -4,9 +4,10 @@
     tools/check-docs.py target/release/domtracker            check
     tools/check-docs.py target/release/domtracker --update   redraw the pictures in docs/images
 
-It checks that every picture looks like the app does now, and that the manual names every setting
-on INST, MIXER and PROJECT. The effect table is checked by a test in domtracker-core. Nothing here
-can tell whether an explanation is right: see docs/RELEASING.md.
+It checks that every picture looks like the app does now, that the manual names every setting on
+INST, MIXER and PROJECT, that its contents list matches its headings, and that links inside the docs
+lead somewhere. The effect tables are checked by a test in domtracker-core. Nothing here can tell
+whether an explanation is right: see docs/RELEASING.md.
 """
 import re
 import struct
@@ -21,11 +22,16 @@ IMAGES = ROOT / "docs/images"
 
 # Each picture, and the screen from --dump-ui it shows
 PICTURES = {
+    "chain": "chain",
+    "effects": "phrase_comb_picker",
     "instrument": "inst_chip",
     "lab": "lab_hits_pad",
     "lab-settings": "lab_settings",
     "live": "song_live",
+    "loop": "inst_loop",
     "map": "map_phrase",
+    "mixer": "mixer_pan",
+    "mod": "inst_mod",
     "perform": "perform",
     "phrase": "phrase_fx",
 }
@@ -131,11 +137,55 @@ def check_settings():
     ]
 
 
+def headings(path):
+    """Each heading as (level, text, the anchor GitHub gives it)."""
+    found, seen, fenced = [], {}, False
+    for line in path.read_text(encoding="utf-8").splitlines():
+        fenced ^= line.startswith("```")
+        match = None if fenced else re.match(r"(#+) (.+)", line)
+        if match:
+            anchor = re.sub(r"[^\w\- ]", "", match[2].strip().lower()).replace(" ", "-")
+            n = seen[anchor] = seen.get(anchor, -1) + 1
+            found.append((len(match[1]), match[2].strip(), f"{anchor}-{n}" if n else anchor))
+    return found
+
+
+def check_contents():
+    """The manual's contents list has every section and the ones inside it, in order."""
+    path = ROOT / "docs/MANUAL.md"
+    rest = [h for h in headings(path) if h[0] in (2, 3) and h[1] != "Contents"]
+    want = [f"* **[{t}](#{a})**" if level == 2 else f"  * [{t}](#{a})" for level, t, a in rest]
+    listed = re.search(r"\n## Contents\n(.*?)\n\n", path.read_text(encoding="utf-8"), re.S)
+    have = listed[1].splitlines() if listed else []
+    if have == want:
+        return []
+    wrong = [f"docs/MANUAL.md: add to the contents: {line}" for line in want if line not in have]
+    wrong += [f"docs/MANUAL.md: not a heading, but in the contents: {line}" for line in have if line not in want]
+    return wrong or ["docs/MANUAL.md: the contents are in a different order from the headings"]
+
+
+def check_links():
+    """Links to headings and to other files here. Ones to websites aren't followed."""
+    problems = []
+    for path in [ROOT / "README.md", ROOT / "docs/MANUAL.md"]:
+        text = path.read_text(encoding="utf-8")
+        for link in re.findall(r'\]\(([^)\s]+)\)|src="([^"]+)"', text):
+            link = link[0] or link[1]
+            if re.match(r"[a-z]+:", link):
+                continue
+            file, _, anchor = link.partition("#")
+            to = (path.parent / file).resolve() if file else path
+            if not to.exists() or (anchor and anchor not in [h[2] for h in headings(to)]):
+                problems.append(f"{path.relative_to(ROOT).as_posix()}: this link leads nowhere: {link}")
+    return problems
+
+
 def main():
     args = [a for a in sys.argv[1:] if a != "--update"]
     if len(args) != 1:
         sys.exit(__doc__)
     problems = check_pictures(Path(args[0]).resolve(), "--update" in sys.argv) + check_settings()
+    problems += check_contents() + check_links()
     print("\n".join(problems) or "The docs match the app")
     sys.exit(bool(problems))
 

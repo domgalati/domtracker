@@ -4,11 +4,11 @@
 [![Release](https://img.shields.io/github/v/release/domgalati/domtracker?include_prereleases)](https://github.com/domgalati/domtracker/releases)
 [![Licence: GPL v3](https://img.shields.io/badge/licence-GPLv3-blue)](LICENSE)
 
-**A free, open-source music studio for handhelds.** It has synths, a sampler, effects and live performance tools built in.
+**A free, open-source music tracker for handhelds.** Write songs, chop up breaks and perform them live, using nothing but the buttons. It also runs on Windows, macOS and Linux, for convenience or if you don't have a handheld.
 
 <p align="center">
-  <img src="docs/images/phrase.png" width="48%" alt="The phrase screen: 16 steps of notes and effects beside a sliced drum break">
-  <img src="docs/images/live.png" width="48%" alt="LIVE mode: a grid of chains, with playing cells marked and the next ones outlined">
+  <img src="docs/images/phrase.png" width="48%" alt="A phrase that jumps around the slices of a drum break">
+  <img src="docs/images/perform.png" width="48%" alt="The PERFORM screen, with three tracks looped or reversed and outlines showing where they will come home to">
 </p>
 
 > **This is a beta, and DomTracker is a working title.** It's ready to make music with, but save often and keep copies of songs you care about.
@@ -17,23 +17,58 @@
 If you've used a Dirtywave M8, LSDJ or Renoise, you'll feel at home. If you haven't, the [first five minutes](#your-first-five-minutes) section below will get you going.
 
 ## What it can do
-- **8 tracks, each with its own instruments and effects.** Any track can play any sound.
-- **Five kinds of instrument:**
-  - 48 synth models from Mutable Instruments Braids, the well-known Eurorack module
-  - a wave synth for basses, leads and pads
-  - the sound channels of the NES and Game Boy
-  - a low-ram juno emulator
-  - a sampler that keeps drum loops in time with your song and slices them up
-- **Mad effect commands**, from vibrato and arpeggios to tape stops, stutters, time-stretching and bitcrushing.
-- **LIVE mode.** Launch parts of your song like clips, always in time with the bar.
-- **PERFORM.** Loop, roll, reverse, shuffle or tape-stop any track on the fly.
-- **Opens `.mod` files.** Turn old tracker modules into songs you can edit.
-- **WAV export**, as one stereo mix or a file per track, to finish in other software.
+
+### Play your song like an instrument
+Every track has its own playhead, and on the **PERFORM** screen you can grab it. Hold a button to loop the last few steps, tighten that into a roll, run the pattern backwards or tape-stop the whole band. Let go, and the track drops back in exactly where it would have been. Nothing you do there changes the song.
+
+**LIVE** mode turns your song into a grid of clips. Launch one part or a whole row, and it comes in on the next bar.
 
 <p align="center">
-  <img src="docs/images/instrument.png" width="48%" alt="The instrument screen, set to an NES pulse channel">
-  <img src="docs/images/perform.png" width="48%" alt="The PERFORM screen, with three tracks looped or reversed">
+  <img src="docs/images/live.png" width="48%" alt="LIVE mode: a grid of chains, with playing cells marked and the next ones outlined">
 </p>
+
+### Chop up breaks
+Load a drum loop and set how many steps it lasts, and it follows your song's tempo. In the **LAB**, one button puts a slice on every drum hit. Each slice can have its own volume, pitch, fade and direction, and your `.wav` file never changes.
+
+In a phrase, jump to any slice while the break is still ringing. The sound carries on through the jump, so you can reorder a loop without retriggering a note.
+
+<p align="center">
+  <img src="docs/images/lab.png" width="48%" alt="The LAB: a drum break cut into numbered slices">
+  <img src="docs/images/lab-settings.png" width="48%" alt="Settings for each slice: one is louder, one fades out and one is reversed">
+</p>
+
+### Mad effect commands
+There are 66, and every step has room for three. Hold a button to browse them by group, with a short explanation of what each value does.
+
+- **Glitch:** stutters, slowing rolls, shuffled slices, freezes, tape stops, spin-backs and Akai-style time-stretching.
+- **Colour:** distortion, bitcrushing, ring modulation, a jet flanger, and a comb filter you can play tunes on.
+- **Movement:** gates, pan chops, and throws that send a single snare into the echo.
+- **The tracker classics:** arpeggios, slides, vibrato, retriggers, chance and jumps.
+
+Tables run a tiny sequence inside a note, and any track can have its own groove.
+
+<p align="center">
+  <img src="docs/images/effects.png" width="48%" alt="The effect picker open beside a phrase, with the comb filter chosen">
+  <img src="docs/images/mod.png" width="48%" alt="The MOD page: an envelope and an LFO, both moving a filter">
+</p>
+
+### Five kinds of instrument
+There are 8 tracks, and any of them can play any sound.
+
+- **MACROSYN:** 48 synth models from Mutable Instruments Braids, the well-known Eurorack module.
+- **ANALOG:** three oscillators and a sub, in the style of a Juno or SH-101, with FM between them. Tune them apart to play whole chords on one track.
+- **CHIPTUNE:** the NES and Game Boy sound channels, plus the saw from the VRC6 cartridge chip.
+- **WAVSYNTH:** simple waves for basses, leads and pads, including a supersaw and a wavefolder.
+- **SAMPLER:** your own `.wav` files, sliced, looped, reversed or matched to the tempo.
+
+Each one has its own envelope, filter, effect sends and two modulators.
+
+### Bring songs in, and take them out
+- **Open `.mod` files** and turn old tracker modules into songs you can edit.
+- **Export WAV**, as one stereo mix or a file per track, to finish in other software.
+- **Bundle a song with its samples** to move it between your handheld and a computer.
+
+It's all explained in the **[manual](docs/MANUAL.md)**, which has [recipes to try](docs/MANUAL.md#recipes).
 
 ## Download
 | System | Latest version |

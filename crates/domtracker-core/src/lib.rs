@@ -985,10 +985,12 @@ mod tests {
     fn the_manual_lists_every_effect() {
         let manual = include_str!("../../../docs/MANUAL.md");
         for cmd in FxCmd::ALL.iter().filter(|&&c| c != FxCmd::None) {
-            let (usage, about) = cmd.help().split_once(": ").unwrap();
-            let (code, value) = usage.split_once(' ').unwrap();
-            let row = format!("| `{code}` | `{value}` | {about} |");
-            assert!(manual.contains(&row), "docs/MANUAL.md needs this row: {row}");
+            // Under the heading for its group in the picker, as in "### SEQ: timing"
+            let group = cmd.category().name();
+            let section = manual.split("\n### ").find(|s| s.starts_with(&format!("{group}: ")));
+            let section = section.unwrap_or_else(|| panic!("docs/MANUAL.md needs a section for {group}"));
+            let row = format!("| `{}` | ", cmd.help().split_once(": ").unwrap().0);
+            assert!(section.contains(&row), "docs/MANUAL.md needs a row in {group} starting: {row}");
         }
     }
 

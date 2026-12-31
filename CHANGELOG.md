@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Docs
+- The manual has a contents list, a new order that follows how you make a song, and more pictures.
+- Every effect is explained in plain words, with what its digits do and how long it lasts.
+- New sections on arranging a song, recipes to try, and what to do when something isn't working.
+- The README says more about what DomTracker can do, with more pictures.
+- Pictures in the README and the manual now come with the downloads.
+
 ## 0.9.0-beta.6
 
 FM for `ANALOG`, a comb filter you can play, settings for every slice, and hints for whichever button you hold.

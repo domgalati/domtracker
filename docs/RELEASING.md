@@ -15,7 +15,7 @@ For each change someone using DomTracker would notice:
 - [ ] **`docs/MANUAL.md`** explains how to use it, not just that it exists. Try the steps and examples in the app or check them against the code.
 - [ ] **`README.md`** mentions it, if it's a reason to try DomTracker or changes how to install or start it.
 
-CI checks the parts a computer can: that the pictures in `docs/images` look like the app does now, and that the manual lists every effect and every setting on `INST`, `MIXER` and `PROJECT`. To run it yourself, and redraw any old pictures:
+CI checks the parts a computer can: that the pictures in `docs/images` look like the app does now, that the manual lists every effect and every setting on `INST`, `MIXER` and `PROJECT`, that its contents list is complete, and that links lead somewhere. To run it yourself, and redraw any old pictures:
 
 ```bash
 cargo build --release

@@ -15,6 +15,7 @@ app="$stage/domtracker"
 mkdir -p "$out" "$app/licenses" "$app/docs"
 cp "$root/LICENSE" "$root/README.md" "$root/CHANGELOG.md" "$app/"
 cp "$root/docs/MANUAL.md" "$app/docs/"
+cp -R "$root/docs/images" "$app/docs/"   # the README and the manual both show them
 cp "$root/licenses/BRAIDS.txt" "$app/licenses/"
 
 case "$kind" in
