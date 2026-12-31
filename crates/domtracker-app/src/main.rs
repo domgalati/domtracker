@@ -315,7 +315,7 @@ fn apply_ui_action(
                 let inst_idx = (instrument as usize).min(ui_project.instruments.len() - 1);
                 {
                     let inst = &mut ui_project.instruments[inst_idx];
-                    inst.kind = InstrumentKind::Sampler;
+                    inst.set_kind(InstrumentKind::Sampler);
                     // Another sample's slices and loop mean nothing here, unless its file had gone missing
                     if inst.sample_slot.is_some() {
                         inst.slice_starts.clear();
@@ -969,7 +969,7 @@ fn main() {
                 let sname = sample.name.clone();
                 project.samples.push(sample);
                 let inst = &mut project.instruments[3];
-                inst.kind = InstrumentKind::Sampler;
+                inst.set_kind(InstrumentKind::Sampler);
                 inst.sample_slot = Some(slot);
                 inst.sample_name = sname;
                 inst.sample_path = Some(wav_path.to_string_lossy().into_owned());

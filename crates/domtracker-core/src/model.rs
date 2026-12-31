@@ -657,6 +657,28 @@ impl Instrument {
             release: self.env_release,
         }
     }
+
+    /// The volume envelope an instrument of this kind starts with.
+    fn default_env(kind: InstrumentKind) -> EnvShape {
+        match kind {
+            // Plays the sample as it is, until a note-off
+            InstrumentKind::Sampler => EnvShape { sustain: 0xFF, ..Default::default() },
+            _ => Self::default().env(),
+        }
+    }
+
+    /// Changes the kind. An untouched volume envelope becomes the new kind's default.
+    pub fn set_kind(&mut self, kind: InstrumentKind) {
+        if self.env() == Self::default_env(self.kind) {
+            let env = Self::default_env(kind);
+            self.env_attack = env.attack;
+            self.env_hold = env.hold;
+            self.env_decay = env.decay;
+            self.env_sustain = env.sustain;
+            self.env_release = env.release;
+        }
+        self.kind = kind;
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

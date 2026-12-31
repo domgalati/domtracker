@@ -212,6 +212,8 @@ Every kind of instrument has these:
 
 The synths also have a sound to choose (`SHAPE`, `WAVE` or `CHANNEL`), two controls for shaping it, and `TRANSPOS`, which shifts the instrument by up to 48 semitones either way.
 
+A new `SAMPLER` starts with `SUSTAIN` at `FF` and the rest of its envelope at `00`, so the sample plays as it is until a note-off, the next note or its end. If you change `TYPE` after editing the envelope, your settings stay.
+
 When you audition a sound with `SUSTAIN`, it lasts for as long as you hold the button. For a pad, try a slow `ATTACK`, some `SUSTAIN` and a long `RELEASE`, then end its notes with note-offs. `KIL` still cuts a note dead, whatever its `RELEASE`.
 
 ### MOD: envelopes and LFOs for the filter and more

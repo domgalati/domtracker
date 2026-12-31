@@ -1067,6 +1067,30 @@ mod tests {
     }
 
     #[test]
+    fn a_new_sampler_starts_with_an_open_envelope() {
+        use domtracker_core::model::{EnvShape, Instrument};
+        let open = EnvShape { attack: 0, hold: 0, decay: 0, sustain: 0xFF, release: 0 };
+        let mut p = create_demo_project(44100);
+        let mut ui = UiState { screen: Screen::Instrument, inst_id: 9, ..Default::default() };
+        let mut step = |p: &mut domtracker_core::model::Project, dir: Button| {
+            for (b, down) in [(Button::Edit, true), (dir, true), (dir, false), (Button::Edit, false)] {
+                ui.set_button(b, down, p);
+            }
+        };
+        // SAMPLER is one step back from NONE
+        step(&mut p, Button::Left);
+        assert_eq!((p.instruments[9].kind, p.instruments[9].env()), (InstrumentKind::Sampler, open));
+        // Other kinds keep their own default
+        step(&mut p, Button::Left);
+        assert_eq!(p.instruments[9].env(), Instrument::default().env());
+        // An envelope someone has set stays as it is
+        p.instruments[9].env_release = 0x40;
+        let edited = p.instruments[9].env();
+        step(&mut p, Button::Right);
+        assert_eq!((p.instruments[9].kind, p.instruments[9].env()), (InstrumentKind::Sampler, edited));
+    }
+
+    #[test]
     fn long_names_leave_the_page_strip_alone() {
         use domtracker_core::model::Instrument;
         let ui = UiState { screen: Screen::Instrument, ..Default::default() };

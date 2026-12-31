@@ -1732,7 +1732,7 @@ impl UiState {
                     }
                 } else if inst.kind == InstrumentKind::Sampler {
                     match self.inst_row {
-                        0 => inst.kind = inst.kind.step(sign),
+                        0 => inst.set_kind(inst.kind.step(sign)),
                         1 => {
                             // Row 1 = SAMPLE (pressing Z opens Sample Browser; no-op on Z+arrows)
                         }
@@ -1753,7 +1753,7 @@ impl UiState {
                 } else {
                     match self.inst_row {
                         0 => {
-                            inst.kind = inst.kind.step(sign);
+                            inst.set_kind(inst.kind.step(sign));
                             if inst.kind == InstrumentKind::Sampler
                                 && inst.sample_slot.is_none()
                                 && !project.samples.is_empty()

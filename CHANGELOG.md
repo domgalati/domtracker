@@ -7,6 +7,9 @@
 - Tremolo in `.mod` files (`7xy`) is kept, as `TRM`. To get it in a song you've already made from a `.mod`, open the `.mod` again.
 - Each slice can play its own way: reversed, louder or quieter, tuned, faded, or stopping at its end instead of playing on. The settings are on a new second page of the LAB, below `SENS`, and never change the `.wav`. Older versions can open these songs, but play the slices as recorded.
 
+### Sound
+- New samplers start with `SUSTAIN` at `FF` and the rest of the volume envelope at `00`, so samples play in full instead of fading out. Samplers in your songs keep their settings.
+
 ### Controls
 - In LIVE mode, `Play` on a chain that's already playing stops it on the next bar, instead of restarting it.
 - In LIVE mode, move left from track 1 onto the row numbers. `Play` there launches the whole row, or stops it.
