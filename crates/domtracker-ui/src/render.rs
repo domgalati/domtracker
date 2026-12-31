@@ -562,8 +562,12 @@ impl UiState {
             let py = 40 + i * ROW_H;
             draw_row_bg(fb, (6, py, 212), r, r == self.song_row, false, t);
             let on_number = on_row && r == self.song_row;
-            let (fg, bg) = if on_number { (t.on_accent, Some(t.accent)) } else { (t.dim, None) };
-            fb.draw_str_px(8, py, &format!("{:02X}", r), fg, bg);
+            if on_number {
+                // Narrower than a cell's cursor, to end where track 1's play marker begins
+                fb.fill_rect(6, py - 1, 13, 9, t.accent);
+            }
+            let fg = if on_number { t.on_accent } else { t.dim };
+            fb.draw_str_px(7, py, &format!("{:02X}", r), fg, None);
             for tr in 0..TRACK_COUNT {
                 let tx = 26 + tr * 24;
                 let c = project.song[r][tr];
