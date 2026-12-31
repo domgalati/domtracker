@@ -802,6 +802,26 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
         u.set_button(Button::Select, true, p);
         u.set_button(Button::Down, true, p);
     })?;
+    // The hidden game: its rules, then a little way in
+    let signal = |u: &mut UiState, p: &mut Project| {
+        (u.screen, u.project_sub) = (Screen::Project, ProjectSubView::TimeStats);
+        for _ in 0..8 {
+            tap(u, p, &[Button::Edit]);
+        }
+        u.tick_frame(1000);
+    };
+    shot("signal_intro", &signal)?;
+    shot("signal", &|u, p| {
+        signal(u, p);
+        tap(u, p, &[Button::Edit]);
+        u.tick_frame(1300);
+        for b in [Button::Right, Button::Up, Button::Right, Button::Down, Button::Right] {
+            tap(u, p, &[b]);
+            u.tick_frame(150);
+        }
+        tap(u, p, &[Button::Edit]);
+        u.tick_frame(200);
+    })?;
     shot("perform_idle", &|u, _| u.screen = Screen::Perform)?;
     shot("confirm", &|u, p| {
         (u.screen, u.project_row, u.dirty) = (Screen::Project, 7, true);

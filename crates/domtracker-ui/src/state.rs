@@ -14,6 +14,7 @@ use domtracker_dsp::chip::chip_params;
 use crate::edit::{Clipboard, Confirm, History, Selection};
 use crate::font::FontId;
 use crate::framebuffer::{Color, Theme, ThemeId};
+use crate::game::{Game, HAMMER_MS, HAMMER_TAPS};
 use crate::lab::{LabRow, LabState};
 use crate::loops::{DIGITS as LOOP_DIGITS, LOOP_ROWS};
 use crate::mods::MOD_ROWS;
@@ -376,6 +377,11 @@ pub struct UiState {
     pub fx_picker: FxPickerState,
     // In-app D-pad Sample Browser modal
     pub sample_browser: SampleBrowserState,
+    /// The hidden game, over everything while it is open (see game.rs)
+    pub game: Option<Box<Game>>,
+    pub game_best: u32,
+    /// How many times Edit was hammered on TIME STATS, and `blink_ms` at the last one
+    pub hammer: (u32, u32),
 }
 
 #[derive(Debug, Clone)]
@@ -570,6 +576,9 @@ impl Default for UiState {
             status_ttl: 300,
             fx_picker: FxPickerState::default(),
             sample_browser: SampleBrowserState::default(),
+            game: None,
+            game_best: 0,
+            hammer: (0, 0),
         }
     }
 }
@@ -602,6 +611,10 @@ impl UiState {
         self.status_ttl = self.status_ttl.saturating_sub(1);
         self.blink_ms = self.blink_ms.wrapping_add(dt_ms);
         self.map_peek = self.map_peek.map(|ms| ms.saturating_add(dt_ms));
+        if let Some(game) = self.game.as_mut().filter(|_| self.confirm.is_none()) {
+            game.tick(dt_ms);
+            self.game_best = game.best();
+        }
         self.tick_confirm(dt_ms)
     }
 
@@ -634,6 +647,16 @@ impl UiState {
             Button::Play => self.held.play = down,
             Button::Alt => self.held.alt = down,
             Button::Select => self.held.select = down,
+        }
+        if self.confirm.is_none() {
+            if let Some(game) = &mut self.game {
+                match btn {
+                    Button::Opt if down => self.game = None,
+                    Button::Play if down => return UiAction::TogglePlaySong { start_row: self.song_row },
+                    _ => game.button(btn, down),
+                }
+                return UiAction::None;
+            }
         }
         self.track_map_peek(btn, down);
         if btn != Button::Alt {
@@ -1040,8 +1063,19 @@ impl UiState {
                 UiAction::None
             }
             ProjectSubView::TimeStats => {
-                if matches!(btn, Button::Opt | Button::Edit) {
+                if btn == Button::Opt {
                     self.project_sub = ProjectSubView::Main;
+                }
+                if btn != Button::Edit {
+                    self.hammer.0 = 0;
+                    return UiAction::None;
+                }
+                let (taps, last) = self.hammer;
+                let quick = self.blink_ms.wrapping_sub(last) <= HAMMER_MS;
+                self.hammer = (if quick { taps + 1 } else { 1 }, self.blink_ms);
+                if self.hammer.0 >= HAMMER_TAPS {
+                    self.hammer.0 = 0;
+                    self.game = Some(Box::new(Game::new(self.blink_ms, self.game_best)));
                 }
                 UiAction::None
             }

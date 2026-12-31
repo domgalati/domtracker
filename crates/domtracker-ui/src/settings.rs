@@ -24,6 +24,9 @@ impl UiState {
         for (name, c) in editable(&mut theme) {
             out.push_str(&format!("COLOR {name} {:02X}{:02X}{:02X}\n", c.0, c.1, c.2));
         }
+        if self.game_best > 0 {
+            out.push_str(&format!("SIGNAL {}\n", self.game_best));
+        }
         out
     }
 
@@ -44,6 +47,7 @@ impl UiState {
                         self.set_theme_preset(id);
                     }
                 }
+                ["SIGNAL", best] => self.game_best = best.parse().unwrap_or(0),
                 ["COLOR", name, hex] if hex.len() == 6 => {
                     let Ok(v) = u32::from_str_radix(hex, 16) else { continue };
                     for (n, c) in editable(&mut self.custom_theme) {

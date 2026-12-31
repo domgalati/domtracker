@@ -1,6 +1,7 @@
 pub mod edit;
 pub mod font;
 pub mod framebuffer;
+mod game;
 mod hints;
 pub mod lab;
 pub mod peaks;

@@ -666,6 +666,9 @@ impl UiState {
         if self.confirm.take().is_some() {
             return UiAction::None;
         }
+        if self.game.take().is_some() {
+            return UiAction::None;
+        }
         self.guard_unsaved("QUIT", UiAction::Quit)
     }
 
@@ -729,6 +732,7 @@ impl UiState {
     /// Holding Shift+D-pad or Select+D-pad would fly through every screen, so only browser paging repeats there.
     pub fn allows_repeat(&self) -> bool {
         self.confirm.is_none()
+            && self.game.is_none()
             && (!(self.held.shift || self.held.select) || self.sample_browser.open)
     }
 }
