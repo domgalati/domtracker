@@ -41,7 +41,7 @@ Going up or down and back returns you to the screen you came from. Moving right 
 * **`Edit + Left/Right`**: Fine adjust (`±1` / semitone)
 * **`Edit + Up/Down`**: Coarse adjust (`±16` / octave)
 * **`Opt + Edit`**: Clear/cut cell. Clearing a note also clears the volume, instrument and effects on its step (on an already empty note: enter a note-off)
-* **`Opt + D-Pad`**: Move without leaving the screen: previous/next track and phrase (`PHRASE`), track and song row (`CHAIN`), page (`SONG`), table (`TABLE`), ±16 and the MOD page (`INST`), sampler and zoom (`LAB`)
+* **`Opt + D-Pad`**: Move without leaving the screen: previous/next track and phrase (`PHRASE`), track and song row (`CHAIN`), page (`SONG`), table (`TABLE`), ±16 and the instrument's other pages (`INST`), sampler and zoom (`LAB`)
 * **`Shift + Opt`**: Start a block selection (on `MIXER`: solo). See [Working with blocks](#working-with-blocks)
 * **`Audition + Opt`**: Paste
 * **`Audition + Edit`** (`Ctrl+Z`): Undo; add `Shift` to redo

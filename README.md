@@ -97,8 +97,9 @@ DomTracker opens with a short demo song. Gamepads work on a PC too, and the hint
 5. **Hear it.** Press **Play** to loop your phrase. To hear it with everything else, stop, then hold **Shift** and press **Play**.
 6. **Change the sound.** Move to the `IN` column and hold **Edit** with left or right to pick another instrument. Hold **Shift** and press **right** to open it and change its settings.
 
-Three things worth knowing early:
+Four things worth knowing early:
 - **Lost?** Hold **Select** on a handheld, or **Shift** on a keyboard, to see a map of every screen.
+- **Not sure what a button does?** Hold it, and the bottom of the screen shows what the others do together with it.
 - **Made a mistake?** Hold **Audition** and press **Edit** to undo.
 - **Saving** is on the PROJECT screen, above SONG.
 
@@ -124,6 +125,7 @@ cargo run --release
 | `crates/domtracker-dsp` | synths, sampler, effects and mixing |
 | `crates/domtracker-ui` | screens and controls, drawn at 320×240 |
 | `crates/domtracker-app` | the window, audio and gamepads, through SDL2 |
+| `crates/domtracker-bench` | a developer tool that times the audio engine |
 | `crates/braids-sys` | the Braids synth code and its Rust wrapper |
 
 ## Help out
