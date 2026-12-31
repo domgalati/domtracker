@@ -21,6 +21,11 @@ fn some(s: &str) -> Option<String> {
     Some(s.to_string())
 }
 
+/// How an effect's value changes, which goes by notes if it is one.
+fn by_fx(is_note: bool) -> &'static str {
+    if is_note { BY_NOTE } else { BY_16 }
+}
+
 impl UiState {
     /// The held buttons, and what the others do meanwhile. `None` if holding them changes nothing.
     pub(crate) fn held_help(&self, project: &Project) -> Option<(&'static str, String)> {
@@ -129,11 +134,19 @@ impl UiState {
             Screen::Phrase => Some(match self.phrase_col {
                 0 => BY_NOTE,
                 3 | 5 | 7 => "{D}:EFFECT",
+                col @ (4 | 6 | 8) => {
+                    let row = &project.phrases[self.phrase_id as usize].rows[self.phrase_row];
+                    by_fx(row.fx[(col - 3) / 2].cmd.note_name(60).is_some())
+                }
                 _ => BY_16,
             }),
             Screen::Table => Some(match self.table_col {
                 0 => BY_NOTE,
                 2 | 4 | 6 => "{D}:EFFECT",
+                col @ (3 | 5 | 7) => {
+                    let row = &project.tables[self.table_id as usize].rows[self.table_row];
+                    by_fx(row.fx[(col - 2) / 2].cmd.note_name(60).is_some())
+                }
                 _ => BY_16,
             }),
             Screen::Instrument => self.inst_edit_help(project),

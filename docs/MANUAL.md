@@ -70,9 +70,9 @@ On the `SONG` screen, `Select + Left` (keyboard: `Shift + Left`) switches betwee
 * **`Shift + Play`**: Launch the whole row from any track, restarting any of its chains that are already playing. Empty cells stop their tracks.
 * **`Audition + Play`**: Stop everything.
 
-Queued cells blink until the bar. If nothing is playing, a launch starts straight away. Launching ends any PERFORM move on that track, and moves made afterwards play on the clip and drop back into it.
+Queued cells blink until the bar. If nothing is playing, a launch starts straight away. A phrase you started on the `PHRASE` screen keeps looping while you launch chains on other tracks. To stop it, launch something else on its track, or press `Play` on an empty cell there. Launching ends any PERFORM move on that track, and moves made afterwards play on the clip and drop back into it.
 
-Switching back to SONG interrupts nothing: each track finishes its chain, then plays on down the song from that row. Tracks may be on different rows by then; launch a row first to line them up.
+Switching back to SONG interrupts nothing: each track finishes its chain, then plays on down the song from that row. A phrase started on the `PHRASE` screen just keeps looping. Tracks may be on different rows by then; launch a row first to line them up.
 
 ### PERFORM: independent playheads and live effects
 Every track has its own playhead that you can bend while the song plays, and effects you can play over it. The song keeps running silently underneath, so a track always comes home exactly on time, and nothing you do here edits the song.
@@ -96,6 +96,7 @@ The effects are ordinary Roller commands, so you can write the same sound into a
 | `GATE` | Chop into pulses | `1/8` `GAT 28`, `1/16` `GAT 48`, `1/32` `GAT 88`, `1/64` `GAT C8` |
 | `CRUSH` | Bitcrush | `LOW` `CRU 64`, `MID` `CRU A8`, `HIGH` `CRU DC` |
 | `LP SWEEP` | Close a lowpass filter over this many beats, then open it and start again | `1/2BT` `LPS C4`, `1 BT` `LPS C7`, `2 BT` `LPS CB`, `4 BT` `LPS CF` |
+| `COMB` | Ring at a note, like a plucked string or a metal tube. Changing the note while it plays slides to it | `C-2` to `C-5` in semitones: `C-2` `CMB 24`, `C-3` `CMB 30`, `C-4` `CMB 3C`, `C-5` `CMB 48` |
 | `ECHO` | Throw the track into the echo; the tail rings on | `LOW` `EHT 60`, `MID` `EHT C0`, `HIGH` `EHT FF` |
 | `REVERB` | Throw the track into the reverb; the tail rings on | `LOW` `RVT 60`, `MID` `RVT C0`, `HIGH` `RVT FF` |
 
@@ -212,6 +213,8 @@ Every kind of instrument has these:
 
 The synths also have a sound to choose (`SHAPE`, `WAVE` or `CHANNEL`), two controls for shaping it, and `TRANSPOS`, which shifts the instrument by up to 48 semitones either way.
 
+A new `SAMPLER` starts with `SUSTAIN` at `FF` and the rest of its envelope at `00`, so the sample plays as it is until a note-off, the next note or its end. If you change `TYPE` after editing the envelope, your settings stay.
+
 When you audition a sound with `SUSTAIN`, it lasts for as long as you hold the button. For a pad, try a slow `ATTACK`, some `SUSTAIN` and a long `RELEASE`, then end its notes with note-offs. `KIL` still cuts a note dead, whatever its `RELEASE`.
 
 ### MOD: envelopes and LFOs for the filter and more
@@ -220,7 +223,7 @@ Every instrument has two modulators, on a second page of `INST`. Press `Down` pa
 | Rows | What they do |
 | --- | --- |
 | `TYPE` | `ENVELOPE`, which runs once per note, or an LFO, which repeats: `LFO SIN`, `LFO TRI`, `LFO RMP` or `LFO SQR`. `Opt + Edit` here removes the modulator |
-| `DEST` | What it moves: `PITCH`, `VOLUME`, `CUTOFF`, `RES`, `TIMBRE`, `COLOR` or `PAN`. On `ANALOG`, those two are `WIDTH` and `SUB`. Samplers have neither |
+| `DEST` | What it moves: `PITCH`, `VOLUME`, `CUTOFF`, `RES`, `TIMBRE`, `COLOR` or `PAN`. On `ANALOG`, those two are `WIDTH` and `SUB`, and there is also `FM 2>1`. Samplers have neither |
 | `AMOUNT` | How far, from `-7F` to `+7F`. Negative amounts move it the other way |
 | `ATTACK`, `DECAY`, `SUSTAIN`, `RELEASE` | An envelope's shape. They work like the volume envelope's |
 | `RATE` | An LFO's speed |
@@ -235,12 +238,15 @@ Three oscillators play together through one filter, in the style of a Juno or SH
 | `WAVE` | `SAW`, `PULSE`, `SINE` or `NOISE` |
 | `LEVEL` | How loud it is in the mix. `00` turns it off |
 | `TUNE`, `FINE` | Semitones and cents above or below the note |
+| `FM 2>1` | How far oscillator 2 bends oscillator 1: a little growls, a lot clangs |
+| `FM 3>2` | How far oscillator 3 bends oscillator 2. With `FM 2>1` up too, it reaches oscillator 1 |
 
 On the main page, `WIDTH` is the pulse width of every `PULSE` oscillator (`80` is a square), and `SUB` is the level of a square one octave below oscillator 1. In a phrase, `TMB` sets the width, `CLR` the sub, and `SHP 00` to `SHP 03` the wave of oscillator 1.
 
 * **Pad:** use two or three oscillators, a few cents apart. Give it a slow `ATTACK`, some `SUSTAIN` and a long `RELEASE`, then point a slow `LFO TRI` at `WIDTH` and turn up `CHORUS`.
 * **Chords from one track:** tune the oscillators to `+00`, `+04` and `+07` for major, or `+00`, `+03` and `+07` for minor. The shape is the same on every note, and a new note cuts off the last one's tail.
 * **Mono bass:** use one `SAW` with plenty of `SUB`, and `LP 24DB` with `CUTOFF` around `40` and `RES` around `A0`. Add a short envelope to `CUTOFF` on the MOD page. `PRT` on a step slides to its note without starting it again.
+* **FM bell or pluck:** an oscillator bends the next one even with its `LEVEL` at `00`. Make oscillators 1 and 2 `SINE`, turn 2 down to `00` and tune it to `+19`. Leave `FM 2>1` at `00`, and on the MOD page point an `ENVELOPE` with a short `DECAY` at it. A `TUNE` of `+12` or `+19` sounds musical, and `+06` or `+11` clangs.
 
 ### Loading a sample
 1. On `INST`, choose an instrument and set `TYPE` to `SAMPLER`.
@@ -456,7 +462,8 @@ Some effects go both ways from a center of `80`: higher values go up and lower o
 | `CRU` | `XY` | BITCRUSH X:BITS Y:RATE (00=OFF) |
 | `DRV` | `XY` | DISTORT PEDAL X:GAIN Y:TONE (00=OFF) |
 | `JET` | `XY` | JET FLANGER X:RATE Y:FB (00=OFF) |
-| `CMB` | `XY` | COMB FILTER X:PITCH Y:FB (00=OFF) |
+| `CMB` | `XX` | COMB FILTER NOTE (00=OFF) |
+| `CMF` | `XX` | COMB FEEDBACK (00=NORMAL) |
 | `RNG` | `XY` | RING MOD X:FREQ Y:DRIFT (00=OFF) |
 | `DET` | `XY` | DETUNE SPREAD X:CENTS Y:WID (00=OFF) |
 | `SHF` | `XY` | PITCH SHIFT X:INT Y:MIX (00=OFF) |
@@ -469,6 +476,8 @@ Some effects go both ways from a center of `80`: higher values go up and lower o
 | `EHT` | `XX` | ECHO THROW SEND (00=RELEASE) |
 | `RVT` | `XX` | REVERB THROW SEND (00=RELEASE) |
 | `FXO` | `00` | CLEAR ALL ROLLER FX ON TRACK |
+
+`CMB` tunes the comb filter to a note, so you can play melodies on it: each step with a `CMB` slides it to that note, and `CMB 00` switches it off. On its value, a big step is an octave, and the panel beside the phrase names the note. The note is always the one you set, whatever the chain transposes. `CMF` sets how long it rings, and lasts until `CMF 00` or `FXO`. It also changes `COMB` on PERFORM.
 
 ## Command line
 ```text

@@ -426,6 +426,8 @@ pub enum ModDest {
     Timbre,
     Color,
     Pan,
+    /// How far oscillator 2 bends oscillator 1, which only Analog instruments have
+    Fm,
 }
 
 impl ModDest {
@@ -439,11 +441,12 @@ impl ModDest {
             ModDest::Timbre => "TIMBRE",
             ModDest::Color => "COLOR",
             ModDest::Pan => "PAN",
+            ModDest::Fm => "FM 2>1",
         }
     }
 
     pub fn step(self, delta: i32) -> Self {
-        const ALL: [ModDest; 8] = [
+        const ALL: [ModDest; 9] = [
             ModDest::Off,
             ModDest::Pitch,
             ModDest::Volume,
@@ -452,6 +455,7 @@ impl ModDest {
             ModDest::Timbre,
             ModDest::Color,
             ModDest::Pan,
+            ModDest::Fm,
         ];
         let idx = ALL.iter().position(|&k| k == self).unwrap_or(0) as i32;
         ALL[(idx + delta).rem_euclid(ALL.len() as i32) as usize]
@@ -561,6 +565,8 @@ pub struct Instrument {
     pub timbre: u8,   // 0..=255
     pub color: u8,    // 0..=255
     pub oscs: [Osc; 3], // Analog only
+    /// Analog only: how far oscillator 2 bends 1, and 3 bends 2
+    pub fm: [u8; 2],
     // Sampler parameters
     pub sample_slot: Option<u16>,
     pub sample_name: String,
@@ -610,6 +616,7 @@ impl Default for Instrument {
             timbre: 0x80,
             color: 0x80,
             oscs: Osc::DEFAULT,
+            fm: [0; 2],
             sample_slot: None,
             sample_name: String::new(),
             sample_path: None,
@@ -656,6 +663,28 @@ impl Instrument {
             sustain: self.env_sustain,
             release: self.env_release,
         }
+    }
+
+    /// The volume envelope an instrument of this kind starts with.
+    fn default_env(kind: InstrumentKind) -> EnvShape {
+        match kind {
+            // Plays the sample as it is, until a note-off
+            InstrumentKind::Sampler => EnvShape { sustain: 0xFF, ..Default::default() },
+            _ => Self::default().env(),
+        }
+    }
+
+    /// Changes the kind. An untouched volume envelope becomes the new kind's default.
+    pub fn set_kind(&mut self, kind: InstrumentKind) {
+        if self.env() == Self::default_env(self.kind) {
+            let env = Self::default_env(kind);
+            self.env_attack = env.attack;
+            self.env_hold = env.hold;
+            self.env_decay = env.decay;
+            self.env_sustain = env.sustain;
+            self.env_release = env.release;
+        }
+        self.kind = kind;
     }
 }
 

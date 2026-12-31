@@ -1685,8 +1685,7 @@ impl UiState {
                     }
                     4 | 6 | 8 => {
                         let fi = (self.phrase_col - 3) / 2;
-                        let next = (row.fx[fi].val as i32 + step).clamp(0, 255) as u8;
-                        row.fx[fi].val = next;
+                        row.fx[fi].val = row.fx[fi].cmd.step_val(row.fx[fi].val, sign > 0, coarse);
                         let slot = row.fx[fi];
                         self.remember_fx(slot);
                     }
@@ -1732,7 +1731,7 @@ impl UiState {
                     }
                 } else if inst.kind == InstrumentKind::Sampler {
                     match self.inst_row {
-                        0 => inst.kind = inst.kind.step(sign),
+                        0 => inst.set_kind(inst.kind.step(sign)),
                         1 => {
                             // Row 1 = SAMPLE (pressing Z opens Sample Browser; no-op on Z+arrows)
                         }
@@ -1753,7 +1752,7 @@ impl UiState {
                 } else {
                     match self.inst_row {
                         0 => {
-                            inst.kind = inst.kind.step(sign);
+                            inst.set_kind(inst.kind.step(sign));
                             if inst.kind == InstrumentKind::Sampler
                                 && inst.sample_slot.is_none()
                                 && !project.samples.is_empty()
@@ -1808,7 +1807,7 @@ impl UiState {
                     }
                     3 | 5 | 7 => {
                         let fi = (self.table_col - 2) / 2;
-                        row.fx[fi].val = (row.fx[fi].val as i32 + step).clamp(0, 255) as u8;
+                        row.fx[fi].val = row.fx[fi].cmd.step_val(row.fx[fi].val, sign > 0, coarse);
                         let slot = row.fx[fi];
                         self.remember_fx(slot);
                     }

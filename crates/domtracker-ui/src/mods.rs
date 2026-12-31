@@ -48,7 +48,7 @@ fn row(kind: InstrumentKind, m: &Modulator, r: usize) -> Option<(&'static str, S
 impl UiState {
     /// Changes the MOD row under the cursor by one choice, or a value by `step`.
     pub(crate) fn mod_adjust(inst: &mut Instrument, at: usize, sign: i32, step: i32) {
-        let sampler = inst.kind == InstrumentKind::Sampler;
+        let kind = inst.kind;
         let m = &mut inst.mods[at / ROWS_EACH];
         if row(inst.kind, m, at % ROWS_EACH).is_none() {
             return;
@@ -58,8 +58,12 @@ impl UiState {
             0 => m.step_kind(sign),
             1 => {
                 m.dest = m.dest.step(sign);
-                // Samplers have no timbre or color
-                while sampler && matches!(m.dest, ModDest::Timbre | ModDest::Color) {
+                // Samplers have no timbre or color, and only Analog has FM
+                while match m.dest {
+                    ModDest::Timbre | ModDest::Color => kind == InstrumentKind::Sampler,
+                    ModDest::Fm => kind != InstrumentKind::Analog,
+                    _ => false,
+                } {
                     m.dest = m.dest.step(sign);
                 }
             }

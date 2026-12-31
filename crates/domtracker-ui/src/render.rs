@@ -581,7 +581,7 @@ impl UiState {
                     format!("{:02X}", c)
                 };
                 let is_cur = !on_row && r == self.song_row && tr == self.song_track;
-                let is_play = playheads[tr].active && playheads[tr].song_row == r;
+                let is_play = playheads[tr].plays_row(r);
                 let base = if c == EMPTY_U8 { t.faint } else { t.fg };
                 let (fg, bg) = self.cell_colors(r, tr, is_cur, base, t);
                 if is_play {
@@ -939,7 +939,10 @@ impl UiState {
             fb.draw_str_px(x, ly, &format!("X:{:X} {}", fx.val >> 4, xl), t.cyan, None);
             fb.draw_str_px(x, ly + 10, &format!("Y:{:X} {}", fx.val & 15, yl), t.cyan, None);
         } else {
-            fb.draw_blocks(x, ly + 1, 13, fx.val as f32 / 255.0, 5, 5, t.cyan, t.border);
+            match fx.cmd.note_name(fx.val) {
+                Some(note) => fb.draw_str_px(x, ly, &format!("TUNED TO {note}"), t.cyan, None),
+                None => fb.draw_blocks(x, ly + 1, 13, fx.val as f32 / 255.0, 5, 5, t.cyan, t.border),
+            }
             // What the value means, where the name alone doesn't say
             let about = fx.cmd.help().split_once(": ").map_or("", |(_, about)| about);
             let lines = wrap(about, 13);
@@ -1911,6 +1914,9 @@ impl UiState {
             let label = if kept { "SET TO" } else { "STARTS AT" };
             fb.draw_str_px(x + 8, 188, label, t.dim, None);
             fb.draw_str_px(x + 14 + label.len() * 6, 188, &format!("{val:02X}"), t.accent, None);
+            if let Some(note) = cmd.note_name(val) {
+                fb.draw_str_px(x + 32 + label.len() * 6, 188, &note, t.cyan, None);
+            }
             if let Some(off) = cmd.off_val() {
                 fb.draw_str_px(x + W - 8 - 36, 188, &format!("{off:02X}=OFF"), t.dim, None);
             }

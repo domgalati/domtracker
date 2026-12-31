@@ -1,6 +1,6 @@
 //! Renoise-inspired + M8/LSDJ + Roller live glitch tracker effect commands.
 
-use crate::model::InstrumentKind;
+use crate::model::{format_note, InstrumentKind};
 
 /// The groups the effect picker shows, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,7 +106,8 @@ pub enum FxCmd {
     Cru, // CRU xy: bitcrush x=bits, y=sample-rate drop
     Drv, // DRV xy: level-matched distortion x=gain, y=tone
     Jet, // JET xy: tempo-synced jet flanger x=rate, y=feedback
-    Cmb, // CMB xy: level-matched comb filter x=pitch, y=feedback
+    Cmb, // CMB xx: level-matched comb filter tuned to note xx
+    Cmf, // CMF xx: how long the comb filter rings (00 = the usual amount)
     Rng, // RNG xy: ring mod x=freq, y=drift
     Det, // DET xy: detune spread x=cents, y=width
     Shf, // SHF xy: real-time pitch shift x=interval, y=mix
@@ -184,6 +185,7 @@ impl FxCmd {
         FxCmd::Drv,
         FxCmd::Jet,
         FxCmd::Cmb,
+        FxCmd::Cmf,
         FxCmd::Rng,
         FxCmd::Det,
         FxCmd::Shf,
@@ -259,6 +261,7 @@ impl FxCmd {
             | FxCmd::Drv
             | FxCmd::Jet
             | FxCmd::Cmb
+            | FxCmd::Cmf
             | FxCmd::Rng
             | FxCmd::Det
             | FxCmd::Shf
@@ -388,7 +391,8 @@ impl FxCmd {
             FxCmd::Cru => 0x46,
             FxCmd::Drv => 0x56,
             FxCmd::Jet => 0x6A,
-            FxCmd::Cmb => 0x6B,
+            FxCmd::Cmb => 0x30,
+            FxCmd::Cmf => 0xF0,
             FxCmd::Rng => 0x52,
             FxCmd::Det => 0x5C,
             FxCmd::Shf => 0x6F,
@@ -422,6 +426,7 @@ impl FxCmd {
                 | FxCmd::Drv
                 | FxCmd::Jet
                 | FxCmd::Cmb
+                | FxCmd::Cmf
                 | FxCmd::Rng
                 | FxCmd::Det
                 | FxCmd::Shf
@@ -493,6 +498,7 @@ impl FxCmd {
             FxCmd::Drv => "DRV",
             FxCmd::Jet => "JET",
             FxCmd::Cmb => "CMB",
+            FxCmd::Cmf => "CMF",
             FxCmd::Rng => "RNG",
             FxCmd::Det => "DET",
             FxCmd::Shf => "SHF",
@@ -563,7 +569,8 @@ impl FxCmd {
             FxCmd::Cru => "CRU XY: BITCRUSH X:BITS Y:RATE (00=OFF)",
             FxCmd::Drv => "DRV XY: DISTORT PEDAL X:GAIN Y:TONE (00=OFF)",
             FxCmd::Jet => "JET XY: JET FLANGER X:RATE Y:FB (00=OFF)",
-            FxCmd::Cmb => "CMB XY: COMB FILTER X:PITCH Y:FB (00=OFF)",
+            FxCmd::Cmb => "CMB XX: COMB FILTER NOTE (00=OFF)",
+            FxCmd::Cmf => "CMF XX: COMB FEEDBACK (00=NORMAL)",
             FxCmd::Rng => "RNG XY: RING MOD X:FREQ Y:DRIFT (00=OFF)",
             FxCmd::Det => "DET XY: DETUNE SPREAD X:CENTS Y:WID (00=OFF)",
             FxCmd::Shf => "SHF XY: PITCH SHIFT X:INT Y:MIX (00=OFF)",
@@ -636,6 +643,7 @@ impl FxCmd {
             FxCmd::Drv => "DISTORTION",
             FxCmd::Jet => "JET FLANGER",
             FxCmd::Cmb => "COMB FILTER",
+            FxCmd::Cmf => "COMB FEEDBACK",
             FxCmd::Rng => "RING MOD",
             FxCmd::Det => "DETUNE",
             FxCmd::Shf => "PITCH SHIFT",
@@ -673,7 +681,6 @@ impl FxCmd {
             FxCmd::Cru => ("BITS", "RATE"),
             FxCmd::Drv => ("GAIN", "TONE"),
             FxCmd::Jet => ("RATE", "FEEDBACK"),
-            FxCmd::Cmb => ("PITCH", "FEEDBACK"),
             FxCmd::Rng => ("FREQUENCY", "DRIFT"),
             FxCmd::Det => ("CENTS", "WIDTH"),
             FxCmd::Shf => ("INTERVAL", "MIX"),
@@ -716,11 +723,25 @@ impl FxCmd {
             FxCmd::Trg => "ANY VALUE WORKS",
             FxCmd::Tps | FxCmd::Tpu => "LENGTH IN 1/16 NOTES",
             FxCmd::Pre => "HIGHER IS DIRTIER",
+            FxCmd::Cmb => "THE NOTE IT RINGS AT\n0C IS AN OCTAVE",
+            FxCmd::Cmf => "HIGHER RINGS LONGER\n00 IS NORMAL (E0)",
             FxCmd::Eht | FxCmd::Rvt => "HOW MUCH TO SEND\n00 STOPS THE SEND",
             FxCmd::Fxo => "STOPS ALL GLITCH,\nCOLOR AND MOVE EFFECTS",
             FxCmd::None => "LEAVES THIS STEP EMPTY",
             _ => "",
         }
+    }
+
+    /// The name of the note `val` stands for, for a command whose value is one.
+    pub fn note_name(self, val: u8) -> Option<String> {
+        (self == FxCmd::Cmb && val > 0).then(|| format_note(val.min(0x7F)))
+    }
+
+    /// `val` turned up or down by one step, or a coarse one: 10, or an octave where it's a note.
+    pub fn step_val(self, val: u8, up: bool, coarse: bool) -> u8 {
+        let (octave, max) = if self == FxCmd::Cmb { (12, 0x7F) } else { (16, 0xFF) };
+        let step = if coarse { octave } else { 1 };
+        (val as i32 + if up { step } else { -step }).clamp(0, max) as u8
     }
 
     /// For an effect that stays on until it's switched off, the value that does so.

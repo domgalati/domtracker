@@ -387,6 +387,7 @@ impl Voice {
         let mut mod_tmb = 0.0f32;
         let mut mod_clr = 0.0f32;
         let mut mod_pan = 0.0f32;
+        let mut mod_fm = 0.0f32;
 
         for i in 0..2 {
             let cfg = inst.mods[i];
@@ -400,6 +401,8 @@ impl Voice {
                 ModDest::Timbre => mod_tmb += m * 0.5,
                 ModDest::Color => mod_clr += m * 0.5,
                 ModDest::Pan => mod_pan += m * 0.5,
+                // All the way, so an envelope can do it alone
+                ModDest::Fm => mod_fm += m,
             }
         }
 
@@ -435,7 +438,12 @@ impl Voice {
                 if let Some(wave) = self.shape_override {
                     oscs[0].wave = OscWave::from_index(wave);
                 }
-                let s = self.analog.next(&oscs, midi, timbre, color, sr_f);
+                let fm = [(inst.fm[0] as f32 / 255.0 + mod_fm).clamp(0.0, 1.0), inst.fm[1] as f32 / 255.0];
+                let s = self.analog.next(&oscs, fm, midi, timbre, color, sr_f);
+                // Bent waves can sit off-centre. This goes by the settings, not the amount of the
+                // moment, as switching it mid-note would click
+                let bent = inst.fm != [0; 2] || inst.mods.iter().any(|m| m.dest == ModDest::Fm);
+                let s = if bent { self.dc.process(s) } else { s };
                 (s, s)
             }
             InstrumentKind::Chiptune => {

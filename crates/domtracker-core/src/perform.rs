@@ -87,6 +87,18 @@ impl LiveFx {
     }
 }
 
+/// Three octaves for the comb filter to ring at.
+#[rustfmt::skip]
+const COMB_NOTES: &[(&str, u8)] = &[
+    ("C-2", 0x24), ("C#2", 0x25), ("D-2", 0x26), ("D#2", 0x27), ("E-2", 0x28), ("F-2", 0x29),
+    ("F#2", 0x2A), ("G-2", 0x2B), ("G#2", 0x2C), ("A-2", 0x2D), ("A#2", 0x2E), ("B-2", 0x2F),
+    ("C-3", 0x30), ("C#3", 0x31), ("D-3", 0x32), ("D#3", 0x33), ("E-3", 0x34), ("F-3", 0x35),
+    ("F#3", 0x36), ("G-3", 0x37), ("G#3", 0x38), ("A-3", 0x39), ("A#3", 0x3A), ("B-3", 0x3B),
+    ("C-4", 0x3C), ("C#4", 0x3D), ("D-4", 0x3E), ("D#4", 0x3F), ("E-4", 0x40), ("F-4", 0x41),
+    ("F#4", 0x42), ("G-4", 0x43), ("G#4", 0x44), ("A-4", 0x45), ("A#4", 0x46), ("B-4", 0x47),
+    ("C-5", 0x48),
+];
+
 /// An effect offered on PERFORM: a Roller command and the values worth reaching for live.
 #[derive(Debug)]
 pub struct FxMove {
@@ -98,7 +110,7 @@ pub struct FxMove {
 
 impl FxMove {
     #[rustfmt::skip]
-    pub const ALL: [FxMove; 8] = [
+    pub const ALL: [FxMove; 9] = [
         FxMove { name: "SHUFFLE", cmd: FxCmd::Rnd, default: 2,
             amounts: &[("1/4", 0xC2), ("1/8", 0x16), ("1/16", 0x46), ("1/32", 0x86)] },
         FxMove { name: "TAPE STOP", cmd: FxCmd::Tps, default: 1,
@@ -111,6 +123,7 @@ impl FxMove {
             amounts: &[("LOW", 0x64), ("MID", 0xA8), ("HIGH", 0xDC)] },
         FxMove { name: "LP SWEEP", cmd: FxCmd::Lps, default: 2,
             amounts: &[("1/2BT", 0xC4), ("1 BT", 0xC7), ("2 BT", 0xCB), ("4 BT", 0xCF)] },
+        FxMove { name: "COMB", cmd: FxCmd::Cmb, default: 12, amounts: COMB_NOTES },
         FxMove { name: "ECHO", cmd: FxCmd::Eht, default: 1,
             amounts: &[("LOW", 0x60), ("MID", 0xC0), ("HIGH", 0xFF)] },
         FxMove { name: "REVERB", cmd: FxCmd::Rvt, default: 1,
@@ -219,6 +232,8 @@ impl StepPos {
             project.chains.get(chain as usize).map_or(EMPTY_U8, |c| c.rows[row].phrase)
         };
         match mode {
+            // A phrase started on its own only loops
+            PlayMode::Live | PlayMode::Song if self.chain == EMPTY_U8 => {}
             PlayMode::Chain { chain, .. } => {
                 let len = project.chains[chain as usize].active_len().max(1);
                 self.chain_row = (self.chain_row + len - 1) % len;

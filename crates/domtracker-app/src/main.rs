@@ -20,7 +20,7 @@ use domtracker_core::import::{self, convert::Report};
 use domtracker_core::io::{
     bundle_project, create_demo_project, load_project, load_wav, save_project, write_wav_stereo_i16,
 };
-use domtracker_core::model::{BeatSyncMode, InstrumentKind, Jump, OscWave, Project, SamplePlayMode, SliceShape, EMPTY_U8, TRACK_COUNT};
+use domtracker_core::model::{BeatSyncMode, InstrumentKind, Jump, ModDest, OscWave, Project, SamplePlayMode, SliceShape, EMPTY_U8, TRACK_COUNT};
 use domtracker_core::perform::{Bend, FxMove};
 use domtracker_core::sequencer::PlayMode;
 use domtracker_dsp::engine::AudioEngine;
@@ -315,7 +315,7 @@ fn apply_ui_action(
                 let inst_idx = (instrument as usize).min(ui_project.instruments.len() - 1);
                 {
                     let inst = &mut ui_project.instruments[inst_idx];
-                    inst.kind = InstrumentKind::Sampler;
+                    inst.set_kind(InstrumentKind::Sampler);
                     // Another sample's slices and loop mean nothing here, unless its file had gone missing
                     if inst.sample_slot.is_some() {
                         inst.slice_starts.clear();
@@ -649,6 +649,17 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
         (u.phrase_row, u.phrase_col, u.song_track) = (12, 6, 3);
         u.dirty = true;
     })?;
+    let comb = |u: &mut UiState, p: &mut Project| {
+        (u.screen, u.phrase_id) = (Screen::Phrase, 5);
+        (u.phrase_row, u.phrase_col, u.song_track) = (12, 6, 3);
+        p.phrases[5].rows[12].fx[1] = domtracker_core::fx::FxSlot::new(domtracker_core::fx::FxCmd::Cmb, 0x3D);
+    };
+    shot("phrase_comb", &|u, p| comb(u, p))?;
+    shot("phrase_comb_picker", &|u, p| {
+        comb(u, p);
+        u.phrase_col = 5;
+        u.set_button(Button::Edit, true, p);
+    })?;
     shot("inst_synth", &|u, _| (u.screen, u.inst_row) = (Screen::Instrument, 11))?;
     shot("inst_pad", &|u, p| {
         (u.screen, u.inst_row) = (Screen::Instrument, 9);
@@ -669,6 +680,17 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
         (u.screen, u.inst_page) = (Screen::Instrument, InstPage::Osc(5));
         p.instruments[0].kind = InstrumentKind::Analog;
         (p.instruments[0].oscs[2].wave, p.instruments[0].oscs[2].level) = (OscWave::Noise, 0x30);
+    })?;
+    shot("inst_fm", &|u, p| {
+        (u.screen, u.inst_page) = (Screen::Instrument, InstPage::Osc(12));
+        let inst = &mut p.instruments[0];
+        (inst.kind, inst.fm) = (InstrumentKind::Analog, [0x90, 0x40]);
+        (inst.oscs[1].wave, inst.oscs[1].level, inst.oscs[1].tune) = (OscWave::Sine, 0, 12);
+    })?;
+    shot("inst_mod_fm", &|u, p| {
+        (u.screen, u.inst_page) = (Screen::Instrument, InstPage::Mod(1));
+        p.instruments[0].kind = InstrumentKind::Analog;
+        p.instruments[0].mods[0].dest = ModDest::Fm;
     })?;
     let looped = |p: &mut Project| {
         let inst = &mut p.instruments[3];
@@ -978,7 +1000,7 @@ fn main() {
                 let sname = sample.name.clone();
                 project.samples.push(sample);
                 let inst = &mut project.instruments[3];
-                inst.kind = InstrumentKind::Sampler;
+                inst.set_kind(InstrumentKind::Sampler);
                 inst.sample_slot = Some(slot);
                 inst.sample_name = sname;
                 inst.sample_path = Some(wav_path.to_string_lossy().into_owned());

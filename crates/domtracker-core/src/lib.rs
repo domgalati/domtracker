@@ -112,6 +112,8 @@ mod tests {
         p.instruments[1].default_table = 0x0A;
         p.instruments[2].oscs[1] =
             super::model::Osc { wave: super::model::OscWave::Noise, level: 0x12, tune: -24, fine: 33 };
+        p.instruments[2].fm = [0x40, 0xFF];
+        p.instruments[2].mods[0].dest = super::model::ModDest::Fm;
         p.grooves[2].steps[0] = 8;
         p.mixer.track_volume[4] = 0x33;
         (p.mixer.track_pan[0], p.mixer.track_pan[7]) = (0x00, 0xFF);
@@ -203,6 +205,19 @@ mod tests {
         }
         // The picker has room for 13 rows
         assert!(super::fx::FxCategory::ALL.iter().all(|&g| FxCmd::in_category(g).len() <= 13));
+    }
+
+    #[test]
+    fn the_combs_values_are_notes() {
+        assert_eq!(FxCmd::Cmb.note_name(60).as_deref(), Some("C-4"));
+        assert_eq!((FxCmd::Cmb.note_name(0), FxCmd::Cmf.note_name(60)), (None, None));
+        assert_eq!(FxCmd::Cmb.step_val(60, true, true), 72);
+        assert_eq!(FxCmd::Cmb.step_val(0x7F, true, false), 0x7F);
+        assert_eq!(FxCmd::Cut.step_val(0x20, false, true), 0x10);
+        let comb = super::perform::FxMove::ALL.iter().find(|m| m.cmd == FxCmd::Cmb).unwrap();
+        for &(name, val) in comb.amounts {
+            assert_eq!(FxCmd::Cmb.note_name(val).as_deref(), Some(name));
+        }
     }
 
     /// Up and down were once separate commands; songs saved with them must still open.
@@ -788,6 +803,40 @@ mod tests {
         seq.set_live(true);
         run_steps(&mut seq, &p, 16);
         assert_eq!(seq.playhead(0).phrase, 0xA2);
+    }
+
+    #[test]
+    fn a_phrase_started_on_its_own_plays_on_when_clips_are_launched() {
+        let (p, mut seq) = clip_song();
+        seq.start_phrase(&p, 0, 0xA2, &mut Vec::new());
+        run_steps(&mut seq, &p, 5);
+        seq.set_live(true);
+        assert!(!seq.playhead(0).plays_row(0), "it isn't the song's first cell");
+        assert!(!seq.toggle_stop(&p, 0, 1));
+        seq.launch(&p, 0, 0b10);
+        let ev = run_steps(&mut seq, &p, 11);
+        assert!(!ev.contains(&SeqEvent::NoteOff { track: 0 }));
+        for t in 0..2 {
+            assert!(ev.iter().any(|e| matches!(e, SeqEvent::NoteOn { track, .. } if *track == t)));
+        }
+        assert_eq!((seq.playhead(0).phrase, seq.playhead(0).phrase_row), (0xA2, 0));
+        assert!(seq.playhead(1).plays_row(0));
+
+        // Reversing past its start stays in the phrase
+        seq.set_bend(0, Some(Bend::Reverse));
+        run_steps(&mut seq, &p, 3);
+        assert_eq!((seq.playhead(0).phrase, seq.playhead(0).phrase_row), (0xA2, 13));
+        seq.set_bend(0, None);
+
+        // It keeps looping back in SONG mode, until a cell takes over its track
+        seq.set_live(false);
+        run_steps(&mut seq, &p, 29);
+        assert_eq!((seq.playhead(0).phrase, seq.playhead(0).phrase_row), (0xA2, 0));
+        seq.set_live(true);
+        seq.launch(&p, 1, 1);
+        run_steps(&mut seq, &p, 16);
+        assert_eq!(seq.playhead(0).phrase, 0xA1);
+        assert!(seq.playhead(0).plays_row(1));
     }
 
     #[test]

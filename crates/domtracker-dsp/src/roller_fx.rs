@@ -59,6 +59,15 @@ impl Ring {
         self.w = (self.w + 1) & self.mask;
     }
 
+    /// Fills the ring with the latest `self.d.len()` samples of `hist`, the last one at `end - 1`.
+    fn fill_from(&mut self, hist: &[f32], hist_mask: usize, end: usize) {
+        let len = self.d.len();
+        for (i, x) in self.d.iter_mut().enumerate() {
+            *x = hist[end.wrapping_sub(len).wrapping_add(i) & hist_mask];
+        }
+        self.w = 0;
+    }
+
     #[inline]
     fn tap(&self, delay: f64) -> f32 {
         let p = self.w as f64 - 1.0 - delay;
@@ -292,6 +301,13 @@ impl Reader {
     }
 }
 
+/// Keeps a ringing comb within +/-4: untouched up to 2, then rounded off instead of clipped.
+#[inline]
+fn soft_limit(x: f32) -> f32 {
+    let over = x.abs() - 2.0;
+    if over <= 0.0 { x } else { (2.0 + 2.0 * (0.5 * over).tanh()).copysign(x) }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
 enum ColourSlot {
@@ -364,6 +380,8 @@ pub struct RollerRack {
     now: i64,
     smooth_coef: f32,
     fast_coef: f32,
+    /// How quickly a sounding comb slides to a new pitch and feedback: 15 ms.
+    comb_glide: f64,
     /// Drive's 250 ms level follower.
     env_coef: f32,
     fade_samples: f64,
@@ -382,6 +400,8 @@ pub struct RollerRack {
     flange_ring: [Ring; 2],
     pitch_ring: [Ring; 2],
     comb_ring: [Ring; 2],
+    /// The comb's last `CMF`, which waits here for a `CMB` if none is on.
+    comb_feedback: u8,
     jet_ring: [Ring; 2],
     spread_ring: Ring,
     lp_sweep: RollerSvf,
@@ -407,6 +427,7 @@ impl RollerRack {
             now: 0,
             smooth_coef: (1.0 - (-1.0 / (0.004 * sr)).exp()) as f32,
             fast_coef: (1.0 - (-1.0 / (0.001 * sr)).exp()) as f32,
+            comb_glide: 1.0 - (-1.0 / (0.015 * sr)).exp(),
             env_coef: (1.0 - (-1.0 / (0.25 * sr)).exp()) as f32,
             fade_samples: 0.0015 * sr,
             hist_l: vec![0.0; hist_len],
@@ -427,9 +448,10 @@ impl RollerRack {
                 Ring::new((sr * 0.1) as usize),
             ],
             comb_ring: [
-                Ring::new((sr / 40.0 + 8.0) as usize),
-                Ring::new((sr / 40.0 + 8.0) as usize),
+                Ring::new((sr / 20.0) as usize),
+                Ring::new((sr / 20.0) as usize),
             ],
+            comb_feedback: 0,
             jet_ring: [
                 Ring::new((sr * 0.02) as usize),
                 Ring::new((sr * 0.02) as usize),
@@ -463,6 +485,7 @@ impl RollerRack {
         for c in &mut self.colour {
             c.active = false;
         }
+        self.comb_feedback = 0;
         self.preamp.set_drive_db(0.0);
         self.echo_throw_target = 0.0;
         self.reverb_throw_target = 0.0;
@@ -489,6 +512,7 @@ impl RollerRack {
         for c in &mut self.colour {
             *c = ColourState::default();
         }
+        self.comb_feedback = 0;
         self.echo_throw_target = 0.0;
         self.echo_throw_amt = 0.0;
         self.reverb_throw_target = 0.0;
@@ -540,6 +564,16 @@ impl RollerRack {
                 (val as f32 / 255.0) * 30.0
             };
             self.preamp.set_drive_db(db);
+            return;
+        }
+
+        // --- Comb Feedback ---
+        if cmd == FxCmd::Cmf {
+            self.comb_feedback = val;
+            let comb = &self.colour[ColourSlot::Comb as usize];
+            if comb.active {
+                self.set_colour(ColourSlot::Comb, comb.val);
+            }
             return;
         }
 
@@ -667,11 +701,12 @@ impl RollerRack {
             }
             ColourSlot::RingMod => [30.0 * (5000.0f64 / 30.0).powf(hi / 15.0), lo / 15.0, 0.0, 0.0, 0.0, 0.0],
             ColourSlot::Comb => {
-                let pitch_hz = 40.0 * (1000.0f64 / 40.0).powf(hi / 15.0);
-                let fb = ((lo / 15.0) * 0.96).max(0.35) as f32;
-                let d = (sr / pitch_hz).clamp(2.0, self.comb_ring[0].mask as f64 - 2.0);
-                let makeup = (1.0 - fb * fb).max(0.01).sqrt();
-                [d, fb as f64, makeup as f64, 0.0, 0.0, 0.0]
+                let note = val.min(0x7F) as f64;
+                let pitch_hz = 440.0 * 2.0f64.powf((note - 69.0) / 12.0);
+                // The ring is read before this sample goes in, which is one sample of delay already
+                let d = (sr / pitch_hz - 1.0).clamp(1.0, self.comb_ring[0].mask as f64 - 2.0);
+                let fb = 0.98 * if self.comb_feedback == 0 { 0xE0 } else { self.comb_feedback } as f64 / 255.0;
+                [d, fb, 0.0, 0.0, 0.0, 0.0]
             }
             ColourSlot::LowpassSweep | ColourSlot::HighpassSweep => {
                 let is_lp = slot == ColourSlot::LowpassSweep;
@@ -706,6 +741,12 @@ impl RollerRack {
 
     fn set_colour(&mut self, slot: ColourSlot, val: u8) {
         let params = self.colour_params(slot, val);
+        // An idle rack doesn't feed the comb's rings, so they still hold whatever it last played
+        if slot == ColourSlot::Comb && self.idle {
+            let end = self.now as usize;
+            self.comb_ring[0].fill_from(&self.hist_l, self.hist_mask, end);
+            self.comb_ring[1].fill_from(&self.hist_r, self.hist_mask, end);
+        }
         let s = &mut self.colour[slot as usize];
         let fresh = s.amount < 1e-3;
         s.active = true;
@@ -723,6 +764,8 @@ impl RollerRack {
                 s.hold = [0.0; 2];
                 s.level = [0.0; 2];
             }
+            // Its delay and feedback, which slide to new values only while it is sounding
+            ColourSlot::Comb if fresh => (s.phase, s.phase2) = (params[0], params[1]),
             ColourSlot::LowpassSweep if fresh => self.lp_sweep.reset(),
             ColourSlot::HighpassSweep if fresh => self.hp_sweep.reset(),
             ColourSlot::BandWobble if fresh => self.band.reset(),
@@ -1306,10 +1349,14 @@ impl RollerRack {
                 wr = *r * m;
             }
             ColourSlot::Comb => {
-                let [d, fb, makeup, ..] = self.colour[idx].p;
-                let (fb, makeup) = (fb as f32, makeup as f32);
-                let yl = (*l + fb * self.comb_ring[0].tap(d)).clamp(-4.0, 4.0);
-                let yr = (*r + fb * self.comb_ring[1].tap(d)).clamp(-4.0, 4.0);
+                let glide = self.comb_glide;
+                let s = &mut self.colour[idx];
+                s.phase += (s.p[0] - s.phase) * glide;
+                s.phase2 += (s.p[1] - s.phase2) * glide;
+                let (d, fb) = (s.phase, s.phase2 as f32);
+                let makeup = (1.0 - fb * fb).max(0.01).sqrt();
+                let yl = soft_limit(*l + fb * self.comb_ring[0].tap(d));
+                let yr = soft_limit(*r + fb * self.comb_ring[1].tap(d));
                 self.comb_ring[0].push(yl);
                 self.comb_ring[1].push(yr);
                 wl = yl * makeup;
@@ -1540,5 +1587,110 @@ impl RollerRack {
             l * self.reverb_throw_amt,
             r * self.reverb_throw_amt,
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SR: u32 = 44100;
+
+    fn sine(hz: f64, i: usize) -> f32 {
+        (0.2 * (TWO_PI * hz * i as f64 / SR as f64).sin()) as f32
+    }
+
+    /// Runs `n` samples of `input` through the rack and returns the left side.
+    fn run(rack: &mut RollerRack, n: usize, input: impl Fn(usize) -> f32) -> Vec<f32> {
+        (0..n).map(|i| rack.process_sample(input(i), input(i), 120.0, 0.0)[0]).collect()
+    }
+
+    fn peak(x: &[f32]) -> f32 {
+        x.iter().fold(0.0, |m, s| m.max(s.abs()))
+    }
+
+    fn biggest_step(x: &[f32]) -> f32 {
+        x.windows(2).fold(0.0, |m, w| m.max((w[1] - w[0]).abs()))
+    }
+
+    #[test]
+    fn the_comb_rings_at_its_pitch_and_hollows_out_between() {
+        // Every note must be loudest at its own pitch, and clearly quieter a quarter tone either side
+        for note in [28u8, 36, 48, 61, 69, 72, 84] {
+            let level = |semis: f64| {
+                let hz = 440.0 * 2.0f64.powf((note as f64 + semis - 69.0) / 12.0);
+                let mut rack = RollerRack::new(SR);
+                rack.apply_command(FxCmd::Cmb, note, 120.0);
+                rack.apply_command(FxCmd::Cmf, 0xFF, 120.0);
+                peak(&run(&mut rack, 44100, |i| 0.1 * sine(hz, i))[33075..])
+            };
+            let on = level(0.0);
+            assert!(on > 0.1, "{note}: {on}");
+            for cents in [-10.0, 10.0] {
+                assert!(level(cents / 100.0) < on, "{note} is out of tune by {cents} cents or more");
+            }
+            for semis in [-0.5, 0.5, -6.0, 6.0] {
+                assert!(level(semis) < 0.6 * on, "{note} {semis}: {} against {on}", level(semis));
+            }
+        }
+    }
+
+    #[test]
+    fn comb_feedback_sets_how_long_it_rings_in_either_order() {
+        let ring = |cmds: &[(FxCmd, u8)]| {
+            let mut rack = RollerRack::new(SR);
+            for &(cmd, val) in cmds {
+                rack.apply_command(cmd, val, 120.0);
+            }
+            run(&mut rack, 4410, |i| sine(220.0, i));
+            peak(&run(&mut rack, 4410, |_| 0.0)[2205..])
+        };
+        let (cmb, usual) = ((FxCmd::Cmb, 57), ring(&[(FxCmd::Cmb, 57)]));
+        assert!(ring(&[cmb, (FxCmd::Cmf, 0xFF)]) > 1.5 * usual);
+        assert!(ring(&[cmb, (FxCmd::Cmf, 0x40)]) < 0.1 * usual);
+        assert_eq!(ring(&[(FxCmd::Cmf, 0xFF), cmb]), ring(&[cmb, (FxCmd::Cmf, 0xFF)]));
+        assert_eq!(ring(&[(FxCmd::Cmf, 0xFF), (FxCmd::Fxo, 0), cmb]), usual);
+    }
+
+    #[test]
+    fn a_sounding_comb_slides_to_a_new_pitch_without_a_click() {
+        let mut rack = RollerRack::new(SR);
+        let mut at = 0;
+        let mut play = |rack: &mut RollerRack, n| {
+            let from = at;
+            at += n;
+            run(rack, n, |i| sine(220.0, from + i))
+        };
+        rack.apply_command(FxCmd::Cmb, 48, 120.0);
+        let mut out = play(&mut rack, 20000);
+        for (note, feedback) in [(60, 0), (36, 0xFF), (72, 0x40), (57, 0xF0)] {
+            rack.apply_command(FxCmd::Cmb, note, 120.0);
+            rack.apply_command(FxCmd::Cmf, feedback, 120.0);
+            out.extend(play(&mut rack, 5000));
+        }
+        // A 220 Hz sine of this size moves 0.006 a sample
+        assert!(biggest_step(&out[2000..]) < 0.06, "{}", biggest_step(&out[2000..]));
+    }
+
+    #[test]
+    fn the_comb_never_replays_what_it_held_last_time() {
+        let mut rack = RollerRack::new(SR);
+        rack.apply_command(FxCmd::Cmb, 42, 120.0);
+        run(&mut rack, 10000, |i| sine(94.0, i));
+        rack.apply_command(FxCmd::Cmb, 0, 120.0);
+        run(&mut rack, 10000, |_| 0.0);
+        rack.apply_command(FxCmd::Cmb, 42, 120.0);
+        assert_eq!(peak(&run(&mut rack, 10000, |_| 0.0)), 0.0);
+    }
+
+    #[test]
+    fn the_comb_stays_bounded_on_loud_input() {
+        let mut rack = RollerRack::new(SR);
+        rack.apply_command(FxCmd::Cmb, 83, 120.0);
+        rack.apply_command(FxCmd::Cmf, 0xFF, 120.0);
+        let out = run(&mut rack, SR as usize, |i| 10.0 * sine(987.77, i));
+        // Past the fade in, which starts from the dry input
+        let ringing = peak(&out[4410..]);
+        assert!(ringing > 0.5 && ringing < 1.2, "{ringing}");
     }
 }
