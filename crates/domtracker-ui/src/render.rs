@@ -385,6 +385,7 @@ impl UiState {
             Screen::Lab => self.lab_help(project).to_string(),
             Screen::Groove => "←→:GROOVE  {E}+{D}:TICKS".to_string(),
             Screen::Chain => "{O}+{D}:TRACK/ROW  {E}+{D}:EDIT  {S}+{O}:BLOCK".to_string(),
+            Screen::Song if self.on_song_row() => "{P}:LAUNCH/STOP ROW  {A}+{P}:STOP ALL".to_string(),
             Screen::Song if self.live => "{P}:LAUNCH  {S}+{P}:ROW  {A}+{P}:STOP ALL".to_string(),
             Screen::Song => "{E}+{D}:EDIT  {S}+{O}:BLOCK  {M}+←:LIVE MODE".to_string(),
             Screen::Project => match self.project_sub {
@@ -524,6 +525,7 @@ impl UiState {
         peaks: &[f32; TRACK_COUNT],
         t: &Theme,
     ) {
+        let on_row = self.on_song_row();
         // Clean track numbers 1..8 — NO "ROW" label!
         for tr in 0..TRACK_COUNT {
             let tx = 26 + tr * 24;
@@ -531,7 +533,7 @@ impl UiState {
                 t.red
             } else if project.mixer.track_solo[tr] {
                 t.accent
-            } else if tr == self.song_track {
+            } else if tr == self.song_track && !on_row {
                 t.fg
             } else {
                 t.dim
@@ -559,7 +561,13 @@ impl UiState {
             }
             let py = 40 + i * ROW_H;
             draw_row_bg(fb, (6, py, 212), r, r == self.song_row, false, t);
-            fb.draw_str_px(8, py, &format!("{:02X}", r), t.dim, None);
+            let on_number = on_row && r == self.song_row;
+            if on_number {
+                // Narrower than a cell's cursor, to end where track 1's play marker begins
+                fb.fill_rect(6, py - 1, 13, 9, t.accent);
+            }
+            let fg = if on_number { t.on_accent } else { t.dim };
+            fb.draw_str_px(7, py, &format!("{:02X}", r), fg, None);
             for tr in 0..TRACK_COUNT {
                 let tx = 26 + tr * 24;
                 let c = project.song[r][tr];
@@ -568,7 +576,7 @@ impl UiState {
                 } else {
                     format!("{:02X}", c)
                 };
-                let is_cur = r == self.song_row && tr == self.song_track;
+                let is_cur = !on_row && r == self.song_row && tr == self.song_track;
                 let is_play = playheads[tr].active && playheads[tr].song_row == r;
                 let base = if c == EMPTY_U8 { t.faint } else { t.fg };
                 let (fg, bg) = self.cell_colors(r, tr, is_cur, base, t);
@@ -586,6 +594,21 @@ impl UiState {
 
         // Right Split Lookahead Pane (x=224..314, y=25..224): previews highlighted Chain!
         self.draw_split_pane(fb, 224, 25, 90, PANE_H, t);
+        if on_row {
+            fb.draw_str_px(230, 31, &format!("ROW {:02X}", self.song_row), t.accent, None);
+            fb.fill_rect(230, 41, 78, 1, t.border);
+            for (tr, &c) in project.song[self.song_row].iter().enumerate() {
+                let (txt, col) = if c == EMPTY_U8 {
+                    ("--".to_string(), t.faint)
+                } else {
+                    (format!("CHAIN {c:02X}"), t.fg)
+                };
+                let py = 48 + tr * 10;
+                fb.draw_str_px(230, py, &format!("{}", tr + 1), t.dim, None);
+                fb.draw_str_px(242, py, &txt, col, None);
+            }
+            return;
+        }
         let cur_chain = project.song[self.song_row][self.song_track];
         if cur_chain == EMPTY_U8 {
             fb.draw_str_px(230, 31, "EMPTY CELL", t.dim, None);

@@ -248,6 +248,9 @@ impl Default for SystemStats {
 pub enum UiAction {
     TogglePlaySong { start_row: usize },
     TogglePlayPhrase { track: usize, phrase: u8 },
+    /// LIVE mode: launch one song row's cells on the tracks in `mask`, or stop them on the next bar
+    /// if they are all playing already.
+    LaunchOrStop { row: usize, mask: u8 },
     /// LIVE mode: play one song row's cells on the tracks in `mask` from the next bar.
     Launch { row: usize, mask: u8 },
     /// Loop song cells until told otherwise, or go back to playing down the song.
@@ -304,6 +307,8 @@ pub struct UiState {
     pub song_scroll: usize,
     /// LIVE mode: Play on the SONG screen launches cells instead of the whole song
     pub live: bool,
+    /// LIVE mode: the cursor is on the row numbers, left of track 1. See `on_song_row`.
+    pub on_row_column: bool,
     /// Free-running clock for blinking things
     pub blink_ms: u32,
     // Chain view
@@ -516,6 +521,7 @@ impl Default for UiState {
             song_row: 0,
             song_scroll: 0,
             live: false,
+            on_row_column: false,
             blink_ms: 0,
             chain_id: 0,
             chain_row: 0,
@@ -596,9 +602,15 @@ impl UiState {
         self.tick_confirm(dt_ms)
     }
 
+    /// Whether the cursor is on a whole row of the song rather than one of its cells.
+    pub(crate) fn on_song_row(&self) -> bool {
+        self.screen == Screen::Song && self.live && self.on_row_column
+    }
+
     /// Nothing lies left of SONG on the map, so that move switches LIVE mode.
     fn toggle_live(&mut self) -> UiAction {
         self.live = !self.live;
+        self.on_row_column = false;
         self.set_status(if self.live {
             "LIVE: {P} LAUNCHES THE CELL UNDER THE CURSOR"
         } else {
@@ -1188,8 +1200,11 @@ impl UiState {
                 if self.held.alt {
                     return UiAction::StopAll;
                 }
-                let mask = if self.held.shift { 0xFF } else { 1 << self.song_track };
-                return UiAction::Launch { row: self.song_row, mask };
+                if self.held.shift {
+                    return UiAction::Launch { row: self.song_row, mask: 0xFF };
+                }
+                let mask = if self.on_song_row() { 0xFF } else { 1 << self.song_track };
+                return UiAction::LaunchOrStop { row: self.song_row, mask };
             }
             if self.held.shift != (self.screen == Screen::Phrase) {
                 return UiAction::TogglePlayPhrase {
@@ -1200,6 +1215,17 @@ impl UiState {
             return UiAction::TogglePlaySong {
                 start_row: self.song_row,
             };
+        }
+
+        // The row numbers in LIVE mode only launch: there is no cell under the cursor to edit
+        if self.on_song_row() {
+            let dpad = matches!(btn, Button::Left | Button::Right | Button::Up | Button::Down);
+            if btn == Button::Edit {
+                self.set_status("MOVE ONTO A TRACK TO EDIT");
+            }
+            if matches!(btn, Button::Edit | Button::Opt) || (dpad && self.held.edit && !self.held.shift) {
+                return UiAction::None;
+            }
         }
 
         // M8 / LSDJ Screen Navigation Map: SHIFT + D-PAD
@@ -1334,7 +1360,15 @@ impl UiState {
     fn move_cursor(&mut self, dx: i32, dy: i32, project: &Project) {
         match self.screen {
             Screen::Song => {
-                self.song_track = (self.song_track as i32 + dx).rem_euclid(TRACK_COUNT as i32) as usize;
+                // LIVE mode has one more column, the row numbers, between the last track and the first
+                let tracks = TRACK_COUNT as i32;
+                let columns = tracks + self.live as i32;
+                let col = if self.on_song_row() { tracks } else { self.song_track as i32 };
+                let col = (col + dx).rem_euclid(columns);
+                self.on_row_column = col == tracks;
+                if !self.on_row_column {
+                    self.song_track = col as usize;
+                }
                 self.set_song_row((self.song_row as i32 + dy).max(0) as usize);
             }
             Screen::Chain => {

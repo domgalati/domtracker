@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### New
+- `TRM` is a tremolo effect: the first digit is its speed and the second its depth. Older versions can open songs that use it, but leave it out.
+- Tremolo in `.mod` files (`7xy`) is kept, as `TRM`. To get it in a song you've already made from a `.mod`, open the `.mod` again.
+
+### Controls
+- In LIVE mode, `Play` on a chain that's already playing stops it on the next bar, instead of restarting it.
+- In LIVE mode, move left from track 1 onto the row numbers. `Play` there launches the whole row, or stops it.
+
 ## 0.9.0-beta.5
 
 Open `.mod` files and edit them as DomTracker songs.

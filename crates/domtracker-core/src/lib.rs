@@ -702,6 +702,55 @@ mod tests {
     }
 
     #[test]
+    fn toggling_a_playing_clip_stops_it_on_the_bar() {
+        let (p, mut seq) = clip_song();
+        assert!(!seq.toggle_stop(&p, 0, 1), "nothing is playing yet");
+        seq.start_live(&p, 0, 0b11, &mut Vec::new());
+        assert!(!seq.toggle_stop(&p, 1, 1), "another cell of the track isn't playing");
+        run_steps(&mut seq, &p, 5);
+        assert!(seq.toggle_stop(&p, 0, 1));
+        assert_eq!(seq.playhead(0).queued, Some(0));
+        run_steps(&mut seq, &p, 10);
+        assert!(seq.playhead(0).active, "plays to the end of the bar");
+        let ev = run_steps(&mut seq, &p, 1);
+        assert!(ev.contains(&SeqEvent::NoteOff { track: 0 }));
+        assert_eq!((seq.playhead(0).active, seq.playhead(0).queued), (false, None));
+        assert!(seq.playhead(1).active, "other tracks play on");
+
+        // Toggling again before the bar takes it back; launching another cell replaces it
+        assert!(seq.toggle_stop(&p, 0, 0b10) && seq.toggle_stop(&p, 0, 0b10));
+        assert_eq!(seq.playhead(1).queued, None);
+        run_steps(&mut seq, &p, 16);
+        assert!(seq.playhead(1).active);
+        seq.launch(&p, 0, 1);
+        run_steps(&mut seq, &p, 16);
+        seq.toggle_stop(&p, 0, 1);
+        seq.launch(&p, 1, 1);
+        run_steps(&mut seq, &p, 16);
+        assert_eq!((seq.playhead(0).active, seq.playhead(0).phrase), (true, 0xA1));
+    }
+
+    #[test]
+    fn toggling_a_row_stops_it_only_once_all_of_it_plays() {
+        let (mut p, mut seq) = clip_song();
+        p.song[0][2] = 9; // a chain with nothing in it never plays, so it can't hold the row back
+        p.song[1][3] = 1;
+        seq.start_live(&p, 0, 1, &mut Vec::new());
+        assert!(!seq.toggle_stop(&p, 0, 0xFF), "track 2 isn't playing yet");
+        seq.launch(&p, 0, 0b10);
+        seq.launch(&p, 1, 0b1000);
+        run_steps(&mut seq, &p, 16);
+        assert!(seq.toggle_stop(&p, 0, 0xFF) && seq.toggle_stop(&p, 0, 0xFF));
+        assert!((0..TRACK_COUNT).all(|t| seq.playhead(t).queued.is_none()), "taken back");
+        // Tracks already about to stop still do
+        assert!(seq.toggle_stop(&p, 0, 1) && seq.toggle_stop(&p, 0, 0xFF));
+        run_steps(&mut seq, &p, 16);
+        let active: [bool; 4] = std::array::from_fn(|t| seq.playhead(t).active);
+        assert_eq!(active, [false, false, false, true], "clips from other rows play on");
+        assert!(!seq.toggle_stop(&p, 0, 0xFF), "nothing left to stop");
+    }
+
+    #[test]
     fn leaving_live_mode_plays_on_down_the_song() {
         let (p, mut seq) = clip_song();
         seq.start_live(&p, 1, 1, &mut Vec::new());
@@ -794,6 +843,67 @@ mod tests {
         p.phrases[0].rows[1].fx[0] = FxSlot { cmd: FxCmd::Tbl, val: 0xFF };
         p.tables[0].rows[2].fx[0].val = 2;
         assert_eq!(pitches(&p).last(), Some(&60.0));
+    }
+
+    #[test]
+    fn tremolo_swings_the_volume_and_puts_it_back() {
+        let mut p = Project::default();
+        p.instruments[0].kind = super::model::InstrumentKind::Wavsynth;
+        p.instruments[0].volume = 255;
+        let rows = &mut p.phrases[0].rows;
+        (rows[0].note, rows[0].instrument) = (60, 0);
+        rows[0].fx[0] = FxSlot::new(FxCmd::Vol, 0x80);
+        for row in &mut rows[1..3] {
+            row.fx[0] = FxSlot::new(FxCmd::Trm, 0x84); // 8 ticks a cycle, a quarter of full volume
+        }
+        let volumes = |p: &Project, steps: usize| -> Vec<f32> {
+            let (mut seq, mut ev) = (Sequencer::new(48000), Vec::new());
+            seq.start_phrase(p, 0, 0, &mut ev);
+            ev.extend(run_steps(&mut seq, p, steps));
+            ev.iter().filter_map(|e| if let SeqEvent::SetVolume { volume, .. } = *e { Some(volume) } else { None }).collect()
+        };
+        let base = 128.0 / 255.0;
+        let half = 0.25 * std::f32::consts::FRAC_1_SQRT_2;
+        // Five ticks a step, carrying on in the next one, and the volume comes back after them
+        let swing = [0.0, half, 0.25, half, 0.0, -half, -0.25, -half, 0.0, half];
+        let mut want = vec![base];
+        want.extend(swing.map(|s| base + s));
+        want.push(base);
+        let got = volumes(&p, 6);
+        assert_eq!(got.len(), want.len(), "{got:?}");
+        assert!(got.iter().zip(&want).all(|(g, w)| (g - w).abs() < 1e-4), "{got:?} not {want:?}");
+
+        // A new note starts the cycle over
+        (p.phrases[0].rows[2].note, p.phrases[0].rows[2].instrument) = (60, 0);
+        assert_eq!(volumes(&p, 6)[6..8], [1.0, 1.0]);
+        // It never goes past silent or full, and nothing happens without a speed or a depth
+        p.phrases[0].rows[1].fx[0].val = 0x8F;
+        assert!(volumes(&p, 2).iter().all(|v| (0.0..=1.0).contains(v)));
+        for val in [0x80, 0x0F] {
+            (p.phrases[0].rows[1].fx[0].val, p.phrases[0].rows[2].fx[0].val) = (val, val);
+            assert_eq!(volumes(&p, 6), [base]);
+        }
+    }
+
+    #[test]
+    fn a_bend_that_ends_during_tremolo_puts_the_volume_back() {
+        let mut p = Project { bpm: 120.0, ..Default::default() };
+        p.instruments[0].volume = 128;
+        (p.phrases[0].rows[0].note, p.phrases[0].rows[0].instrument) = (60, 0);
+        p.phrases[0].rows[1].fx[0] = FxSlot::new(FxCmd::Trm, 0x34);
+        p.chains[0].rows[0].phrase = 0;
+        p.song[0][0] = 0;
+        let mut seq = Sequencer::new(48000);
+        seq.start_song(&p, 0, &mut Vec::new());
+        run_steps(&mut seq, &p, 1);
+        seq.set_bend(0, Some(Bend::Loop(1)));
+        run_steps(&mut seq, &p, 3);
+        seq.set_bend(0, None);
+        let last = run_steps(&mut seq, &p, 2).into_iter().rev().find_map(|e| match e {
+            SeqEvent::SetVolume { volume, .. } => Some(volume),
+            _ => None,
+        });
+        assert_eq!(last, Some(128.0 / 255.0));
     }
 
     #[test]

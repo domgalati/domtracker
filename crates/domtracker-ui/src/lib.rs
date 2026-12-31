@@ -808,6 +808,54 @@ mod tests {
     }
 
     #[test]
+    fn live_mode_has_a_row_column_that_launches_but_never_edits() {
+        use crate::state::UiAction;
+        let mut p = create_demo_project(44100);
+        let before = p.song.clone();
+        let mut ui = UiState { live: true, song_row: 1, ..Default::default() };
+        let mut tap = |ui: &mut UiState, held: &[Button], btn: Button| {
+            for &b in held {
+                ui.set_button(b, true, &mut p);
+            }
+            let action = ui.set_button(btn, true, &mut p);
+            for &b in held.iter().chain([&btn]) {
+                ui.set_button(b, false, &mut p);
+            }
+            action
+        };
+        tap(&mut ui, &[], Button::Left);
+        assert!(ui.on_song_row());
+        assert!(matches!(tap(&mut ui, &[], Button::Play), UiAction::LaunchOrStop { row: 1, mask: 0xFF }));
+        for (held, btn) in [
+            (&[][..], Button::Edit),
+            (&[Button::Edit], Button::Up),
+            (&[Button::Edit], Button::Opt),
+            (&[Button::Opt], Button::Edit),
+            (&[Button::Shift], Button::Edit),
+            (&[Button::Shift], Button::Opt),
+            (&[Button::Alt], Button::Opt),
+        ] {
+            assert!(matches!(tap(&mut ui, held, btn), UiAction::None));
+        }
+        assert!(ui.selection.is_none() && !ui.dirty);
+        tap(&mut ui, &[], Button::Down);
+        assert_eq!((ui.on_song_row(), ui.song_row), (true, 2));
+        tap(&mut ui, &[], Button::Left);
+        assert_eq!((ui.on_song_row(), ui.song_track), (false, 7));
+        tap(&mut ui, &[], Button::Right);
+        assert!(ui.on_song_row());
+        tap(&mut ui, &[], Button::Right);
+        assert_eq!((ui.on_song_row(), ui.song_track), (false, 0));
+        // SONG mode has no such column
+        tap(&mut ui, &[], Button::Left);
+        tap(&mut ui, &[Button::Shift], Button::Left);
+        assert_eq!((ui.live, ui.on_song_row()), (false, false));
+        tap(&mut ui, &[], Button::Left);
+        assert_eq!((ui.on_song_row(), ui.song_track), (false, 7));
+        assert!(p.song == before);
+    }
+
+    #[test]
     fn live_mode_launches_cells_and_rows_without_editing() {
         use crate::state::UiAction;
         let mut p = create_demo_project(44100);
@@ -826,7 +874,7 @@ mod tests {
         assert!(matches!(press(&mut ui, &[], Button::Play), UiAction::TogglePlaySong { start_row: 2 }));
         assert!(matches!(press(&mut ui, &[Button::Shift], Button::Left), UiAction::SetLive(true)));
         assert_eq!(ui.screen, Screen::Song);
-        assert!(matches!(press(&mut ui, &[], Button::Play), UiAction::Launch { row: 2, mask: 0b1000 }));
+        assert!(matches!(press(&mut ui, &[], Button::Play), UiAction::LaunchOrStop { row: 2, mask: 0b1000 }));
         assert!(matches!(press(&mut ui, &[Button::Shift], Button::Play), UiAction::Launch { row: 2, mask: 0xFF }));
         assert!(matches!(press(&mut ui, &[], Button::Alt), UiAction::None), "no stray audition note");
         assert!(matches!(press(&mut ui, &[Button::Alt], Button::Play), UiAction::StopAll));

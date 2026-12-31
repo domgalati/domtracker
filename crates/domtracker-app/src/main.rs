@@ -220,6 +220,17 @@ fn apply_ui_action(
                 engine.stop(project);
             }
         }
+        UiAction::LaunchOrStop { row, mask } => {
+            let was_playing = {
+                let mut g = shared.lock().unwrap();
+                let SharedState { project, engine } = &mut *g;
+                engine.sequencer.toggle_stop(project, row, mask)
+            };
+            if !was_playing {
+                let launch = UiAction::Launch { row, mask };
+                apply_ui_action(launch, ui_project, shared, project_path, ui, export, running);
+            }
+        }
         UiAction::Launch { row, mask } => {
             let mut g = shared.lock().unwrap();
             let SharedState { project, engine } = &mut *g;
@@ -830,6 +841,10 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
         ui_live.render(&mut fb, &jam, clips.sequencer.mode, &clips.playheads(), &clips.track_peaks, &clips.scope);
         write_ppm(&dir.join(format!("{name}.ppm")), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
     }
+
+    (ui_live.map_peek, ui_live.on_row_column) = (None, true);
+    ui_live.render(&mut fb, &jam, clips.sequencer.mode, &clips.playheads(), &clips.track_peaks, &clips.scope);
+    write_ppm(&dir.join("song_live_row.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
 
     // 5. Revamped Project Hub + Sub-Views (Theme, Render, Time Stats)
     let mut ui_prj = UiState::default();

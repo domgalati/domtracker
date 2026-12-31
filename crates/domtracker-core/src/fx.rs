@@ -71,6 +71,7 @@ pub enum FxCmd {
     // --- Volume, Filter & Spatial ---
     Vol, // VOL xx: set voice volume
     Vsl, // VSL xy: volume slide x up / y down per tick, in 64ths
+    Trm, // TRM xy: tremolo speed x, depth y, in the steps modules use
     Pan, // PAN xx: set stereo pan (00=L, 80=C, FF=R)
     Cut, // CUT xx: set filter cutoff
     Res, // RES xx: set filter resonance
@@ -147,6 +148,7 @@ impl FxCmd {
         // Volume, Filter & Spatial
         FxCmd::Vol,
         FxCmd::Vsl,
+        FxCmd::Trm,
         FxCmd::Pan,
         FxCmd::Cut,
         FxCmd::Res,
@@ -217,6 +219,7 @@ impl FxCmd {
 
             FxCmd::Vol
             | FxCmd::Vsl
+            | FxCmd::Trm
             | FxCmd::Pan
             | FxCmd::Cut
             | FxCmd::Res
@@ -360,6 +363,7 @@ impl FxCmd {
             FxCmd::Bsy => 0x10,
             FxCmd::Vol => 0xC0,
             FxCmd::Vsl => 0x01,
+            FxCmd::Trm => 0x88,
             FxCmd::Cut => 0x80,
             FxCmd::Res => 0x60,
             FxCmd::Cho | FxCmd::Dly | FxCmd::Rvb => 0x60,
@@ -456,6 +460,7 @@ impl FxCmd {
             FxCmd::Bsy => "BSY",
             FxCmd::Vol => "VOL",
             FxCmd::Vsl => "VSL",
+            FxCmd::Trm => "TRM",
             FxCmd::Pan => "PAN",
             FxCmd::Cut => "CUT",
             FxCmd::Res => "RES",
@@ -526,6 +531,7 @@ impl FxCmd {
             FxCmd::Bsy => "BSY XX: BEAT SYNC LINES",
             FxCmd::Vol => "VOL XX: VOICE VOLUME",
             FxCmd::Vsl => "VSL XY: VOL SLIDE X UP Y DN",
+            FxCmd::Trm => "TRM XY: TREMOLO SPD X DEP Y",
             FxCmd::Pan => "PAN XX: STEREO PAN (80=C)",
             FxCmd::Cut => "CUT XX: FILTER CUTOFF",
             FxCmd::Res => "RES XX: FILTER RESONANCE",
@@ -597,6 +603,7 @@ impl FxCmd {
             FxCmd::Bsy => "BEAT SYNC",
             FxCmd::Vol => "VOLUME",
             FxCmd::Vsl => "VOLUME SLIDE",
+            FxCmd::Trm => "TREMOLO",
             FxCmd::Pan => "PAN",
             FxCmd::Cut => "CUTOFF",
             FxCmd::Res => "RESONANCE",
@@ -652,6 +659,7 @@ impl FxCmd {
             FxCmd::Ret => ("VOLUME", "TICKS"),
             FxCmd::Vib => ("SPEED", "DEPTH"),
             FxCmd::Vsl => ("UP", "DOWN"),
+            FxCmd::Trm => ("SPEED", "DEPTH"),
             FxCmd::Stu => ("RATE", "GATE"),
             FxCmd::Rpt => ("DOWN/UP", "LENGTH"),
             FxCmd::Rls => ("SLOWDOWN", "LENGTH"),
