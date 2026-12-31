@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.9.0-beta.6
+
+FM for `ANALOG`, a comb filter you can play, settings for every slice, and hints for whichever button you hold.
 
 ### New
 - `TRM` is a tremolo effect: the first digit is its speed and the second its depth. Older versions can open songs that use it, but leave it out.
