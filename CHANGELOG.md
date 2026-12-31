@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.9.0-beta.8
+
+Bells and plucked strings from Mutable Instruments Rings, tracks that duck each other, and a new demo song.
 
 ### New
 - Ducking: a track can dip whenever another one plays, to make room for a kick or make a pad pump. On `MIXER`, set `DUCK BY` and `AMOUNT` below a track's pan. Exported mixes and stems include it. Older versions can open songs that use it, but leave it out.
