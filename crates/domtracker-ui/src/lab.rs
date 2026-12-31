@@ -1,13 +1,14 @@
 //! The LAB screen: a zoomable waveform labelled with slices for `SLC` and offsets for `OFS`, the ones
-//! the open phrase uses, and an editor for slices. The small waveforms on other screens are drawn here too, so they
+//! the open phrase uses, and an editor for slices and how each one plays. The small waveforms on other screens are drawn here too, so they
 //! always agree.
 
 use domtracker_core::model::{
-    Instrument, InstrumentKind, Jump, Project, SampleBuffer, MAX_SLICES, NOTE_OFF, PHRASE_STEPS,
+    Instrument, InstrumentKind, Jump, Project, SampleBuffer, SliceShape, MAX_SLICES, NOTE_OFF, PHRASE_STEPS,
 };
 use domtracker_core::slicer::{slice_hits, snap_to_zero};
 
 use crate::framebuffer::{Color, Framebuffer, Theme, FB_W};
+use crate::peaks::{Heard, Peaks};
 use crate::state::{Screen, UiAction, UiState};
 
 /// The closest zoom shows 1/256 of the sample.
@@ -18,22 +19,48 @@ const SLICES_ARE_OFF: &str = "NO SLICES YET: CUT AT AN OFFSET, OR FIND HITS";
 /// Hex digits in a slice's start, enough for over six minutes at 44.1 kHz.
 const DIGITS: usize = 6;
 
-/// Most frames looked at for one pixel column, so long samples stay cheap to draw.
-const FRAMES_PER_COL: usize = 128;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LabRow {
     #[default]
-    Offset,
     Slice,
     Start,
+    Offset,
     Slices,
     Detect,
+    // The second page: how the slice under the cursor plays
+    Shape,
+    End,
+    Dir,
+    Volume,
+    Pitch,
+    Fade,
 }
 
 impl LabRow {
-    pub const ALL: [LabRow; 5] =
-        [LabRow::Offset, LabRow::Slice, LabRow::Start, LabRow::Slices, LabRow::Detect];
+    pub const ALL: [LabRow; 11] = [
+        LabRow::Slice,
+        LabRow::Start,
+        LabRow::Offset,
+        LabRow::Slices,
+        LabRow::Detect,
+        LabRow::Shape,
+        LabRow::End,
+        LabRow::Dir,
+        LabRow::Volume,
+        LabRow::Pitch,
+        LabRow::Fade,
+    ];
+    const FIRST_PAGE: usize = 5;
+
+    fn on_second_page(self) -> bool {
+        self as usize >= Self::FIRST_PAGE
+    }
+
+    /// The rows shown along with this one.
+    fn page(self) -> &'static [LabRow] {
+        let (first, second) = Self::ALL.split_at(Self::FIRST_PAGE);
+        if self.on_second_page() { second } else { first }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -47,11 +74,14 @@ pub struct LabState {
     pub digit: usize,
     /// How readily hits are found, 00 to FF.
     pub sensitivity: u8,
+    /// On the OFFSET row, the slice the cursor was on before and the offset that gave. Going past
+    /// without moving comes back to it, however close together the slices are.
+    pub from_slice: Option<(u8, u8)>,
 }
 
 impl Default for LabState {
     fn default() -> Self {
-        Self { at: Jump::Offset(0), zoom: 0, row: LabRow::Offset, digit: 3, sensitivity: 0x80 }
+        Self { at: Jump::Offset(0), zoom: 0, row: LabRow::Slice, digit: 3, sensitivity: 0x80, from_slice: None }
     }
 }
 
@@ -86,12 +116,12 @@ fn spacing(px_per_ofs: f64, min_px: f64) -> usize {
 /// Draws the part of a sample between two fractions of its length.
 fn draw_wave(
     fb: &mut Framebuffer,
-    sample: &SampleBuffer,
+    heard: &Heard,
     (from, to): (f64, f64),
     (x, y, w, h): (usize, usize, usize, usize),
     t: &Theme,
 ) {
-    let frames = sample.frames();
+    let frames = heard.peaks.frames();
     if frames == 0 || w == 0 || h < 4 {
         return;
     }
@@ -104,11 +134,7 @@ fn draw_wave(
     for col in 0..w {
         let f0 = frame_at(col).min(frames - 1);
         let f1 = frame_at(col + 1).clamp(f0 + 1, frames);
-        let peak = (f0..f1)
-            .step_by(((f1 - f0) / FRAMES_PER_COL).max(1))
-            .map(|f| ((sample.data[f * 2] + sample.data[f * 2 + 1]) * 0.5).abs())
-            .fold(0.0f32, f32::max);
-        let amp = (peak.min(1.0) * half).round() as usize;
+        let amp = (heard.range(f0, f1).min(1.0) * half).round() as usize;
         fb.draw_line_v(x + col, mid - amp, mid + amp, t.accent);
     }
 }
@@ -130,6 +156,15 @@ fn nearest(inst: &Instrument, frames: usize, frame: f64, sliced: bool) -> Jump {
     let reach = frame + frames_f / 512.0;
     let starts = |i: &u8| inst.slice_frame(*i, frames).is_some_and(|f| f <= reach);
     Jump::Slice((0..inst.slices).rev().find(starts).unwrap_or(0))
+}
+
+/// Replaces the slices, along with how each one plays.
+fn set_slices(inst: &mut Instrument, starts: Vec<u32>, shapes: Vec<SliceShape>) {
+    inst.set_slice_starts(starts);
+    inst.slice_shapes.clear();
+    for (i, shape) in (0..inst.slices).zip(shapes) {
+        inst.set_slice_shape(i, shape);
+    }
 }
 
 impl UiState {
@@ -162,6 +197,10 @@ impl UiState {
                 Jump::Offset(_) => LabRow::Offset,
                 Jump::Slice(_) => LabRow::Slice,
             };
+        } else if project.instruments[self.inst_id as usize].slices == 0
+            && !matches!(self.lab.row, LabRow::Slices | LabRow::Detect)
+        {
+            self.lab.row = LabRow::Offset; // the other rows are about slices
         }
         self.lab_sync(project);
     }
@@ -174,10 +213,20 @@ impl UiState {
             Jump::Offset(_) => !sliced,
             Jump::Slice(i) => sliced && i < inst.slices,
         };
+        let was = self.lab.at;
+        if let (false, Some((slice, offset)), true) = (fits, self.lab.from_slice, sliced) {
+            if was == Jump::Offset(offset) && slice < inst.slices {
+                self.lab.at = Jump::Slice(slice);
+                return;
+            }
+        }
         if !fits {
             let frames = sample_of(project, inst).map_or(256, |s| s.frames());
             let frame = inst.jump_frame(self.lab.at, frames).unwrap_or(0.0);
             self.lab.at = nearest(inst, frames, frame, sliced);
+            if let (Jump::Slice(s), Jump::Offset(o)) = (was, self.lab.at) {
+                self.lab.from_slice = Some((s, o));
+            }
         }
     }
 
@@ -219,6 +268,7 @@ impl UiState {
             .find(|&i| sample_of(project, &project.instruments[i as usize]).is_some());
         if let Some(i) = next {
             self.inst_id = i as u8;
+            self.lab.from_slice = None;
             self.lab_sync(project);
         }
     }
@@ -246,7 +296,8 @@ impl UiState {
         };
         let (inst, frames) = (&mut project.instruments[id], sample.frames());
         let at = inst.jump_frame(self.lab.at, frames).unwrap_or(0.0);
-        edit(inst, &sample);
+        inst.reslice(frames, |inst| edit(inst, &sample));
+        self.lab.from_slice = None;
         self.lab.at = nearest(inst, frames, at, self.lab.row != LabRow::Offset);
         true
     }
@@ -257,8 +308,11 @@ impl UiState {
         let slices = project.instruments[id].slices as i32;
         match self.lab.row {
             LabRow::Offset => self.lab_step(if coarse { sign * 16 } else { sign }, project),
-            LabRow::Slice if slices == 0 => self.set_status(SLICES_ARE_OFF),
-            LabRow::Slice => self.lab_step(if coarse { sign * 4 } else { sign }, project),
+            LabRow::Slice | LabRow::Shape if slices == 0 => self.set_status(SLICES_ARE_OFF),
+            LabRow::End | LabRow::Dir | LabRow::Volume | LabRow::Pitch | LabRow::Fade => {
+                return self.lab_shape(project, sign, coarse);
+            }
+            LabRow::Slice | LabRow::Shape => self.lab_step(if coarse { sign * 4 } else { sign }, project),
             LabRow::Start => return self.lab_nudge(project, sign),
             LabRow::Slices => {
                 let n = (slices + if coarse { sign * 8 } else { sign }).clamp(0, MAX_SLICES as i32);
@@ -276,6 +330,48 @@ impl UiState {
             }
         }
         UiAction::None
+    }
+
+    /// Changes how the slice under the cursor plays, and plays it.
+    fn lab_shape(&mut self, project: &mut Project, sign: i32, coarse: bool) -> UiAction {
+        let Some((_, _, i)) = self.lab_slice(project) else { return UiAction::None };
+        let inst = &mut project.instruments[self.inst_id as usize];
+        let mut s = inst.slice_shape(i as u8);
+        let step = |big: i32| if coarse { sign * big } else { sign };
+        let moved = |v: i8, by: i32, max: i8| (v as i32 + by).clamp(-(max as i32), max as i32) as i8;
+        match self.lab.row {
+            LabRow::End if s.reverse || s.fade > 0 => {
+                self.set_status(if s.reverse { "REVERSED SLICES ALWAYS STOP" } else { "FADED OUT, SO IT STOPS" });
+                return UiAction::None;
+            }
+            LabRow::End => s.stop = sign > 0,
+            LabRow::Dir => s.reverse = sign > 0,
+            LabRow::Volume => s.volume = (s.volume as i32 + step(16)).clamp(0, 255) as u8,
+            LabRow::Pitch => s.pitch = moved(s.pitch, step(12), SliceShape::MAX_PITCH),
+            LabRow::Fade => s.fade = moved(s.fade, step(16), SliceShape::MAX_FADE),
+            _ => {}
+        }
+        inst.set_slice_shape(i as u8, s);
+        self.lab_hear(project)
+    }
+
+    /// Puts the setting under the cursor back, or on the second page's SLICE row, all of them.
+    fn lab_unshape(&mut self, project: &mut Project) {
+        let Some((_, _, i)) = self.lab_slice(project) else { return };
+        let inst = &mut project.instruments[self.inst_id as usize];
+        let (mut s, plain) = (inst.slice_shape(i as u8), SliceShape::default());
+        match self.lab.row {
+            LabRow::End => s.stop = plain.stop,
+            LabRow::Dir => s.reverse = plain.reverse,
+            LabRow::Volume => s.volume = plain.volume,
+            LabRow::Pitch => s.pitch = plain.pitch,
+            LabRow::Fade => s.fade = plain.fade,
+            _ => s = plain,
+        }
+        inst.set_slice_shape(i as u8, s);
+        if self.lab.row == LabRow::Shape {
+            self.set_status(format!("SLICE {i:02X} PLAYS AS RECORDED"));
+        }
     }
 
     /// Puts a slice on every drum hit.
@@ -337,6 +433,9 @@ impl UiState {
     /// On the OFFSET row, starts a slice at the cursor. Otherwise cuts the cursor's slice in half and
     /// moves to the new one.
     pub(crate) fn lab_split(&mut self, project: &mut Project) -> UiAction {
+        if self.lab.row.on_second_page() {
+            return UiAction::None;
+        }
         let id = self.inst_id as usize;
         let Some(sample) = sample_of(project, &project.instruments[id]).cloned() else {
             return UiAction::None;
@@ -364,8 +463,13 @@ impl UiState {
             self.set_status("NO MORE SLICES FIT");
             return UiAction::None;
         }
+        // Both halves play as the whole did
+        let inst = &mut project.instruments[id];
+        let mut shapes: Vec<_> = (0..starts.len() as u8).map(|s| inst.slice_shape(s)).collect();
+        shapes.insert(i, i.checked_sub(1).map(|before| shapes[before]).unwrap_or_default());
         starts.insert(i, new);
-        project.instruments[id].set_slice_starts(starts);
+        set_slices(inst, starts, shapes);
+        self.lab.from_slice = None;
         if self.lab.row != LabRow::Offset {
             self.lab.at = Jump::Slice(i as u8);
         }
@@ -382,16 +486,20 @@ impl UiState {
                     self.set_status("SLICES OFF");
                 }
             }
-            LabRow::Offset => self.set_status("GO DOWN TO SLICE TO REMOVE ONE"),
-            LabRow::Slice | LabRow::Start => {
+            LabRow::Offset => self.set_status("GO UP TO SLICE TO REMOVE ONE"),
+            row if row.on_second_page() => self.lab_unshape(project),
+            _ => {
                 let Some((mut starts, _, i)) = self.lab_slice(project) else { return };
                 if starts.len() == 1 {
                     self.set_status("THAT IS THE ONLY SLICE");
                     return;
                 }
+                let inst = &mut project.instruments[self.inst_id as usize];
+                let mut shapes: Vec<_> = (0..starts.len() as u8).map(|s| inst.slice_shape(s)).collect();
                 starts.remove(i);
+                shapes.remove(i);
                 self.lab.at = Jump::Slice(i.min(starts.len() - 1) as u8);
-                project.instruments[self.inst_id as usize].set_slice_starts(starts);
+                set_slices(inst, starts, shapes);
                 self.set_status(format!("REMOVED SLICE {i:02X}, LATER ONES MOVE DOWN"));
             }
         }
@@ -401,11 +509,14 @@ impl UiState {
         let sliced = project.instruments[self.inst_id as usize].slices > 0;
         match self.lab.row {
             LabRow::Offset => "{S}+{E}:CUT  {E}+{D}:JUMP  {A}:HEAR  {O}+↑↓:ZOOM",
-            LabRow::Slice | LabRow::Start if !sliced => "↑:CUT AT AN OFFSET  ↓:FIND HITS  {A}:HEAR",
+            LabRow::Slice | LabRow::Start if !sliced => "↓:CUT AT AN OFFSET OR FIND HITS  {A}:HEAR",
+            row if row.on_second_page() && !sliced => "↑:FIND HITS OR CUT AT AN OFFSET  {A}:HEAR",
             LabRow::Slice => "{S}+{E}:SPLIT  {O}+{E}:REMOVE  {A}:HEAR  {O}+↑↓:ZOOM",
             LabRow::Start => "←→:DIGIT  {E}+↑↓:CHANGE  {O}+←→:SLICE  {A}:HEAR",
             LabRow::Slices => "{E}+{D}:EQUAL SLICES  {O}+{E}:OFF",
             LabRow::Detect => "{E}:FIND HITS  {E}+{D}:SENSITIVITY",
+            LabRow::Shape => "←→:SLICE  {O}+{E}:RESET ALL  {A}:HEAR  {O}+↑↓:ZOOM",
+            _ => "{E}+{D}:CHANGE  ←→:SLICE  {O}+{E}:RESET  {A}:HEAR",
         }
     }
 
@@ -437,7 +548,9 @@ impl UiState {
             return;
         }
         let iw = w - 2;
-        draw_wave(fb, sample, (0.0, 1.0), (x + 1, y + 1, iw, h - 2), t);
+        let mut peaks = self.peaks.borrow_mut();
+        let heard = Heard::new(Peaks::of(&mut peaks, sample), inst);
+        draw_wave(fb, &heard, (0.0, 1.0), (x + 1, y + 1, iw, h - 2), t);
         let at = |jump: Jump| {
             let frames = sample.frames();
             let frame = inst.jump_frame(jump, frames)?;
@@ -480,7 +593,7 @@ impl UiState {
         const X: usize = 7;
         const W: usize = FB_W - 2 * X;
         const WAVE_Y: usize = 72;
-        const WAVE_H: usize = 88;
+        const WAVE_H: usize = 78;
 
         let inst = &project.instruments[self.inst_id as usize];
         let is_sampler = inst.kind == InstrumentKind::Sampler;
@@ -507,7 +620,9 @@ impl UiState {
 
         // Overview, with the part in view boxed
         let (from, to) = self.lab_window(inst, frames);
-        draw_wave(fb, sample, (0.0, 1.0), (X, 40, W, 14), t);
+        let mut peaks = self.peaks.borrow_mut();
+        let heard = Heard::new(Peaks::of(&mut peaks, sample), inst);
+        draw_wave(fb, &heard, (0.0, 1.0), (X, 40, W, 14), t);
         let (bx0, bx1) = ((from * W as f64) as usize, (to * W as f64) as usize);
         fb.blend_rect(X, 40, bx0, 14, t.bg, 170);
         fb.blend_rect(X + bx1, 40, W - bx1, 14, t.bg, 170);
@@ -517,7 +632,16 @@ impl UiState {
         fb.fill_rect(X, WAVE_Y, W, WAVE_H, t.bg);
         fb.draw_rect_outline(X, WAVE_Y, W, WAVE_H, t.border);
         let (ix, iw) = (X + 1, W - 2);
-        draw_wave(fb, sample, (from, to), (ix, WAVE_Y + 1, iw, WAVE_H - 2), t);
+        // On the second page, the slice it's about
+        let slice = match self.lab.at {
+            Jump::Slice(i) if self.lab.row.on_second_page() => Some(i),
+            _ => None,
+        };
+        if let Some((start, end)) = slice.and_then(|i| inst.slice_frame(i, frames).zip(inst.slice_end(i, frames))) {
+            let x = |f: f64| ix + (((f / frames as f64 - from) / (to - from)).clamp(0.0, 1.0) * iw as f64) as usize;
+            fb.blend_rect(x(start), WAVE_Y + 1, x(end) - x(start), WAVE_H - 2, t.accent, 33);
+        }
+        draw_wave(fb, &heard, (from, to), (ix, WAVE_Y + 1, iw, WAVE_H - 2), t);
         let at = |jump: Jump| {
             let pos = (inst.jump_frame(jump, frames)? / frames as f64 - from) / (to - from);
             (0.0..1.0).contains(&pos).then(|| ix + (pos * iw as f64) as usize)
@@ -549,14 +673,22 @@ impl UiState {
             }
         }
 
-        // Slices along the top
+        // Slices along the top, with a mark in the corner of each that stops at its end
         let mut last_label = None;
         for i in 0..inst.slices {
+            let shape = inst.slice_shape(i);
+            if let Some(end) = inst.slice_end(i, frames).filter(|_| shape.stops()) {
+                let pos = (end / frames as f64 - from) / (to - from);
+                if pos > 0.0 && pos <= 1.0 {
+                    let cx = ix + (pos * iw as f64) as usize;
+                    fb.fill_rect(cx.saturating_sub(4).max(ix), bottom - 3, 3, 3, t.orange);
+                }
+            }
             let Some(cx) = at(Jump::Slice(i)) else { continue };
             fb.fill_rect(cx, WAVE_Y - 4, 1, 4, t.red);
             fb.blend_line_v(cx, top, bottom, t.red, 110);
             if (!on_slice || clear(cx, cursor_x)) && clear(cx, last_label) {
-                fb.draw_str_px(label_x(cx), SLICE_Y, &format!("{i:02X}"), t.fg, None);
+                fb.draw_str_px(label_x(cx), SLICE_Y, &format!("{i:02X}"), if shape == SliceShape::default() { t.fg } else { t.orange }, None);
                 last_label = Some(cx);
             }
         }
@@ -581,7 +713,7 @@ impl UiState {
         }
 
         // The controls, with what the cursor is on beside them
-        const ROWS_Y: usize = 176;
+        const ROWS_Y: usize = 166;
         const VALUE_X: usize = X + 54;
         const NOTE_X: usize = X + 114;
         let sliced = inst.slices > 0;
@@ -601,7 +733,11 @@ impl UiState {
             _ if slices == on_slice => self.lab.at,
             other => other,
         };
-        for (i, row) in LabRow::ALL.into_iter().enumerate() {
+        let page = self.lab.row.page();
+        if !self.lab.row.on_second_page() {
+            fb.draw_str_px(X, ROWS_Y + page.len() * 10, "↓ SLICE SETTINGS", t.faint, None);
+        }
+        for (i, &row) in page.iter().enumerate() {
             let y = ROWS_Y + i * 10;
             let is_cur = row == self.lab.row;
             if is_cur {
@@ -610,7 +746,11 @@ impl UiState {
             let note_for = |slices: bool| if slices == on_slice { used.clone() } else { String::new() };
             let (label, value, note) = match row {
                 LabRow::Offset => match shown(false) {
-                    Jump::Offset(o) | Jump::Slice(o) => ("OFFSET", format!("{o:02X}"), note_for(false)),
+                    Jump::Offset(o) | Jump::Slice(o) => {
+                        let used = !on_slice && !steps.is_empty();
+                        let note = if used { note_for(false) } else { self.hint("{S}+{E}:CUT HERE") };
+                        ("OFFSET", format!("{o:02X}"), note)
+                    }
                 },
                 LabRow::Slice if !sliced => ("SLICE", "--".to_string(), String::new()),
                 LabRow::Slice => match shown(true) {
@@ -633,9 +773,11 @@ impl UiState {
                     format!("{:02X}", self.lab.sensitivity),
                     self.hint("{E}:SLICE AT THE HITS"),
                 ),
+                _ => self.shape_row(row, inst),
             };
             fb.draw_str_px(X, y, label, if is_cur { t.fg } else { t.dim }, None);
-            let on_note = matches!(row, LabRow::Offset | LabRow::Slice) && !steps.is_empty();
+            let used_row = if on_slice { LabRow::Slice } else { LabRow::Offset };
+            let on_note = row == used_row && !steps.is_empty();
             let note_col = match (on_note, on_slice) {
                 (false, _) => t.dim,
                 (_, true) => t.cyan,
@@ -654,9 +796,73 @@ impl UiState {
             } else {
                 let other = matches!(row, LabRow::Offset) == on_slice
                     && matches!(row, LabRow::Offset | LabRow::Slice);
-                fb.draw_str_px(VALUE_X, y, &value, if other { t.dim } else { t.fg }, None);
+                let shape = slice.map(|i| inst.slice_shape(i)).unwrap_or_default();
+                let plain = SliceShape::default();
+                let changed = match row {
+                    LabRow::End => shape.stops(),
+                    LabRow::Dir => shape.reverse,
+                    LabRow::Volume => shape.volume != plain.volume,
+                    LabRow::Pitch => shape.pitch != plain.pitch,
+                    LabRow::Fade => shape.fade != plain.fade,
+                    _ => false,
+                };
+                let col = if other { t.dim } else if changed { t.orange } else { t.fg };
+                fb.draw_str_px(VALUE_X, y, &value, col, None);
             }
         }
+    }
+
+    /// The name, value and meaning of a row on the second page.
+    fn shape_row(&self, row: LabRow, inst: &Instrument) -> (&'static str, String, String) {
+        let label = match row {
+            LabRow::End => "END",
+            LabRow::Dir => "DIR",
+            LabRow::Volume => "VOL",
+            LabRow::Pitch => "PITCH",
+            LabRow::Fade => "FADE",
+            _ => "SLICE",
+        };
+        let Jump::Slice(i) = self.lab.at else {
+            return (label, "--".to_string(), String::new());
+        };
+        let s = inst.slice_shape(i);
+        let percent = |v: f32| format!("{:.0}%", v * 100.0);
+        let (value, note) = match row {
+            LabRow::End => {
+                let note = match (s.reverse, s.fade > 0, s.stop) {
+                    (true, ..) => "REVERSED, SO IT STOPS".to_string(),
+                    (_, true, _) => "FADES OUT, SO IT STOPS".to_string(),
+                    (.., true) => "STOPS AT THE END OF THE SLICE".to_string(),
+                    _ if i + 1 == inst.slices => "PLAYS TO THE END".to_string(),
+                    _ => format!("PLAYS ON INTO {:02X}", i + 1),
+                };
+                (if s.stops() { "STOP" } else { "NEXT" }.to_string(), note)
+            }
+            LabRow::Dir if s.reverse => ("REV".to_string(), "BACKWARDS".to_string()),
+            LabRow::Dir => ("FWD".to_string(), "FORWARDS".to_string()),
+            LabRow::Volume if s.volume == 0 => ("00".to_string(), "MUTED".to_string()),
+            LabRow::Volume => (format!("{:02X}", s.volume), percent(s.volume as f32 / 128.0)),
+            LabRow::Pitch => {
+                let n = s.pitch.unsigned_abs();
+                let note = match s.pitch {
+                    0 => "AS RECORDED".to_string(),
+                    p => format!("{n} SEMITONE{} {}", if n == 1 { "" } else { "S" }, if p > 0 { "UP" } else { "DOWN" }),
+                };
+                (format!("{}{n:02}", if s.pitch < 0 { '-' } else { '+' }), note)
+            }
+            LabRow::Fade if s.fade == 0 => ("OFF".to_string(), String::new()),
+            LabRow::Fade => {
+                let n = s.fade.unsigned_abs();
+                let (way, part) = if s.fade > 0 { ("OUT", "LAST") } else { ("IN", "FIRST") };
+                let over = percent(n as f32 / SliceShape::MAX_FADE as f32);
+                (format!("{way} {n:02X}"), format!("OVER THE {part} {over}"))
+            }
+            _ => {
+                let own = s != SliceShape::default();
+                (format!("{i:02X}"), if own { "HAS ITS OWN SETTINGS" } else { "PLAYS AS RECORDED" }.to_string())
+            }
+        };
+        (label, value, note)
     }
 
     pub(crate) fn lab_open(&self) -> bool {
@@ -675,7 +881,9 @@ mod tests {
     fn lab() -> (Project, UiState) {
         let mut p = create_demo_project(44100);
         p.instruments[3].slices = 0;
-        (p, UiState { screen: Screen::Lab, inst_id: 3, phrase_id: 5, ..Default::default() })
+        let mut ui = UiState { screen: Screen::Lab, inst_id: 3, phrase_id: 5, ..Default::default() };
+        ui.lab.row = LabRow::Offset;
+        (p, ui)
     }
 
     fn tap(ui: &mut UiState, p: &mut Project, btns: &[Button]) -> UiAction {
@@ -805,11 +1013,96 @@ mod tests {
         let (s, frames) = (starts(&p), p.samples[0].frames() as u32);
         assert!(s.len() == 3 && s[0] == 0, "{s:x?}");
         assert!(s[1].abs_diff(frames / 4) < 70 && s[2].abs_diff(frames / 2) < 70, "{s:x?}");
-        // Down to SLICE lands on the one just cut, and back up on its offset
-        tap(&mut ui, &mut p, &[Button::Down]);
-        assert_eq!((ui.lab.row, ui.lab.at), (LabRow::Slice, Jump::Slice(1)));
+        // Up to START lands on the one just cut, and back down on its offset
         tap(&mut ui, &mut p, &[Button::Up]);
+        assert_eq!((ui.lab.row, ui.lab.at), (LabRow::Start, Jump::Slice(1)));
+        tap(&mut ui, &mut p, &[Button::Down]);
         assert_eq!(ui.lab.at, Jump::Offset(0x40));
+    }
+
+    #[test]
+    fn going_past_offset_keeps_the_slice_and_opens_the_second_page() {
+        let (mut p, mut ui) = lab();
+        // Far closer together than offsets
+        p.instruments[3].set_slice_starts(vec![0, 30_000, 30_010, 30_020]);
+        (ui.lab.row, ui.lab.at) = (LabRow::Slice, Jump::Slice(1));
+        for _ in 0..5 {
+            tap(&mut ui, &mut p, &[Button::Down]);
+        }
+        assert_eq!((ui.lab.row, ui.lab.at), (LabRow::Shape, Jump::Slice(1)));
+        for _ in 0..5 {
+            tap(&mut ui, &mut p, &[Button::Up]);
+        }
+        assert_eq!((ui.lab.row, ui.lab.at), (LabRow::Slice, Jump::Slice(1)));
+        // Unless the cursor moved while it was there
+        tap(&mut ui, &mut p, &[Button::Down]);
+        tap(&mut ui, &mut p, &[Button::Down]);
+        ui.lab.at = Jump::Offset(0);
+        tap(&mut ui, &mut p, &[Button::Down]);
+        assert_eq!(ui.lab.at, Jump::Slice(0));
+    }
+
+    #[test]
+    fn slice_settings_change_play_reset_and_undo() {
+        let (mut p, mut ui) = lab();
+        p.instruments[3].set_equal_slices(4);
+        ui.lab.at = Jump::Slice(1);
+        let shape = |p: &Project| p.instruments[3].slice_shape(1);
+        for (row, btn, want) in [
+            (LabRow::End, Button::Right, SliceShape { stop: true, ..Default::default() }),
+            (LabRow::Dir, Button::Up, SliceShape { reverse: true, ..Default::default() }),
+            (LabRow::Volume, Button::Up, SliceShape { volume: 0x90, ..Default::default() }),
+            (LabRow::Pitch, Button::Down, SliceShape { pitch: -12, ..Default::default() }),
+            (LabRow::Fade, Button::Left, SliceShape { fade: -1, ..Default::default() }),
+        ] {
+            ui.lab.row = row;
+            let heard = tap(&mut ui, &mut p, &[Button::Edit, btn]);
+            assert_eq!(shape(&p), want);
+            assert!(matches!(heard, UiAction::Audition { jump: Some(Jump::Slice(1)), .. }), "{row:?}");
+            tap(&mut ui, &mut p, &[Button::Alt, Button::Edit]);
+            assert_eq!(shape(&p), SliceShape::default(), "{row:?} undone");
+            tap(&mut ui, &mut p, &[Button::Edit, btn]);
+            tap(&mut ui, &mut p, &[Button::Opt, Button::Edit]);
+            assert_eq!(shape(&p), SliceShape::default(), "{row:?} reset");
+        }
+        // Reversed slices stop whatever END says
+        let own = SliceShape { reverse: true, volume: 0x20, ..Default::default() };
+        p.instruments[3].set_slice_shape(1, own);
+        ui.lab.row = LabRow::End;
+        tap(&mut ui, &mut p, &[Button::Edit, Button::Left]);
+        assert_eq!(shape(&p), own);
+        // Left and right change slice from any row, and SLICE resets everything
+        ui.lab.row = LabRow::Volume;
+        tap(&mut ui, &mut p, &[Button::Right]);
+        assert_eq!(ui.lab.at, Jump::Slice(2));
+        tap(&mut ui, &mut p, &[Button::Left]);
+        ui.lab.row = LabRow::Shape;
+        tap(&mut ui, &mut p, &[Button::Shift, Button::Edit]);
+        assert_eq!((p.instruments[3].slices, shape(&p)), (4, own), "there's no splitting here");
+        tap(&mut ui, &mut p, &[Button::Opt, Button::Edit]);
+        assert_eq!((p.instruments[3].slices, shape(&p)), (4, SliceShape::default()));
+    }
+
+    #[test]
+    fn splitting_and_removing_slices_keeps_the_others_settings() {
+        let (mut p, mut ui) = lab();
+        let quiet = SliceShape { volume: 0x10, ..Default::default() };
+        let high = SliceShape { pitch: 5, ..Default::default() };
+        p.instruments[3].set_slice_starts(vec![0, 0x4000, 0x8000]);
+        p.instruments[3].set_slice_shape(1, quiet);
+        p.instruments[3].set_slice_shape(2, high);
+        (ui.lab.row, ui.lab.at) = (LabRow::Slice, Jump::Slice(1));
+        tap(&mut ui, &mut p, &[Button::Shift, Button::Edit]);
+        let plain = SliceShape::default();
+        assert_eq!(p.instruments[3].slice_shapes, [plain, quiet, quiet, high]);
+        tap(&mut ui, &mut p, &[Button::Opt, Button::Edit]);
+        assert_eq!(p.instruments[3].slice_shapes, [plain, quiet, high]);
+        // Cutting by hand, from no slices at all
+        p.instruments[3].set_equal_slices(0);
+        p.instruments[3].slice_shapes.clear();
+        (ui.lab.row, ui.lab.at) = (LabRow::Offset, Jump::Offset(0x80));
+        tap(&mut ui, &mut p, &[Button::Shift, Button::Edit]);
+        assert!(p.instruments[3].slices == 2 && p.instruments[3].slice_shapes.is_empty());
     }
 
     #[test]
@@ -881,6 +1174,7 @@ mod tests {
         let t = ui.custom_theme;
         for slices in [0, 1, 24, 64] {
             p.instruments[3].slices = slices;
+            p.instruments[3].set_slice_shape(0, SliceShape { reverse: true, fade: 0x40, ..Default::default() });
             for zoom in 0..=MAX_ZOOM {
                 for ofs in [0, 0x7F, 0xFF] {
                     for row in LabRow::ALL {

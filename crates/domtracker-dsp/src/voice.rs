@@ -3,12 +3,75 @@
 use braids_sys::{MacroOscillator, BLOCK_SIZE};
 use domtracker_core::model::{
     BeatSyncMode, EnvShape, Instrument, InstrumentKind, Jump, ModDest, OscWave, Project, SampleBuffer, SamplePlayMode,
+    SliceShape,
 };
 
 use crate::analog::AnalogOscs;
 use crate::chip::ChipOsc;
 use crate::components::{DcBlocker, Envelope, ModRuntime, StereoFilter};
 use crate::wavsynth::WavsynthOsc;
+
+/// The slice a sample last went to, if it has settings of its own.
+#[derive(Clone, Copy)]
+struct ShapedSlice {
+    shape: SliceShape,
+    start: f64,
+    end: f64,
+    /// Its pitch, as a change of speed.
+    speed: f64,
+    /// Played past its end and into the next one, so the fade is over.
+    left: bool,
+    /// Stopped at its end. The note carries on in silence, so `SLC` can still move it.
+    resting: bool,
+}
+
+impl ShapedSlice {
+    fn of(inst: &Instrument, jump: Option<Jump>, frames: usize) -> Option<Self> {
+        let Some(Jump::Slice(i)) = jump else { return None };
+        let shape = inst.slice_shape(i);
+        if shape == SliceShape::default() {
+            return None;
+        }
+        Some(Self {
+            shape,
+            start: inst.slice_frame(i, frames)?,
+            end: inst.slice_end(i, frames)?,
+            speed: 2.0f64.powf(shape.pitch as f64 / 12.0),
+            left: false,
+            resting: false,
+        })
+    }
+
+    /// Where it starts from. Backwards, that's its end, unless it would play on into the last one.
+    fn entry(&self, dir: f64) -> f64 {
+        if dir < 0.0 && self.shape.stops() { (self.end - 1.0).max(self.start) } else { self.start }
+    }
+
+    fn contains(&self, pos: f64) -> bool {
+        pos >= self.start && pos < self.end
+    }
+
+    fn gain_at(&self, pos: f64, dir: f64) -> f32 {
+        if self.resting {
+            return 0.0;
+        }
+        if self.left {
+            return self.shape.volume as f32 / 128.0;
+        }
+        let through = (pos - self.start) / (self.end - self.start).max(1.0);
+        self.shape.gain_at(if dir < 0.0 { 1.0 - through } else { through } as f32)
+    }
+}
+
+/// What a sample was playing before a jump, fading out.
+#[derive(Clone, Copy)]
+struct Leaving {
+    pos: f64,
+    frames_left: u32,
+    gain: f32,
+    /// Its speed and direction, against those of where it went.
+    speed: f64,
+}
 
 pub struct Voice {
     sample_rate: u32,
@@ -39,8 +102,8 @@ pub struct Voice {
     analog: AnalogOscs,
     sample_pos: f64,
     sample_dir: f64, // +1.0 or -1.0
-    /// After a jump: where the sample was, and frames of the crossfade left.
-    leaving: Option<(f64, u32)>,
+    leaving: Option<Leaving>,
+    slice: Option<ShapedSlice>,
     // Per-voice processing
     dc: DcBlocker,
     env: Envelope,
@@ -77,6 +140,7 @@ impl Voice {
             sample_pos: 0.0,
             sample_dir: 1.0,
             leaving: None,
+            slice: None,
             dc: DcBlocker::new(sample_rate, 15.0),
             env: Envelope::new(sample_rate),
             filter: StereoFilter::default(),
@@ -142,6 +206,7 @@ impl Voice {
                     if let Some(buf) = project.samples.get(slot as usize) {
                         let frames = buf.frames();
                         if frames > 0 {
+                            self.slice = ShapedSlice::of(inst, jump, frames);
                             let jump = jump.and_then(|j| inst.jump_frame(j, frames));
                             let start =
                                 jump.unwrap_or(inst.sample_start as f64 / 256.0 * frames as f64);
@@ -149,7 +214,10 @@ impl Voice {
 
                             let is_rev = reverse.unwrap_or(inst.play_mode == SamplePlayMode::Reverse);
                             self.sample_dir = if is_rev { -1.0 } else { 1.0 };
-                            if is_rev && jump.is_none() {
+                            self.sample_dir *= self.slice_turn();
+                            if let Some(s) = self.slice {
+                                self.sample_pos = s.entry(self.sample_dir);
+                            } else if is_rev && jump.is_none() {
                                 self.sample_pos = (frames - 1) as f64;
                             } else {
                                 self.sample_pos = start.clamp(0.0, (frames - 1) as f64);
@@ -245,9 +313,25 @@ impl Voice {
         };
         let last = buf.frames().saturating_sub(1) as f64;
         if let Some(to) = inst.jump_frame(jump, buf.frames()) {
-            self.leaving = Some((self.sample_pos, self.fade_frames()));
-            self.sample_pos = to.clamp(0.0, last);
+            let (old, turn) = (self.slice, self.slice_turn());
+            self.slice = ShapedSlice::of(inst, Some(jump), buf.frames());
+            // Only the slice it leaves was turned round, not the note
+            let turned = turn * self.slice_turn();
+            let speed = |s: Option<ShapedSlice>| s.map_or(1.0, |s| s.speed);
+            self.leaving = (!old.is_some_and(|s| s.resting)).then(|| Leaving {
+                pos: self.sample_pos,
+                frames_left: self.fade_frames(),
+                gain: old.map_or(1.0, |s| s.gain_at(self.sample_pos, self.sample_dir)),
+                speed: turned * speed(old) / speed(self.slice),
+            });
+            self.sample_dir *= turned;
+            self.sample_pos = self.slice.map_or(to, |s| s.entry(self.sample_dir)).clamp(0.0, last);
         }
+    }
+
+    /// -1 while the slice turns the note's direction round.
+    fn slice_turn(&self) -> f64 {
+        if self.slice.is_some_and(|s| s.shape.reverse) { -1.0 } else { 1.0 }
     }
 
     /// Length of the fade out of the old place after a jump: 2 ms.
@@ -257,8 +341,8 @@ impl Voice {
 
     pub fn sample_reverse(&mut self, mode: u8) {
         match mode {
-            0 => self.sample_dir = -1.0,
-            1 => self.sample_dir = 1.0,
+            0 => self.sample_dir = -self.slice_turn(),
+            1 => self.sample_dir = self.slice_turn(),
             _ => self.sample_dir = -self.sample_dir,
         }
     }
@@ -436,7 +520,7 @@ impl Voice {
         } else {
             (buf.sample_rate as f64) / (self.sample_rate as f64)
         };
-        base_step * pitch_ratio * self.sample_dir
+        base_step * pitch_ratio * self.slice.map_or(1.0, |s| s.speed) * self.sample_dir
     }
 
     /// Plays a sample from where it would be `ticks_in` ticks after `note_on`. Keeps the FX
@@ -482,6 +566,12 @@ impl Voice {
         let step = self.sample_step(inst, buf, midi, bpm, avg_ticks);
         self.sample_pos += step * since_jump as f64 * tick;
         self.env.skip(ticks_in as f64 * tick);
+        if let Some(s) = &mut self.slice {
+            if s.shape.stops() {
+                return; // the next frame notices if it's over
+            }
+            s.left = !s.contains(self.sample_pos);
+        }
 
         // It may have gone round the loop several times by now
         let (pos, turned) = fold_into_loop(inst, buf.frames(), self.sample_pos, self.sample_dir);
@@ -517,7 +607,26 @@ impl Voice {
         let mut step = self.sample_step(inst, buf, midi, bpm, avg_ticks_per_line);
 
         let dir = self.sample_dir;
-        if matches!(inst.play_mode, SamplePlayMode::Forward | SamplePlayMode::Reverse) {
+        let mut gain = 1.0;
+        let fade_frames = self.fade_frames() as f64;
+        if let Some(s) = &mut self.slice {
+            if !s.contains(self.sample_pos) {
+                s.resting |= s.shape.stops();
+                s.left = true;
+            }
+            gain = s.gain_at(self.sample_pos, dir);
+            if s.shape.stops() {
+                // It ends as gently as it would before a jump
+                let to_go = if dir < 0.0 { self.sample_pos - s.start } else { s.end - self.sample_pos };
+                gain *= (to_go / step.abs().max(1e-9) / fade_frames).clamp(0.0, 1.0) as f32;
+            }
+        }
+        if self.slice.is_some_and(|s| s.resting) {
+            return (0.0, 0.0);
+        }
+        if self.slice.is_some_and(|s| s.shape.stops()) {
+            // Loops and the end of the sample are nothing to do with it
+        } else if matches!(inst.play_mode, SamplePlayMode::Forward | SamplePlayMode::Reverse) {
             // Only the end being played towards counts: reversed samples start on the last frame
             let last = (frames - 1) as f64;
             if if dir < 0.0 { self.sample_pos < 0.0 } else { self.sample_pos >= last } {
@@ -546,17 +655,19 @@ impl Voice {
             (at(0), at(1))
         };
         let (mut l, mut r) = read(self.sample_pos);
-        if let Some((from, left)) = self.leaving {
+        (l, r) = (l * gain, r * gain);
+        if let Some(Leaving { pos: from, frames_left: left, gain, speed }) = self.leaving {
             // The old place fades out while the new one comes in four times as fast, so the
             // attack it lands on stays sharp
             let total = self.fade_frames();
             let out = left as f32 / total as f32;
             let new = ((total - left) as f32 * 4.0 / total as f32).min(1.0);
             // A short loop can come round again before the fade is over
-            let at = if inst.has_loop_points() { fold_into_loop(inst, frames, from, dir).0 } else { from };
-            let (ol, or) = read(at);
+            let at = if inst.has_loop_points() { fold_into_loop(inst, frames, from, dir * speed.signum()).0 } else { from };
+            let ((ol, or), out) = (read(at), out * gain);
             (l, r) = (l * new + ol * out, r * new + or * out);
-            self.leaving = (left > 1).then_some((from + step, left - 1));
+            self.leaving =
+                (left > 1).then_some(Leaving { pos: from + step * speed, frames_left: left - 1, gain, speed });
         }
 
         self.sample_pos += step;
@@ -802,6 +913,123 @@ mod tests {
             (inst.loop_start, inst.loop_end) = (start, end);
             assert_eq!(inst.loop_range(1000), range, "{start} {end}");
         }
+    }
+
+    /// A steady tone in four slices of 5000 frames, slice 1 with the given settings.
+    fn shaped_tone(shape: SliceShape) -> Project {
+        let mut p = looped_tone(SamplePlayMode::Forward, 0, 0);
+        p.instruments[3].env_decay = 0xFF;
+        p.instruments[3].set_equal_slices(4);
+        p.instruments[3].set_slice_shape(1, shape);
+        p
+    }
+
+    fn peak(v: &mut Voice, p: &Project, n: usize) -> f32 {
+        (0..n).map(|_| v.next_frame(p, 125.0, 6.0, 1.0)[0].abs()).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn a_slice_that_stops_goes_quiet_until_the_next_jump() {
+        for mode in [SamplePlayMode::Forward, SamplePlayMode::FwdLoop, SamplePlayMode::PingPong] {
+            for (shape, rev) in [
+                (SliceShape { stop: true, ..Default::default() }, None),
+                (SliceShape { stop: true, ..Default::default() }, Some(true)),
+                (SliceShape { reverse: true, ..Default::default() }, None),
+                (SliceShape { reverse: true, ..Default::default() }, Some(true)),
+            ] {
+                let what = format!("{mode:?} {shape:?} {rev:?}");
+                let mut p = shaped_tone(shape);
+                p.instruments[3].play_mode = mode;
+                let mut v = Voice::new(48000);
+                v.note_on(&p, 3, 60.0, 1.0, Some(Jump::Slice(1)), rev, None);
+                let back = shape.reverse != rev.unwrap_or(false);
+                assert_eq!(v.sample_pos, if back { 9999.0 } else { 5000.0 }, "{what}");
+                let mut heard = Vec::new();
+                for _ in 0..4998 {
+                    assert!((5000.0..10_000.0).contains(&v.sample_pos), "{what}: {}", v.sample_pos);
+                    heard.push(v.next_frame(&p, 125.0, 6.0, 1.0)[0]);
+                }
+                assert!(heard[4998 - 5..].iter().all(|x| x.abs() < 0.05), "{what} ends without a click");
+                peak(&mut v, &p, 200);
+                assert_eq!(peak(&mut v, &p, 2000), 0.0, "{what}");
+                // The note is still there to move, in its own direction
+                v.sample_jump(&p, Jump::Slice(2));
+                assert_eq!((v.sample_pos, v.sample_dir), (10_000.0, if rev == Some(true) { -1.0 } else { 1.0 }));
+                assert!(peak(&mut v, &p, 1000) > 0.1, "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn volume_and_pitch_carry_on_into_the_next_slice_until_a_jump() {
+        let p = shaped_tone(SliceShape { volume: 0x40, pitch: 12, ..Default::default() });
+        let plain = shaped_tone(SliceShape::default());
+        let (mut v, mut w) = (Voice::new(48000), Voice::new(48000));
+        v.note_on(&p, 3, 60.0, 1.0, Some(Jump::Slice(1)), None, None);
+        w.note_on(&plain, 3, 60.0, 1.0, Some(Jump::Slice(1)), None, None);
+        let (a, b) = (peak(&mut v, &p, 2000), peak(&mut w, &plain, 2000));
+        assert!((a / b - 0.5).abs() < 0.05, "{a} {b}");
+        assert_eq!((v.sample_pos, w.sample_pos), (9000.0, 7000.0));
+        peak(&mut v, &p, 1000);
+        assert_eq!(v.sample_pos, 11_000.0);
+        assert!((peak(&mut v, &p, 1000) / b - 0.5).abs() < 0.05);
+        for jump in [Jump::Slice(0), Jump::Offset(0)] {
+            v.sample_jump(&p, Jump::Slice(1));
+            v.sample_jump(&p, jump);
+            assert_eq!(v.sample_pos, 0.0);
+            peak(&mut v, &p, 1000);
+            assert_eq!(v.sample_pos, 1000.0, "{jump:?} plays as recorded");
+            assert!((peak(&mut v, &p, 1000) / b - 1.0).abs() < 0.05, "{jump:?}");
+        }
+    }
+
+    #[test]
+    fn slices_fade_in_and_out_the_way_they_are_heard() {
+        for (fade, reverse) in [(0x7F, false), (0x7F, true), (-0x7F, false), (-0x7F, true)] {
+            let p = shaped_tone(SliceShape { fade, reverse, ..Default::default() });
+            let mut v = Voice::new(48000);
+            v.note_on(&p, 3, 60.0, 1.0, Some(Jump::Slice(1)), None, None);
+            let first = peak(&mut v, &p, 1000);
+            peak(&mut v, &p, 2750);
+            let last = peak(&mut v, &p, 1000);
+            assert!(if fade > 0 { first > last * 3.0 } else { last > first * 3.0 }, "{fade} {reverse}: {first} {last}");
+        }
+    }
+
+    #[test]
+    fn a_resumed_slice_matches_one_that_really_played() {
+        // 960 frames a tick, so the slice is over after 5.2
+        for shape in [
+            SliceShape { stop: true, ..Default::default() },
+            SliceShape { reverse: true, pitch: -5, ..Default::default() },
+            SliceShape { fade: -0x60, volume: 0xC0, ..Default::default() },
+        ] {
+            let p = shaped_tone(shape);
+            for ticks in [2, 4, 9] {
+                let (mut a, mut b) = (Voice::new(48000), Voice::new(48000));
+                let jump = Some(Jump::Slice(1));
+                a.note_on(&p, 3, 60.0, 1.0, jump, None, None);
+                peak(&mut a, &p, ticks as usize * 960);
+                b.resume_sample(&p, 3, 60.0, 1.0, (jump, None, None), (ticks, ticks, 125.0));
+                let (x, y) = (peak(&mut a, &p, 300), peak(&mut b, &p, 300));
+                assert!((x - y).abs() < 0.02, "{shape:?} after {ticks}: {x} {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn jumps_between_shaped_slices_do_not_click() {
+        let mut p = shaped_tone(SliceShape { reverse: true, volume: 0xC0, pitch: 7, ..Default::default() });
+        p.instruments[3].set_slice_shape(2, SliceShape { volume: 0x20, pitch: -12, ..Default::default() });
+        let mut v = Voice::new(48000);
+        v.note_on(&p, 3, 60.0, 1.0, Some(Jump::Slice(0)), None, None);
+        let mut heard = Vec::new();
+        for slice in [1, 2, 1, 0, 2] {
+            heard.extend((0..1013).map(|_| v.next_frame(&p, 125.0, 6.0, 1.0)[0]));
+            v.sample_jump(&p, Jump::Slice(slice));
+        }
+        let steepest = heard.windows(2).skip(100).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        assert!(steepest < 0.08, "{steepest}");
     }
 
     #[test]

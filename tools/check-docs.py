@@ -23,6 +23,7 @@ IMAGES = ROOT / "docs/images"
 PICTURES = {
     "instrument": "inst_chip",
     "lab": "lab_hits_pad",
+    "lab-settings": "lab_settings",
     "live": "song_live",
     "map": "map_phrase",
     "perform": "perform",

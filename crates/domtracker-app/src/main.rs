@@ -20,7 +20,7 @@ use domtracker_core::import::{self, convert::Report};
 use domtracker_core::io::{
     bundle_project, create_demo_project, load_project, load_wav, save_project, write_wav_stereo_i16,
 };
-use domtracker_core::model::{BeatSyncMode, InstrumentKind, Jump, OscWave, Project, SamplePlayMode, EMPTY_U8, TRACK_COUNT};
+use domtracker_core::model::{BeatSyncMode, InstrumentKind, Jump, OscWave, Project, SamplePlayMode, SliceShape, EMPTY_U8, TRACK_COUNT};
 use domtracker_core::perform::{Bend, FxMove};
 use domtracker_core::sequencer::PlayMode;
 use domtracker_dsp::engine::AudioEngine;
@@ -319,6 +319,7 @@ fn apply_ui_action(
                     // Another sample's slices and loop mean nothing here, unless its file had gone missing
                     if inst.sample_slot.is_some() {
                         inst.slice_starts.clear();
+                        inst.slice_shapes.clear();
                         inst.clear_loop_points();
                     }
                     inst.sample_slot = Some(slot);
@@ -749,6 +750,18 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
     shot("lab_start", &|u, p| {
         sliced(u, p, 0x80);
         (u.lab.row, u.lab.at, u.lab.zoom) = (LabRow::Start, Jump::Slice(6), 3);
+    })?;
+    shot("lab_settings", &|u, p| {
+        sliced(u, p, 0x80);
+        (u.pad_hints, u.lab.row, u.lab.at) = (true, LabRow::Volume, Jump::Slice(4));
+        let inst = &mut p.instruments[3];
+        inst.set_slice_shape(2, SliceShape { fade: 0x60, ..Default::default() });
+        inst.set_slice_shape(4, SliceShape { volume: 0xD0, ..Default::default() });
+        inst.set_slice_shape(9, SliceShape { reverse: true, ..Default::default() });
+    })?;
+    shot("lab_settings_off", &|u, p| {
+        (*u = lab(Jump::Offset(0), 0), p.instruments[3].slices = 0).1;
+        u.lab.row = LabRow::End;
     })?;
     shot("lab_synth", &|u, _| (*u = lab(Jump::Offset(0), 0), u.inst_id = 0).1)?;
     shot("lab_off_grid", &|u, p| (*u = lab(Jump::Offset(0x13), 1), chopped(p)).1)?;

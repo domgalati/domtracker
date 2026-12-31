@@ -340,6 +340,8 @@ pub struct UiState {
     pub perform: PerformState,
     // Lab view (see lab.rs); it shows `inst_id`
     pub lab: LabState,
+    /// For drawing the last sample shown.
+    pub peaks: std::cell::RefCell<Option<crate::peaks::Peaks>>,
     // Project view & sub-views
     pub project_row: usize,
     pub project_sub: ProjectSubView,
@@ -542,6 +544,7 @@ impl Default for UiState {
             mixer_pan: false,
             perform: PerformState::default(),
             lab: LabState::default(),
+            peaks: Default::default(),
             project_row: 0,
             project_sub: ProjectSubView::Main,
             name_editor: NameEditorState::default(),
@@ -1740,7 +1743,9 @@ impl UiState {
                         }
                         4 => {
                             let d = if coarse { sign * 8 } else { sign };
-                            inst.set_equal_slices((inst.slices as i32 + d).max(0) as usize);
+                            let n = (inst.slices as i32 + d).max(0) as usize;
+                            let sample = inst.sample_slot.and_then(|s| project.samples.get(s as usize));
+                            inst.reslice(sample.map_or(0, |s| s.frames()), |i| i.set_equal_slices(n));
                         }
                         5 => inst.play_mode = inst.play_mode.step(sign),
                         _ => {}
