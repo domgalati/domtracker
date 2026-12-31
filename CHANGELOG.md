@@ -6,6 +6,7 @@
 - `TRM` is a tremolo effect: the first digit is its speed and the second its depth. Older versions can open songs that use it, but leave it out.
 - Tremolo in `.mod` files (`7xy`) is kept, as `TRM`. To get it in a song you've already made from a `.mod`, open the `.mod` again.
 - Each slice can play its own way: reversed, louder or quieter, tuned, faded, or stopping at its end instead of playing on. The settings are on a new second page of the LAB, below `SENS`, and never change the `.wav`. Older versions can open these songs, but play the slices as recorded.
+- `ANALOG` has FM, at the bottom of its `OSCS` page: `FM 2>1` makes oscillator 2 bend oscillator 1, and `FM 3>2` makes oscillator 3 bend oscillator 2. Envelopes and LFOs on the MOD page can move `FM 2>1`. Older versions can open songs that use it, but play them without the FM.
 
 ### Sound
 - New samplers start with `SUSTAIN` at `FF` and the rest of the volume envelope at `00`, so samples play in full instead of fading out. Samplers in your songs keep their settings.

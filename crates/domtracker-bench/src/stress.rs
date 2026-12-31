@@ -167,6 +167,7 @@ pub fn probe_instruments() -> Vec<(String, Instrument)> {
         v.push((format!("chiptune {s}"), sustained(InstrumentKind::Chiptune, s)));
     }
     v.push(("analog 3 saws + sub".into(), probe_analog()));
+    v.push(("analog 3 saws + sub + FM".into(), Instrument { fm: [0xFF; 2], ..probe_analog() }));
     for fm in [FilterMode::LowPass, FilterMode::LowPass24, FilterMode::HighPass, FilterMode::BandPass, FilterMode::LpHp] {
         let mut i = probe_analog();
         i.filter_mode = fm;

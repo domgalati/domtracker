@@ -1049,7 +1049,7 @@ mod tests {
         ui.inst_page = InstPage::Mod(1);
         for _ in 0..8 {
             tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
-            assert!(!matches!(p.instruments[3].mods[0].dest, ModDest::Timbre | ModDest::Color));
+            assert!(!matches!(p.instruments[3].mods[0].dest, ModDest::Timbre | ModDest::Color | ModDest::Fm));
         }
         ui.inst_page = InstPage::Mod(7);
         tap(&mut ui, &mut p, &[Button::Edit, Button::Left]);
@@ -1187,11 +1187,11 @@ mod tests {
             for &b in btns {
                 ui.set_button(b, false, &mut p);
             }
-            p.instruments[5].oscs
+            p.instruments[5].clone()
         };
         // Up past TYPE, and back down
         tap(&mut ui, &[Button::Up]);
-        assert_eq!(ui.inst_page, InstPage::Osc(11));
+        assert_eq!(ui.inst_page, InstPage::Osc(13));
         tap(&mut ui, &[Button::Down]);
         assert_eq!((ui.inst_page, ui.inst_row), (InstPage::Main, 0));
         // Edit on OSCS opens it too; Option moves between pages
@@ -1209,17 +1209,27 @@ mod tests {
         }
 
         let was = Osc::DEFAULT;
-        assert_eq!(tap(&mut ui, &[Button::Edit, Button::Right])[0].wave, OscWave::Pulse);
+        assert_eq!(tap(&mut ui, &[Button::Edit, Button::Right]).oscs[0].wave, OscWave::Pulse);
         ui.inst_page = InstPage::Osc(5);
-        assert_eq!(tap(&mut ui, &[Button::Edit, Button::Up])[1].level, was[1].level + 16);
+        assert_eq!(tap(&mut ui, &[Button::Edit, Button::Up]).oscs[1].level, was[1].level + 16);
         ui.inst_page = InstPage::Osc(10);
-        assert_eq!(tap(&mut ui, &[Button::Edit, Button::Down])[2].tune, -12);
-        assert_eq!(tap(&mut ui, &[Button::Opt, Button::Edit])[2].tune, 0);
+        assert_eq!(tap(&mut ui, &[Button::Edit, Button::Down]).oscs[2].tune, -12);
+        assert_eq!(tap(&mut ui, &[Button::Opt, Button::Edit]).oscs[2].tune, 0);
         ui.inst_page = InstPage::Osc(11);
         for _ in 0..80 {
             tap(&mut ui, &[Button::Edit, Button::Right]);
         }
-        assert_eq!(tap(&mut ui, &[])[2].fine, Osc::MAX_FINE);
+        assert_eq!(tap(&mut ui, &[]).oscs[2].fine, Osc::MAX_FINE);
+
+        // FM is below the oscillators and leaves them alone
+        for (row, fm) in [(12, [16, 0]), (13, [16, 16])] {
+            ui.inst_page = InstPage::Osc(row);
+            let oscs = tap(&mut ui, &[]).oscs;
+            assert_eq!(tap(&mut ui, &[Button::Edit, Button::Up]).oscs, oscs);
+            assert_eq!(tap(&mut ui, &[]).fm, fm);
+        }
+        tap(&mut ui, &[Button::Opt, Button::Edit]);
+        assert_eq!(tap(&mut ui, &[]).fm, [16, 0]);
 
         // Other kinds don't have the page, even arriving from one that does
         ui.inst_id = 4;

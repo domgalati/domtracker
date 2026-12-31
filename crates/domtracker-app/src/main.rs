@@ -20,7 +20,7 @@ use domtracker_core::import::{self, convert::Report};
 use domtracker_core::io::{
     bundle_project, create_demo_project, load_project, load_wav, save_project, write_wav_stereo_i16,
 };
-use domtracker_core::model::{BeatSyncMode, InstrumentKind, Jump, OscWave, Project, SamplePlayMode, SliceShape, EMPTY_U8, TRACK_COUNT};
+use domtracker_core::model::{BeatSyncMode, InstrumentKind, Jump, ModDest, OscWave, Project, SamplePlayMode, SliceShape, EMPTY_U8, TRACK_COUNT};
 use domtracker_core::perform::{Bend, FxMove};
 use domtracker_core::sequencer::PlayMode;
 use domtracker_dsp::engine::AudioEngine;
@@ -669,6 +669,17 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
         (u.screen, u.inst_page) = (Screen::Instrument, InstPage::Osc(5));
         p.instruments[0].kind = InstrumentKind::Analog;
         (p.instruments[0].oscs[2].wave, p.instruments[0].oscs[2].level) = (OscWave::Noise, 0x30);
+    })?;
+    shot("inst_fm", &|u, p| {
+        (u.screen, u.inst_page) = (Screen::Instrument, InstPage::Osc(12));
+        let inst = &mut p.instruments[0];
+        (inst.kind, inst.fm) = (InstrumentKind::Analog, [0x90, 0x40]);
+        (inst.oscs[1].wave, inst.oscs[1].level, inst.oscs[1].tune) = (OscWave::Sine, 0, 12);
+    })?;
+    shot("inst_mod_fm", &|u, p| {
+        (u.screen, u.inst_page) = (Screen::Instrument, InstPage::Mod(1));
+        p.instruments[0].kind = InstrumentKind::Analog;
+        p.instruments[0].mods[0].dest = ModDest::Fm;
     })?;
     let looped = |p: &mut Project| {
         let inst = &mut p.instruments[3];
