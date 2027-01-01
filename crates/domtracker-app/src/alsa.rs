@@ -3,6 +3,7 @@
 
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::Mutex;
 
 use crate::sdl2_dyn::dl;
 
@@ -16,9 +17,21 @@ unsafe extern "C" fn on_error(file: *const c_char, line: c_int, function: *const
     // SDL recovers from a dropout by calling this. They're in the log's totals, so it isn't written there
     if !function.is_null() && CStr::from_ptr(function) == c"snd_pcm_recover" {
         DROPOUTS.fetch_add(1, Relaxed);
-    } else {
+    } else if is_new(file as usize, line) {
+        // SDL looks for new devices every few seconds, and gets the same dozens of errors each time
         eprintln!("[alsa] {}:{line} {}: {}", text(file), text(function), text(message).trim_end());
     }
+}
+
+/// Whether an error comes from a line of ALSA that hasn't complained before.
+fn is_new(file: usize, line: c_int) -> bool {
+    static SEEN: Mutex<Vec<(usize, c_int)>> = Mutex::new(Vec::new());
+    let Ok(mut seen) = SEEN.lock() else { return false };
+    let new = !seen.contains(&(file, line));
+    if new {
+        seen.push((file, line));
+    }
+    new
 }
 
 /// Starts counting. Call before opening the audio, with the name of SDL's audio driver.
@@ -57,5 +70,6 @@ mod tests {
         call(c"snd_pcm_recover");
         call(c"snd_pcm_open");
         assert_eq!(DROPOUTS.load(Relaxed) - before, 1);
+        assert!(is_new(1, 7) && !is_new(1, 7) && is_new(1, 8), "each error is written once");
     }
 }

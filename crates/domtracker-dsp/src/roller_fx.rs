@@ -1012,34 +1012,65 @@ impl RollerRack {
         r
     }
 
-    #[inline]
+    #[inline(always)]
     fn read_history(&self, kept: Option<(i64, i64)>, p: f64) -> (f32, f32) {
-        if let Some((start, end)) = kept {
-            let p = p.clamp(start as f64, (end - 1) as f64);
-            let at = |k: i64, ch: usize| self.kept[k.clamp(start, end - 1) as usize & self.hist_mask][ch];
-            return (Self::hermite(p, |k| at(k, 0)), Self::hermite(p, |k| at(k, 1)));
-        }
-        let min_p = (self.now - self.hist_mask as i64 + 8) as f64;
-        let p = p.clamp(min_p, self.now as f64);
-        let at = |buf: &[f32], k: i64| buf[(k.min(self.now) as usize) & self.hist_mask];
-        (Self::hermite(p, |k| at(&self.hist_l, k)), Self::hermite(p, |k| at(&self.hist_r, k)))
+        let (i, f, last) = self.history_place(kept, p);
+        (self.read_channel(kept, i, f, last, 0), self.read_channel(kept, i, f, last, 1))
     }
 
-    /// The value between samples at `p`.
-    #[inline]
-    fn hermite(p: f64, at: impl Fn(i64) -> f32) -> f32 {
-        let fl = p.floor();
-        let i = fl as i64;
-        let f = (p - fl) as f32;
+    /// The left of one place and the right of another.
+    #[inline(always)]
+    fn read_history_apart(&self, kept: Option<(i64, i64)>, left: f64, right: f64) -> (f32, f32) {
+        let (i, f, last) = self.history_place(kept, left);
+        let l = self.read_channel(kept, i, f, last, 0);
+        let (i, f, last) = self.history_place(kept, right);
+        (l, self.read_channel(kept, i, f, last, 1))
+    }
 
-        let xm1 = at(i - 1);
-        let x0 = at(i);
-        let x1 = at(i + 1);
-        let x2 = at(i + 2);
+    /// `p` kept within the history, as a sample and how far it is to the next, and the last sample
+    /// there is to read.
+    #[inline(always)]
+    fn history_place(&self, kept: Option<(i64, i64)>, p: f64) -> (i64, f32, i64) {
+        let (first, last) = match kept {
+            Some((start, end)) => (start, end - 1),
+            None => (self.now - self.hist_mask as i64 + 8, self.now),
+        };
+        let p = p.clamp(first as f64, last as f64);
+        let fl = p.floor();
+        (fl as i64, (p - fl) as f32, last)
+    }
+
+    /// The value of one side `f` of the way from sample `i` to the next.
+    #[inline(always)]
+    fn read_channel(&self, kept: Option<(i64, i64)>, i: i64, f: f32, last: i64, ch: usize) -> f32 {
+        if let Some((start, _)) = kept {
+            return Self::hermite(f, |k| self.kept[(i + k).clamp(start, last) as usize & self.hist_mask][ch]);
+        }
+        let buf = if ch == 0 { &self.hist_l } else { &self.hist_r };
+        Self::hermite(f, |k| buf[(i + k).min(last) as usize & self.hist_mask])
+    }
+
+    /// The value `f` of the way from sample 0 to sample 1.
+    #[inline(always)]
+    fn hermite(f: f32, at: impl Fn(i64) -> f32) -> f32 {
+        let xm1 = at(-1);
+        let x0 = at(0);
+        let x1 = at(1);
+        let x2 = at(2);
         let c1 = 0.5 * (x1 - xm1);
         let c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
         let c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
         ((c3 * f + c2) * f + c1) * f + x0
+    }
+
+    /// A Hann window, `a` of the way through a grain: the square of a cosine, as a Taylor series
+    /// that is right to the last digit or so of an f32.
+    #[inline(always)]
+    fn grain_window(a: f32) -> f32 {
+        let y = PI * (a - 0.5);
+        let y2 = y * y;
+        let c = 1.0 + y2 * (-0.5 + y2 * (1.0 / 24.0 + y2 * (-1.0 / 720.0 + y2 * (1.0 / 40320.0 - y2 / 3628800.0))));
+        c * c
     }
 
     #[inline]
@@ -1148,21 +1179,23 @@ impl RollerRack {
                 }
                 l = 0.0;
                 rr = 0.0;
+                let per_sample = 1.0 / r.len;
                 for s in 0..2 {
                     if r.grain_age[s] >= r.len {
                         continue;
                     }
-                    let a = r.grain_age[s] / r.len;
+                    let a = r.grain_age[s] * per_sample;
                     let w = if r.k == 1 && a < 0.5 {
                         1.0
                     } else {
-                        (0.5 - 0.5 * (TWO_PI * a).cos()) as f32
+                        Self::grain_window(a as f32)
                     };
-                    let (gl, mut gr) = self.read_history(r.kept(), r.grain_pos[s] + r.grain_age[s]);
-                    if (r.grain_pos_r[s] - r.grain_pos[s]).abs() > 0.5 {
-                        let (_, gr2) = self.read_history(r.kept(), r.grain_pos_r[s] + r.grain_age[s]);
-                        gr = gr2;
-                    }
+                    let (left, right) = (r.grain_pos[s] + r.grain_age[s], r.grain_pos_r[s] + r.grain_age[s]);
+                    let (gl, gr) = if (right - left).abs() > 0.5 {
+                        self.read_history_apart(r.kept(), left, right)
+                    } else {
+                        self.read_history(r.kept(), left)
+                    };
                     l += gl * w;
                     rr += gr * w;
                     r.grain_age[s] += 1.0;

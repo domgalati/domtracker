@@ -587,7 +587,7 @@ The rest are the same effects you can [write into a phrase](#effects). `FILTER` 
 | `ECHO` | Throw the track into the echo; the tail rings on | Send | | `EHT` |
 | `REVERB` | Throw the track into the reverb; the tail rings on | Send | | `RVT` |
 
-Effects stack, on their own or over a bend, with one exception: the first seven, from `SHUFFLE` to `SILK`, all replay what the track just played, so only the last one pressed is heard. Let it go and the one before comes back. You can hold them as long as you like. `STRETCH` and `SILK` fall further behind the song as they go, and skip ahead by whole beats before they are 3 seconds late. On `COMB` and `RESONATE`, the ring setting `SONG` keeps whatever `CMF` or `RSD` has set.
+Effects stack, on their own or over a bend, with one exception: the first seven, from `SHUFFLE` to `SILK`, all replay what the track just played, so only the last one pressed is heard. Let it go and the one before comes back. You can hold them as long as you like. `FREEZE` plays on six tracks at most, because it works the TrimUI Brick hardest: to freeze another, end one first. `STRETCH` and `SILK` fall further behind the song as they go, and skip ahead by whole beats before they are 3 seconds late. On `COMB` and `RESONATE`, the ring setting `SONG` keeps whatever `CMF` or `RSD` has set.
 
 Letting go of an effect brings back whatever the phrase had set, and nothing in the phrase, not even `FXO`, can cut a live effect short.
 

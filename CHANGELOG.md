@@ -18,6 +18,7 @@
 - `Edit + D-pad` skips values that sound the same. On controls that choose from a list, such as FM patches, chords, wavetables, words and pulse duties, each press reaches the next choice. It works on `INST`, in phrases and tables, and on selected blocks, and goes by the last `SHP` and `HRM` since the note started. `SHP`, `WV2` and `WV3` stop at the last shape, and `TN1` to `FN3` at the end of their range.
 
 ### Fixed
+- `FREEZE` is less likely to make the sound drop out on the TrimUI Brick. It takes less work, and PERFORM plays it on six tracks at most.
 - `STU`, `RPT`, `RLS`, `FRZ`, `RND` and `DBL` go on repeating the same piece for as long as they're on, in phrases and on PERFORM. After about 3 seconds they used to stop, and play the track 3 seconds late. `AKA` and `SLK` now skip ahead by whole beats instead of doing the same.
 - Exporting while a song plays no longer shares one random number generator with it, for `MACROSYN` and `RINGS`.
 

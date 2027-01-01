@@ -4,7 +4,7 @@
 //! and plays a bent copy instead, so letting go lands exactly where the song would have been.
 
 use crate::fx::FxCmd;
-use crate::model::{Project, EMPTY_U8, PHRASE_STEPS, SONG_ROWS};
+use crate::model::{Project, EMPTY_U8, PHRASE_STEPS, SONG_ROWS, TRACK_COUNT};
 use crate::sequencer::{PlayMode, SeqEvent, TrackPlayhead};
 
 /// Steps of history kept per track, and so the longest possible loop.
@@ -162,6 +162,12 @@ pub struct FxMove {
 impl FxMove {
     pub const COUNT: usize = 22;
 
+    /// How many tracks can play this at once on PERFORM. `FREEZE` costs the TrimUI Brick the most,
+    /// and made the sound drop out on more than six.
+    pub fn most_tracks(&self) -> usize {
+        if self.cmd == FxCmd::Frz { 6 } else { TRACK_COUNT }
+    }
+
     const fn new(
         name: &'static str,
         cmd: FxCmd,
@@ -292,6 +298,11 @@ impl<T: Copy> Request<T> {
 
     pub fn regroup(&mut self, at: u64) {
         self.regroup_at = Some(at);
+    }
+
+    /// Whether the next `take` will return something, if nothing changes first.
+    pub fn is_set(&self) -> bool {
+        self.wanted.is_some() || self.tapped.is_some()
     }
 
     /// What to play for the step starting now.

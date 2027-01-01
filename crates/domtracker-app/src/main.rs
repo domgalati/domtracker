@@ -308,7 +308,12 @@ fn apply_ui_action(
             let tracks = |mask: u8| (0..TRACK_COUNT).filter(move |t| mask & (1 << t) != 0);
             match action {
                 UiAction::Bend { mask, bend } => tracks(mask).for_each(|t| seq.set_bend(t, bend)),
-                UiAction::LiveFx { mask, fx, on } => tracks(mask).for_each(|t| seq.set_fx(t, fx, on)),
+                UiAction::LiveFx { mask, fx, on } => {
+                    if tracks(mask).filter(|&t| !seq.set_fx(t, fx, on)).count() > 0 {
+                        let info = fx.info();
+                        ui.set_status(&format!("{} PLAYS ON {} TRACKS AT MOST", info.name, info.most_tracks()));
+                    }
+                }
                 _ => {}
             }
         }
@@ -966,7 +971,7 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
     for btn in [Button::Edit, Button::Left, Button::PadLeft] {
         match ui_prf.set_button(btn, true, &mut copy) {
             UiAction::Bend { mask, bend } => (0..TRACK_COUNT).filter(|t| mask & (1 << t) != 0).for_each(|t| live.sequencer.set_bend(t, bend)),
-            UiAction::LiveFx { mask, fx, on } => (0..TRACK_COUNT).filter(|t| mask & (1 << t) != 0).for_each(|t| live.sequencer.set_fx(t, fx, on)),
+            UiAction::LiveFx { mask, fx, on } => (0..TRACK_COUNT).filter(|t| mask & (1 << t) != 0).for_each(|t| _ = live.sequencer.set_fx(t, fx, on)),
             _ => {}
         }
     }

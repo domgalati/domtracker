@@ -467,6 +467,28 @@ mod tests {
     }
 
     #[test]
+    fn freeze_plays_on_six_tracks_at_most() {
+        let (mut p, mut seq) = perform_song();
+        for t in 0..TRACK_COUNT {
+            p.song[0][t] = 0;
+        }
+        seq.start_song(&p, 0, &mut Vec::new());
+        let freeze = |amount| FxMove::live(FxMove::index_of(FxCmd::Frz), amount, 0);
+        let frozen = |seq: &Sequencer| (0..TRACK_COUNT).filter(|&t| seq.playhead(t).fx[freeze(0).id as usize].is_some()).collect::<Vec<_>>();
+        let taken: Vec<bool> = (0..TRACK_COUNT).map(|t| seq.set_fx(t, freeze(1), true)).collect();
+        assert_eq!(taken, [true, true, true, true, true, true, false, false]);
+        run_steps(&mut seq, &p, 2);
+        assert_eq!(frozen(&seq), [0, 1, 2, 3, 4, 5]);
+        assert!(seq.set_fx(5, freeze(2), true), "one that's playing can still change");
+        assert!(seq.set_fx(7, freeze(1), false), "letting go is never refused");
+        assert!(seq.set_fx(2, freeze(1), false) && seq.set_fx(7, freeze(1), true), "its place is free at once");
+        run_steps(&mut seq, &p, 2);
+        assert_eq!(frozen(&seq), [0, 1, 3, 4, 5, 7]);
+        let gate = FxMove::live(FxMove::index_of(FxCmd::Gat), 1, 0);
+        assert!((0..TRACK_COUNT).all(|t| seq.set_fx(t, gate, true)), "the others have no limit");
+    }
+
+    #[test]
     fn live_effects_stack_and_each_ends_on_its_own() {
         let (mut p, mut seq) = perform_song();
         // Nothing of the song's own to come back to

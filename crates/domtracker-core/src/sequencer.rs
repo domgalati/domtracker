@@ -394,9 +394,15 @@ impl Sequencer {
     }
 
     /// Plays an effect over a track from the next step along with any others, or takes it off. The
-    /// song's own effects come back underneath. Ignored if the track isn't playing.
-    pub fn set_fx(&mut self, track: usize, fx: LiveFx, on: bool) {
+    /// song's own effects come back underneath. Ignored if the track isn't playing. Returns false if
+    /// as many other tracks as can play the effect already are.
+    pub fn set_fx(&mut self, track: usize, fx: LiveFx, on: bool) -> bool {
         if self.tracks[track].head.active {
+            let plays = |t: &usize| self.tracks[*t].head.active && self.perform[*t].fx[fx.id as usize].request.is_set();
+            let others = (0..TRACK_COUNT).filter(|&t| t != track).filter(plays).count();
+            if on && others >= fx.info().most_tracks() {
+                return false;
+            }
             let perf = &mut self.perform[track];
             let layer = &mut perf.fx[fx.id as usize];
             layer.request.set(on.then_some(fx));
@@ -405,6 +411,7 @@ impl Sequencer {
                 layer.press = perf.presses;
             }
         }
+        true
     }
 
     /// Ends every bend and live effect together on the next bar.
