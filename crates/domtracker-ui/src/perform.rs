@@ -43,20 +43,20 @@ impl Pad {
 /// The buttons the pads are on, in the order `BANKS` lists them.
 const KEYS: [Button; 4] = [Button::Edit, Button::Opt, Button::PadTop, Button::PadLeft];
 
+pub const BANK_COUNT: usize = 6;
+
 /// The pads, four at a time. Only one GLITCH effect is heard at once on a track, so most banks mix
 /// those with others that stack.
 #[rustfmt::skip]
-const BANKS: [(&str, [Pad; 4]); 8] = {
+const BANKS: [(&str, [Pad; 4]); BANK_COUNT] = {
     use Pad::*;
     [
         ("MAIN",   [Loop, Fx(FxCmd::Lps), Fx(FxCmd::Eht), Fx(FxCmd::Gat)]),
-        ("TAPE",   [Fx(FxCmd::Tps), Fx(FxCmd::Tpu), Fx(FxCmd::Rvt), Fx(FxCmd::Hps)]),
+        ("TAPE",   [Fx(FxCmd::Tps), Fx(FxCmd::Aka), Fx(FxCmd::Rvt), Fx(FxCmd::Slk)]),
         ("CHOP",   [Fx(FxCmd::Rnd), Fx(FxCmd::Stu), Fx(FxCmd::Pch), Fx(FxCmd::Skp)]),
         ("SPACE",  [Fx(FxCmd::Frz), Reverse, Fx(FxCmd::Det), Fx(FxCmd::Wob)]),
-        ("SPIN",   [Fx(FxCmd::Spn), Fx(FxCmd::Hlf), Fx(FxCmd::Jet), Fx(FxCmd::Cru)]),
         ("TUNE",   [Fx(FxCmd::Rsn), Fx(FxCmd::Cmb), Fx(FxCmd::Shf), Fx(FxCmd::Rpt)]),
-        ("DIRT",   [Fx(FxCmd::Drv), Fx(FxCmd::Pre), Fx(FxCmd::Rng), Fx(FxCmd::Dbl)]),
-        ("WARP",   [Fx(FxCmd::Aka), Fx(FxCmd::Slk), Fx(FxCmd::Rls), Loop]),
+        ("DIRT",   [Fx(FxCmd::Drv), Fx(FxCmd::Cru), Fx(FxCmd::Rng), Fx(FxCmd::Jet)]),
     ]
 };
 
@@ -495,6 +495,7 @@ mod tests {
     #[test]
     fn every_move_has_a_pad_and_fits_on_it() {
         let ids: Vec<usize> = BANKS.iter().flat_map(|b| b.1.map(Pad::id)).collect();
+        assert_eq!(ids.len(), MOVES, "a move is on two pads");
         for id in 0..MOVES {
             assert!(ids.contains(&id), "{} is on no pad", move_name(id));
             assert!(move_name(id).len() <= 9, "{}", move_name(id));

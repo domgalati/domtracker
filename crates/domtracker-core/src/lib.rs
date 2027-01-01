@@ -510,14 +510,14 @@ mod tests {
 
     #[test]
     fn live_filter_sweeps_restart_at_their_own_length_until_released() {
-        for (cmd, amount, steps) in [FxCmd::Lps, FxCmd::Hps]
+        for (cmd, shape, amount, steps) in [(FxCmd::Lps, 1), (FxCmd::Hps, 6)]
             .into_iter()
-            .flat_map(|cmd| [2, 4, 8, 16].into_iter().enumerate().map(move |(i, n)| (cmd, i, n)))
+            .flat_map(|(cmd, shape)| [2, 4, 8, 16].into_iter().enumerate().map(move |(i, n)| (cmd, shape, i, n)))
         {
             for bend in [None, Some(Bend::Loop(3))] {
                 let (p, mut seq) = perform_song();
                 seq.start_song(&p, 0, &mut Vec::new());
-                let fx = live_at(cmd, amount);
+                let fx = FxMove::live(FxMove::index_of(FxCmd::Lps), amount, shape);
                 seq.set_bend(0, bend);
                 seq.set_fx(0, fx, true);
                 let starts: Vec<usize> = (0..33)
@@ -532,6 +532,20 @@ mod tests {
                 assert_eq!(sweeps, [&(cmd, 0)], "{} {bend:?}", fx.amount());
             }
         }
+    }
+
+    #[test]
+    fn the_live_filter_swaps_lowpass_for_highpass_as_it_is_shaped() {
+        let (p, mut seq) = perform_song();
+        seq.start_song(&p, 0, &mut Vec::new());
+        let id = FxMove::index_of(FxCmd::Lps);
+        let sent = |seq: &mut Sequencer, shape| {
+            seq.set_fx(0, FxMove::live(id, 2, shape), true);
+            roller(seq, &p, 1)
+        };
+        assert_eq!(sent(&mut seq, 3), [(FxCmd::Lps, 0x6B)]);
+        assert_eq!(sent(&mut seq, 4), [(FxCmd::Lps, 0), (FxCmd::Hps, 0x3B)]);
+        assert_eq!(sent(&mut seq, 3), [(FxCmd::Lps, 0x6B), (FxCmd::Hps, 0)]);
     }
 
     #[test]

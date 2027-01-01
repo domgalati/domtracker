@@ -83,7 +83,10 @@ impl LiveFx {
     }
 
     pub fn cmd(self) -> FxCmd {
-        self.info().cmd
+        match self.info().upper {
+            Some((from, cmd)) if self.shape as usize >= from => cmd,
+            _ => self.info().cmd,
+        }
     }
 
     /// The main setting in musical terms, such as "1/16".
@@ -152,10 +155,12 @@ pub struct FxMove {
     pub shape_default: usize,
     /// The command that sets the shape, if it isn't a digit of `cmd`. Its value 0 leaves the song's.
     pub shape_cmd: Option<FxCmd>,
+    /// From this shape up, another command is played instead of `cmd`.
+    pub upper: Option<(usize, FxCmd)>,
 }
 
 impl FxMove {
-    pub const COUNT: usize = 29;
+    pub const COUNT: usize = 22;
 
     const fn new(
         name: &'static str,
@@ -163,11 +168,16 @@ impl FxMove {
         (amount_name, amounts, default): (&'static str, Values, usize),
         (shape_name, shapes, shape_default): (&'static str, Values, usize),
     ) -> Self {
-        Self { name, cmd, amount_name, amounts, default, shape_name, shapes, shape_default, shape_cmd: None }
+        Self { name, cmd, amount_name, amounts, default, shape_name, shapes, shape_default, shape_cmd: None, upper: None }
     }
 
     const fn shaped_by(mut self, cmd: FxCmd) -> Self {
         self.shape_cmd = Some(cmd);
+        self
+    }
+
+    const fn switching_at(mut self, shape: usize, cmd: FxCmd) -> Self {
+        self.upper = Some((shape, cmd));
         self
     }
 
@@ -185,37 +195,24 @@ impl FxMove {
                 ("1/256", 0x90), ("1/512", 0xB0), ("BUZZ", 0xD0)], 1),
             ("GATE", LOW, 7)),
         Self::new("TAPE STOP", FxCmd::Tps, ("TIME", TAPE_TIMES, 1), Self::NO_SHAPE),
-        Self::new("TAPE GO", FxCmd::Tpu, ("TIME", TAPE_TIMES, 1), Self::NO_SHAPE),
         Self::new("FREEZE", FxCmd::Frz,
             ("GRAIN", &[("TINY", 0x40), ("MID", 0x80), ("BIG", 0xF0)], 1),
             ("SCATTER", &[("OFF", 0x00), ("LOW", 0x04), ("MID", 0x08), ("HIGH", 0x0F)], 1)),
-        Self::new("SPINBACK", FxCmd::Spn, ("SPEED", HIGH, 3),
-            ("FADE", &[("1/2BT", 0x04), ("1 BT", 0x07), ("2 BT", 0x0B), ("4 BT", 0x0F)], 2)),
-        Self::new("HALF SPD", FxCmd::Hlf,
-            ("SPEED", &[("3/4", 0x00), ("1/2", 0x80), ("1/4", 0xF0)], 1), ("TONE", LOW, 1)),
-        Self::new("FAST LOOP", FxCmd::Dbl,
-            ("SPEED", &[("1.5X", 0x40), ("2X", 0x00), ("3X", 0x80), ("4X", 0xC0)], 1),
-            ("LENGTH", &[("1/16", 0x08), ("1/8", 0x04), ("1/4", 0x01), ("1/2", 0x0F)], 2)),
-        Self::new("REPEAT", FxCmd::Rpt,
+        Self::new("PITCH RPT", FxCmd::Rpt,
             ("DOWN/UP", &[("-7", 0x10), ("-5", 0x30), ("-3", 0x50), ("-2", 0x60), ("-1", 0x70), ("+1", 0x90),
                 ("+2", 0xA0), ("+3", 0xB0), ("+5", 0xD0), ("+7", 0xF0)], 6),
             ("LENGTH", &[("1/32", 0x06), ("1/16", 0x03), ("1/8", 0x00), ("1/4", 0x09), ("1/2", 0x0F)], 1)),
-        Self::new("SLOWDOWN", FxCmd::Rls, ("SLOWDOWN", HIGH, 3),
-            ("START", &[("1/128", 0x0F), ("1/64", 0x08), ("1/32", 0x01), ("1/16", 0x04)], 3)),
         Self::new("STRETCH", FxCmd::Aka, ("STRETCH", LOW, 3), ("GRAIN", HIGH, 4)),
         Self::new("SILK", FxCmd::Slk, ("STRETCH", HIGH, 3), ("FLANGE", LOW, 3)),
         // Change the tone
-        Self::new("PREAMP", FxCmd::Pre,
-            ("DRIVE", &[("1", 0x20), ("2", 0x40), ("3", 0x60), ("4", 0x80), ("5", 0xA0), ("6", 0xC0),
-                ("7", 0xE0), ("8", 0xFF)], 3), Self::NO_SHAPE),
         Self::new("DRIVE", FxCmd::Drv, ("GAIN", HIGH, 3), ("TONE", LOW, 2)),
         Self::new("CRUSH", FxCmd::Cru,
             ("BITS", &[("LOW", 0x60), ("MID", 0xA0), ("HIGH", 0xD0)], 1),
             ("RATE", &[("OFF", 0x00), ("LOW", 0x04), ("MID", 0x08), ("HIGH", 0x0C)], 2)),
-        Self::new("LP SWEEP", FxCmd::Lps, ("TIME", SWEEP_TIMES, 2),
-            ("DEPTH", &[("1", 0x40), ("2", 0x60), ("3", 0x80), ("4", 0xA0), ("5", 0xC0), ("6", 0xF0)], 4)),
-        Self::new("HP SWEEP", FxCmd::Hps, ("TIME", SWEEP_TIMES, 2),
-            ("DEPTH", &[("1", 0x00), ("2", 0x30), ("3", 0x60), ("4", 0x90), ("5", 0xC0), ("6", 0xF0)], 3)),
+        Self::new("FILTER", FxCmd::Lps, ("TIME", SWEEP_TIMES, 2),
+            ("LP/HP", &[("LP4", 0xF0), ("LP3", 0xC0), ("LP2", 0x90), ("LP1", 0x60),
+                ("HP1", 0x30), ("HP2", 0x60), ("HP3", 0x90), ("HP4", 0xC0)], 1))
+            .switching_at(4, FxCmd::Hps),
         Self::new("WOBBLE", FxCmd::Wob,
             ("RATE", &[("1/2", 0x10), ("1/4", 0x40), ("1/8", 0x70), ("1/16", 0xA0), ("1/32", 0xD0)], 2),
             ("RESONANCE", LOW, 4)),

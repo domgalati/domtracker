@@ -89,10 +89,10 @@ mod tests {
     fn roller_ram_budget_fits_512mb_handhelds_easily() {
         let engine = AudioEngine::new(44100);
         let bytes = engine.roller_mem_bytes();
-        // Must stay under 12 MB total for all 8 tracks combined!
+        // Two 3 s buffers a track: what was played, and what a repeating effect holds on to
         assert!(
-            bytes < 12 * 1024 * 1024,
-            "Roller racks used {} bytes (limit 12 MB)",
+            bytes < 20 * 1024 * 1024,
+            "Roller racks used {} bytes (limit 20 MB)",
             bytes
         );
     }

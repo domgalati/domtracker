@@ -988,7 +988,7 @@ mod tests {
 
         // Banks wrap, and put other moves under the same buttons
         tap(&mut ui, &mut p, &[Button::Left]);
-        assert_eq!(ui.perform.bank, 7);
+        assert_eq!(ui.perform.bank, crate::perform::BANK_COUNT - 1);
         tap(&mut ui, &mut p, &[Button::Right]);
         tap(&mut ui, &mut p, &[Button::Right]);
         assert_eq!((ui.perform.bank, ui.song_track), (1, 2));
@@ -1030,7 +1030,7 @@ mod tests {
         let mut p = create_demo_project(44100);
         for pad_hints in [true, false] {
             let mut ui = UiState { screen: Screen::Perform, pad_hints, ..Default::default() };
-            for bank in 0..8 {
+            for bank in 0..crate::perform::BANK_COUNT {
                 ui.perform.bank = bank;
                 for btn in [Button::Edit, Button::Opt, Button::PadTop, Button::PadLeft] {
                     ui.set_button(btn, true, &mut p);

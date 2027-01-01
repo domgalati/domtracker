@@ -19,7 +19,7 @@ If you've used a Dirtywave M8, LSDJ or Renoise, you'll feel at home. If you have
 ## What it can do
 
 ### Play your song like an instrument
-Every track has its own playhead, and on the **PERFORM** screen you can grab it. The four face buttons are pads: hold one to loop the last few steps, tighten that into a roll, run the pattern backwards or tape-stop the whole band, and hold several to stack them. There are 31 moves, and the D-pad shapes them as they play. Let go, and the track drops back in exactly where it would have been. Nothing you do there changes the song.
+Every track has its own playhead, and on the **PERFORM** screen you can grab it. The four face buttons are pads: hold one to loop the last few steps, tighten that into a roll, run the pattern backwards or tape-stop the whole band, and hold several to stack them. There are 24 moves, and the D-pad shapes them as they play. Let go, and the track drops back in exactly where it would have been. Nothing you do there changes the song.
 
 **LIVE** mode turns your song into a grid of clips. Launch one part or a whole row, and it comes in on the next bar.
 

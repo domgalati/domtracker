@@ -537,7 +537,7 @@ The four face buttons are pads. **Hold one to play its move from the next step, 
 
 | | With no pad held | While holding a pad |
 | --- | --- | --- |
-| **`Left/Right`** | Change bank: eight sets of four pads | Change its main setting, such as the length of `LOOP` or the rate of `GATE` |
+| **`Left/Right`** | Change bank: six sets of four pads | Change its main setting, such as the length of `LOOP` or the rate of `GATE` |
 | **`Up/Down`** | Choose a track | Change its second setting, if it has one |
 | **Tap `Audition`** | Add the track to a group, or remove it. Moves are then played on the whole group | Latch everything you're holding, so it keeps going hands-free |
 
@@ -551,38 +551,29 @@ The four face buttons are pads. **Hold one to play its move from the next step, 
 
 | Bank | `Edit` | `Opt` | Top | Left |
 | --- | --- | --- | --- | --- |
-| `MAIN` | `LOOP` | `LP SWEEP` | `ECHO` | `GATE` |
-| `TAPE` | `TAPE STOP` | `TAPE GO` | `REVERB` | `HP SWEEP` |
+| `MAIN` | `LOOP` | `FILTER` | `ECHO` | `GATE` |
+| `TAPE` | `TAPE STOP` | `STRETCH` | `REVERB` | `SILK` |
 | `CHOP` | `SHUFFLE` | `STUTTER` | `PAN CHOP` | `SKIP` |
 | `SPACE` | `FREEZE` | `REVERSE` | `DETUNE` | `WOBBLE` |
-| `SPIN` | `SPINBACK` | `HALF SPD` | `JET` | `CRUSH` |
-| `TUNE` | `RESONATE` | `COMB` | `PITCH` | `REPEAT` |
-| `DIRT` | `DRIVE` | `PREAMP` | `RING MOD` | `FAST LOOP` |
-| `WARP` | `STRETCH` | `SILK` | `SLOWDOWN` | `LOOP` |
+| `TUNE` | `RESONATE` | `COMB` | `PITCH` | `PITCH RPT` |
+| `DIRT` | `DRIVE` | `CRUSH` | `RING MOD` | `JET` |
 
 `LOOP` and `REVERSE` bend the playhead, so a track can have one of them at a time. `LOOP` repeats the last few steps, from 8 down to 1, then `1/2` and `1/4` of a step: turn it down while you hold it for a roll. `LOOP 1/2`, the 1/32 stutter, waits for the next 1/8 note and repeats the sound that lands there.
 
-The rest are the same effects you can [write into a phrase](#effects). `LP SWEEP` and `HP SWEEP` repeat only on PERFORM: in a phrase, each `LPS` or `HPS` moves the filter once and leaves it there.
+The rest are the same effects you can [write into a phrase](#effects). `FILTER` repeats only on PERFORM: in a phrase, each `LPS` or `HPS` moves the filter once and leaves it there.
 
 | Effect | What it does | `Left/Right` | `Up/Down` | Command |
 | --- | --- | --- | --- | --- |
 | `SHUFFLE` | Play recent slices in a random order | Slice length | How many slices back it reaches | `RND` |
 | `STUTTER` | Repeat the last moment, down to a buzz | Rate | How much of each repeat sounds | `STU` |
 | `TAPE STOP` | Slow to a stop, then stay silent | Time | | `TPS` |
-| `TAPE GO` | Spin up from a standstill | Time | | `TPU` |
 | `FREEZE` | Hold the sound as a cloud of grains | Grain size | Scatter | `FRZ` |
-| `SPINBACK` | Rewind, fading to silence | Speed | Fade time | `SPN` |
-| `HALF SPD` | Play slower and lower | Speed | Tone: higher is darker | `HLF` |
-| `FAST LOOP` | Loop a short piece, sped up | Speed | Length | `DBL` |
-| `REPEAT` | Repeat, moving up or down in pitch each time | Semitones each time | Length | `RPT` |
-| `SLOWDOWN` | A roll that gets slower | How much it slows | Length to start from | `RLS` |
+| `PITCH RPT` | Repeat, moving up or down in pitch each time | Semitones each time | Length | `RPT` |
 | `STRETCH` | Stretch time like an old Akai sampler | How far | Grain: higher is buzzier | `AKA` |
 | `SILK` | Smooth stretch with a flanger | How far | Flanger | `SLK` |
-| `PREAMP` | Push it into a hard-clipping preamp | Drive | | `PRE` |
 | `DRIVE` | Distortion at an even level | Gain | Tone: higher is darker | `DRV` |
 | `CRUSH` | Bitcrush | Bits lost | Sample rate lost | `CRU` |
-| `LP SWEEP` | Close a lowpass filter, then open it and start again | Time | How far it closes | `LPS` |
-| `HP SWEEP` | Thin the sound out with a highpass filter, then start again | Time | How far it goes | `HPS` |
+| `FILTER` | Sweep a filter, then start again | Time | `LP` closes a lowpass and `HP` thins the sound out with a highpass. `LP4` and `HP4` go furthest | `LPS`, `HPS` |
 | `WOBBLE` | Bandpass filter that moves with the beat | Rate | Resonance | `WOB` |
 | `COMB` | Ring at a note, like a plucked string or a metal tube. Changing the note slides to it | Note, `C-2` to `C-5` | How long it rings | `CMB`, `CMF` |
 | `RESONATE` | Set Mutable Instruments Rings ringing at a note | Note, `C-2` to `C-5` | How long it rings | `RSN`, `RSD` |
@@ -596,7 +587,7 @@ The rest are the same effects you can [write into a phrase](#effects). `LP SWEEP
 | `ECHO` | Throw the track into the echo; the tail rings on | Send | | `EHT` |
 | `REVERB` | Throw the track into the reverb; the tail rings on | Send | | `RVT` |
 
-Effects stack, on their own or over a bend, with one exception: the first twelve, from `SHUFFLE` to `SILK`, all replay what the track just played, so only the last one pressed is heard. Let it go and the one before comes back. On `COMB` and `RESONATE`, the ring setting `SONG` keeps whatever `CMF` or `RSD` has set.
+Effects stack, on their own or over a bend, with one exception: the first seven, from `SHUFFLE` to `SILK`, all replay what the track just played, so only the last one pressed is heard. Let it go and the one before comes back. You can hold them as long as you like. `STRETCH` and `SILK` fall further behind the song as they go, and skip ahead by whole beats before they are 3 seconds late. On `COMB` and `RESONATE`, the ring setting `SONG` keeps whatever `CMF` or `RSD` has set.
 
 Letting go of an effect brings back whatever the phrase had set, and nothing in the phrase, not even `FXO`, can cut a live effect short.
 

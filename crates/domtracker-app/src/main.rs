@@ -983,7 +983,7 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
     for btn in [Button::Opt, Button::Shift] {
         ui_prf.set_button(btn, false, &mut copy);
     }
-    for bank in 0..8 {
+    for bank in 0..domtracker_ui::perform::BANK_COUNT {
         ui_prf.perform.bank = bank;
         ui_prf.render(&mut fb, project, live.sequencer.mode, &live.playheads(), &live.track_peaks, &live.scope);
         write_ppm(&dir.join(format!("perform_bank{}.ppm", bank + 1)), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
