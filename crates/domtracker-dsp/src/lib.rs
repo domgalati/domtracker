@@ -1,5 +1,6 @@
 pub mod analog;
 pub mod chip;
+pub mod choices;
 pub mod components;
 pub mod engine;
 pub mod fx_bus;

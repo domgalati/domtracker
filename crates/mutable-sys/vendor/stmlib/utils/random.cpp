@@ -30,7 +30,6 @@
 
 namespace stmlib {
 
-/* static */
-uint32_t Random::rng_state_ = 0x21;
+// LGPT: its state is in the header
 
 }  // namespace stmlib

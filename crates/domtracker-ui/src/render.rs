@@ -1,9 +1,11 @@
 //! Direction B Renderer — Split Lookahead + Switchable Hardware Themes.
 
+use std::borrow::Cow;
+
 use mutable_sys::{plaits_model, MACRO_NAMES};
-use domtracker_core::fx::{FxCmd, FxSlot};
+use domtracker_core::fx::{FxCategory, FxCmd, FxSlot, OscParam};
 use domtracker_core::model::{
-    format_note, EnvShape, Instrument, InstrumentKind, Project, CHAIN_STEPS, EMPTY_U8,
+    format_note, EnvShape, Instrument, InstrumentKind, Osc, OscWave, Project, CHAIN_STEPS, EMPTY_U8,
     PHRASE_STEPS, SONG_ROWS, TABLE_STEPS, TRACK_COUNT,
 };
 use domtracker_core::sequencer::{PlayMode, TrackPlayhead};
@@ -72,6 +74,56 @@ fn draw_row_bg(
     }
     if is_cursor {
         fb.blend_rect(x, y, w, 10, t.accent, 38);
+    }
+}
+
+/// What an effect is called on this instrument, which is what `INST` calls the setting it changes.
+fn fx_name(cmd: FxCmd, inst: Option<&Instrument>) -> Cow<'static, str> {
+    let Some(inst) = inst else { return cmd.name().into() };
+    let control = |which: usize| match inst.kind {
+        InstrumentKind::Analog => Some(["WIDTH", "SUB"][which]),
+        InstrumentKind::Rings => Some(["STRUCT", "BRIGHT"][which]),
+        InstrumentKind::Chiptune => {
+            chip_params(inst.shape, inst.timbre, inst.color)[which].as_ref().map(|(name, _)| *name)
+        }
+        _ => None,
+    };
+    let name = match cmd {
+        FxCmd::Shp => match inst.kind {
+            InstrumentKind::Analog => Some("OSC 1 WAVE"),
+            InstrumentKind::Rings => Some("MODEL"),
+            InstrumentKind::Wavsynth => Some("WAVE"),
+            InstrumentKind::Chiptune => Some("CHANNEL"),
+            _ => None,
+        },
+        FxCmd::Tmb => control(0),
+        FxCmd::Clr => control(1),
+        FxCmd::Tsl | FxCmd::Csl => {
+            let name = control((cmd == FxCmd::Csl) as usize);
+            return name.map_or(cmd.name().into(), |n| format!("{n} SLIDE").into());
+        }
+        _ => None,
+    };
+    name.unwrap_or(cmd.name()).into()
+}
+
+/// What a value picks or sets, where the number alone doesn't say.
+fn fx_value(cmd: FxCmd, val: u8, inst: Option<&Instrument>) -> Option<String> {
+    if let Some((param, which)) = cmd.osc_param() {
+        let (mut oscs, mut fm) = (Osc::DEFAULT, [0; 2]);
+        param.apply(which, val, &mut oscs, &mut fm);
+        return match param {
+            OscParam::Wave => Some(oscs[which].wave.name().into()),
+            OscParam::Tune => Some(format!("{:+03}", oscs[which].tune)),
+            OscParam::Fine => Some(format!("{:+03}", oscs[which].fine)),
+            OscParam::Level | OscParam::Fm => None,
+        };
+    }
+    let inst = inst?;
+    match (cmd, inst.kind) {
+        (FxCmd::Shp, InstrumentKind::Analog) => Some(OscWave::from_index(val).name().into()),
+        (FxCmd::Hrm, InstrumentKind::Macrosynth) => plaits_model(inst.shape)?.choice(val).map(Into::into),
+        _ => None,
     }
 }
 
@@ -197,6 +249,8 @@ impl UiState {
             self.render_fx_picker(fb, project, &t);
         } else if self.kind_picker.is_some() {
             self.render_kind_picker(fb, project, &t);
+        } else if self.shape_picker.is_some() {
+            self.render_shape_picker(fb, project, &t);
         } else if self.map_visible() {
             self.render_map(fb, any_bent, &t);
         }
@@ -927,11 +981,7 @@ impl UiState {
         if self.phrase_col >= 3 {
             let fx = ph.rows[self.phrase_row].fx[(self.phrase_col - 3) / 2];
             let inst = self.resolve_phrase_instrument(project, self.phrase_id, self.phrase_row);
-            let choice = inst
-                .map(|id| &project.instruments[id as usize])
-                .filter(|i| fx.cmd == FxCmd::Hrm && i.kind == InstrumentKind::Macrosynth)
-                .and_then(|i| plaits_model(i.shape)?.choice(fx.val));
-            self.draw_fx_card(fb, fx, choice, 230, 134, t);
+            self.draw_fx_card(fb, fx, inst.map(|id| &project.instruments[id as usize]), 230, 134, t);
         } else {
             // Where this phrase sits in the song, and how to move from here
             let pos = format!("T{} CH{:02X}:{:X}", self.song_track + 1, self.chain_id, self.chain_row);
@@ -944,8 +994,7 @@ impl UiState {
     }
 
     /// Explains one FX slot: what it does and what its current value means. 13 characters wide.
-    /// `choice` is what the value picks by name, if it does.
-    fn draw_fx_card(&self, fb: &mut Framebuffer, fx: FxSlot, choice: Option<&str>, x: usize, y: usize, t: &Theme) {
+    fn draw_fx_card(&self, fb: &mut Framebuffer, fx: FxSlot, inst: Option<&Instrument>, x: usize, y: usize, t: &Theme) {
         if fx.is_empty() {
             fb.draw_str_px(x, y, "NO FX", t.dim, None);
             fb.draw_str_px(x, y + 14, &self.hint("HOLD {E} ON"), t.dim, None);
@@ -954,7 +1003,7 @@ impl UiState {
         }
         fb.draw_str_px(x, y, &format!("{} {:02X}", fx.cmd.code(), fx.val), t.pink, None);
         let mut ly = y + 12;
-        for line in wrap(fx.cmd.name(), 13).iter().take(3) {
+        for line in wrap(&fx_name(fx.cmd, inst), 13).iter().take(3) {
             fb.draw_str_px(x, ly, line, t.fg, None);
             ly += 9;
         }
@@ -965,7 +1014,7 @@ impl UiState {
             fb.draw_str_px(x, ly, &format!("X:{:X} {}", fx.val >> 4, xl), t.cyan, None);
             fb.draw_str_px(x, ly + 10, &format!("Y:{:X} {}", fx.val & 15, yl), t.cyan, None);
         } else {
-            match fx.cmd.note_name(fx.val).map(|note| format!("TUNED TO {note}")).or(choice.map(Into::into)) {
+            match fx.cmd.note_name(fx.val).map(|note| format!("TUNED TO {note}")).or_else(|| fx_value(fx.cmd, fx.val, inst)) {
                 Some(what) => fb.draw_str_px(x, ly, &what, t.cyan, None),
                 None => fb.draw_blocks(x, ly + 1, 13, fx.val as f32 / 255.0, 5, 5, t.cyan, t.border),
             }
@@ -1277,7 +1326,7 @@ impl UiState {
         fb.fill_rect(230, 114, 78, 1, t.border);
         if self.table_col >= 2 {
             let fx = tbl.rows[self.table_row].fx[(self.table_col - 2) / 2];
-            self.draw_fx_card(fb, fx, None, 230, 121, t);
+            self.draw_fx_card(fb, fx, self.fx_instrument(project, self.table_row), 230, 121, t);
         } else {
             fb.draw_str_px(230, 121, "SET THE TABLE", t.dim, None);
             fb.draw_str_px(230, 131, "ROW ON THE", t.dim, None);
@@ -1923,12 +1972,19 @@ impl UiState {
         fb.draw_rect_outline(x, Y, W, H, t.accent);
 
         // Group names: the open one between the two that Left and Right lead to
-        let group = pick.selected.category();
+        let kind = self.picker_inst_kind(project);
+        let inst = pick.resolved_inst.map(|id| &project.instruments[id as usize]);
+        let group = pick.selected.category_for(kind);
+        // The settings page goes by the instrument it's for
+        let title = match kind {
+            Some(k) if group == FxCategory::Inst && k != InstrumentKind::None => k.name(),
+            _ => group.name(),
+        };
         let groups = self.picker_groups(project);
         let n = groups.len();
         let gi = groups.iter().position(|&g| g == group).unwrap_or(0);
         let mid = x + W / 2;
-        fb.draw_str_px(mid - group.name().len() * 3, 30, group.name(), t.accent, None);
+        fb.draw_str_px(mid - title.len() * 3, 30, title, t.accent, None);
         if n > 1 {
             let prev = groups[(gi + n - 1) % n].name();
             let next = groups[(gi + 1) % n].name();
@@ -1944,7 +2000,17 @@ impl UiState {
 
         let cmds = self.picker_cmds(project, group);
         let spacing = if cmds.len() > 13 { 9 } else { 10 };
-        for (i, cmd) in cmds.into_iter().enumerate() {
+        // Without an instrument to go by there can be more than fit, so they scroll
+        const ROWS: usize = 14;
+        let at = cmds.iter().position(|&c| c == pick.selected).unwrap_or(0);
+        let top = at.saturating_sub(ROWS / 2).min(cmds.len().saturating_sub(ROWS));
+        if top > 0 {
+            fb.draw_str_px(x + W - 10, 49, "↑", t.dim, None);
+        }
+        if top + ROWS < cmds.len() {
+            fb.draw_str_px(x + W - 10, 49 + (ROWS - 1) * spacing, "↓", t.dim, None);
+        }
+        for (i, cmd) in cmds.into_iter().skip(top).take(ROWS).enumerate() {
             let y = 49 + i * spacing;
             let (code_col, name_col) = if cmd == pick.selected {
                 fb.fill_rect(x + 3, y - 1, W - 6, 9, t.accent);
@@ -1955,10 +2021,9 @@ impl UiState {
                 (t.cyan, t.fg)
             };
             fb.draw_str_px(x + 8, y, cmd.code(), code_col, None);
-            fb.draw_str_px(x + 32, y, cmd.name(), name_col, None);
+            fb.draw_str_px(x + 32, y, &fx_name(cmd, inst), name_col, None);
         }
 
-        let kind = self.picker_inst_kind(project);
         if let (Some(id), Some(InstrumentKind::None)) = (pick.resolved_inst, kind) {
             fb.draw_str_px(x + 8, 156, &format!("INSTRUMENT {id:02X} IS EMPTY."), t.dim, None);
             fb.draw_str_px(x + 8, 167, "MOST EFFECTS NEED ONE.", t.dim, None);
@@ -1983,7 +2048,7 @@ impl UiState {
             let label = if kept { "SET TO" } else { "STARTS AT" };
             fb.draw_str_px(x + 8, 188, label, t.dim, None);
             fb.draw_str_px(x + 14 + label.len() * 6, 188, &format!("{val:02X}"), t.accent, None);
-            if let Some(note) = cmd.note_name(val) {
+            if let Some(note) = cmd.note_name(val).or_else(|| fx_value(cmd, val, inst)) {
                 fb.draw_str_px(x + 32 + label.len() * 6, 188, &note, t.cyan, None);
             }
             if let Some(off) = cmd.off_val() {

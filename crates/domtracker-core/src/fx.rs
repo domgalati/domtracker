@@ -1,15 +1,18 @@
 //! Renoise-inspired + M8/LSDJ + Roller live glitch tracker effect commands.
 
-use crate::model::{format_note, InstrumentKind};
+use crate::model::{InstrumentKind, Osc, OscWave, format_note};
 
 /// The groups the effect picker shows, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FxCategory {
     Seq,
     Pitch,
-    Mix,
-    /// Controls that belong to one kind of instrument, plus its envelope.
-    Sound,
+    /// Changes that go on through a step, apart from pitch.
+    Slides,
+    /// The instrument's own settings, in the order `INST` has them.
+    Inst,
+    /// An Analog instrument's oscillators.
+    Oscs,
     /// Roller effects that replay what the track just played. Only one runs at a time.
     Glitch,
     /// Roller effects that change the tone.
@@ -18,12 +21,37 @@ pub enum FxCategory {
     Move,
 }
 
+/// The settings of an Analog instrument's oscillators that commands can change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OscParam {
+    Wave,
+    Level,
+    Tune,
+    Fine,
+    Fm,
+}
+
+impl OscParam {
+    /// Puts a command's value into a copy of the instrument's settings.
+    pub fn apply(self, which: usize, val: u8, oscs: &mut [Osc; 3], fm: &mut [u8; 2]) {
+        let centred = |most: i8| (val as i16 - 0x80).clamp(-(most as i16), most as i16) as i8;
+        match self {
+            OscParam::Wave => oscs[which].wave = OscWave::from_index(val),
+            OscParam::Level => oscs[which].level = val,
+            OscParam::Tune => oscs[which].tune = centred(Osc::MAX_TUNE),
+            OscParam::Fine => oscs[which].fine = centred(Osc::MAX_FINE),
+            OscParam::Fm => fm[which] = val,
+        }
+    }
+}
+
 impl FxCategory {
-    pub const ALL: [FxCategory; 7] = [
+    pub const ALL: [FxCategory; 8] = [
         FxCategory::Seq,
         FxCategory::Pitch,
-        FxCategory::Mix,
-        FxCategory::Sound,
+        FxCategory::Slides,
+        FxCategory::Inst,
+        FxCategory::Oscs,
         FxCategory::Glitch,
         FxCategory::Color,
         FxCategory::Move,
@@ -33,8 +61,9 @@ impl FxCategory {
         match self {
             FxCategory::Seq => "SEQ",
             FxCategory::Pitch => "PITCH",
-            FxCategory::Mix => "MIX",
-            FxCategory::Sound => "SOUND",
+            FxCategory::Slides => "SLIDES",
+            FxCategory::Inst => "INST",
+            FxCategory::Oscs => "OSCS",
             FxCategory::Glitch => "GLITCH",
             FxCategory::Color => "COLOR",
             FxCategory::Move => "MOVE",
@@ -89,6 +118,20 @@ pub enum FxCmd {
     Atk, // ATK xx: envelope attack override
     Dec, // DEC xx: envelope decay override
     Trg, // TRG xx: re-strike a Braids or Rings exciter without note reset
+    // --- Analog oscillators, whose first wave is SHP. See `osc_param` ---
+    Lv1, // LVn xx: level of oscillator n
+    Tn1, // TNn xx: its tuning in semitones (0x80 = 0)
+    Fn1, // FNn xx: its fine tuning in cents (0x80 = 0)
+    Fm1, // FMn xx: how far oscillator n+1 bends n
+    Wv2, // WVn xx: its wave
+    Lv2,
+    Tn2,
+    Fn2,
+    Fm2,
+    Wv3,
+    Lv3,
+    Tn3,
+    Fn3,
     // --- Roller Time / History-Buffer Glitch FX (per-track, latched; 00 = off) ---
     Stu, // STU xy: stutter x=div(1:1/4..5:1/64), y=gate/fade
     Rpt, // RPT xy: repeat, pitching by x-8 semitones each time, y=len (x=8: off)
@@ -144,32 +187,45 @@ impl FxCmd {
         FxCmd::Prt,
         FxCmd::Vib,
         FxCmd::Pit,
-        // Sampler & Breakbeat
+        // Slides
+        FxCmd::Vsl,
+        FxCmd::Trm,
+        FxCmd::Flt,
+        FxCmd::Tsl,
+        FxCmd::Csl,
+        // Instrument settings, as on INST
         FxCmd::Ofs,
         FxCmd::Slc,
         FxCmd::Rev,
         FxCmd::Bsy,
-        // Volume, Filter & Spatial
-        FxCmd::Vol,
-        FxCmd::Vsl,
-        FxCmd::Trm,
-        FxCmd::Pan,
-        FxCmd::Cut,
-        FxCmd::Res,
-        FxCmd::Flt,
-        FxCmd::Cho,
-        FxCmd::Dly,
-        FxCmd::Rvb,
-        // Synth / Braids
         FxCmd::Shp,
         FxCmd::Tmb,
         FxCmd::Clr,
         FxCmd::Hrm,
-        FxCmd::Tsl,
-        FxCmd::Csl,
         FxCmd::Atk,
         FxCmd::Dec,
+        FxCmd::Cut,
+        FxCmd::Res,
+        FxCmd::Vol,
+        FxCmd::Pan,
+        FxCmd::Cho,
+        FxCmd::Dly,
+        FxCmd::Rvb,
         FxCmd::Trg,
+        // Analog oscillators
+        FxCmd::Lv1,
+        FxCmd::Tn1,
+        FxCmd::Fn1,
+        FxCmd::Fm1,
+        FxCmd::Wv2,
+        FxCmd::Lv2,
+        FxCmd::Tn2,
+        FxCmd::Fn2,
+        FxCmd::Fm2,
+        FxCmd::Wv3,
+        FxCmd::Lv3,
+        FxCmd::Tn3,
+        FxCmd::Fn3,
         // Roller Time Glitch FX
         FxCmd::Stu,
         FxCmd::Rpt,
@@ -225,16 +281,11 @@ impl FxCmd {
             | FxCmd::Vib
             | FxCmd::Pit => FxCategory::Pitch,
 
-            FxCmd::Vol
-            | FxCmd::Vsl
+            FxCmd::Vsl
             | FxCmd::Trm
-            | FxCmd::Pan
-            | FxCmd::Cut
-            | FxCmd::Res
             | FxCmd::Flt
-            | FxCmd::Cho
-            | FxCmd::Dly
-            | FxCmd::Rvb => FxCategory::Mix,
+            | FxCmd::Tsl
+            | FxCmd::Csl => FxCategory::Slides,
 
             FxCmd::Ofs
             | FxCmd::Slc
@@ -244,11 +295,30 @@ impl FxCmd {
             | FxCmd::Tmb
             | FxCmd::Clr
             | FxCmd::Hrm
-            | FxCmd::Tsl
-            | FxCmd::Csl
             | FxCmd::Atk
             | FxCmd::Dec
-            | FxCmd::Trg => FxCategory::Sound,
+            | FxCmd::Cut
+            | FxCmd::Res
+            | FxCmd::Vol
+            | FxCmd::Pan
+            | FxCmd::Cho
+            | FxCmd::Dly
+            | FxCmd::Rvb
+            | FxCmd::Trg => FxCategory::Inst,
+
+            FxCmd::Lv1
+            | FxCmd::Tn1
+            | FxCmd::Fn1
+            | FxCmd::Fm1
+            | FxCmd::Wv2
+            | FxCmd::Lv2
+            | FxCmd::Tn2
+            | FxCmd::Fn2
+            | FxCmd::Fm2
+            | FxCmd::Wv3
+            | FxCmd::Lv3
+            | FxCmd::Tn3
+            | FxCmd::Fn3 => FxCategory::Oscs,
 
             FxCmd::Stu
             | FxCmd::Rpt
@@ -285,6 +355,34 @@ impl FxCmd {
             | FxCmd::Rvt
             | FxCmd::Fxo => FxCategory::Move,
         }
+    }
+
+    /// The group it's listed in for an instrument: an Analog's `SHP` is a setting of oscillator 1.
+    pub fn category_for(self, kind: Option<InstrumentKind>) -> FxCategory {
+        match self {
+            FxCmd::Shp if kind == Some(InstrumentKind::Analog) => FxCategory::Oscs,
+            _ => self.category(),
+        }
+    }
+
+    /// The oscillator setting it changes, and which one, from 0.
+    pub fn osc_param(self) -> Option<(OscParam, usize)> {
+        Some(match self {
+            FxCmd::Wv2 => (OscParam::Wave, 1),
+            FxCmd::Wv3 => (OscParam::Wave, 2),
+            FxCmd::Lv1 => (OscParam::Level, 0),
+            FxCmd::Lv2 => (OscParam::Level, 1),
+            FxCmd::Lv3 => (OscParam::Level, 2),
+            FxCmd::Tn1 => (OscParam::Tune, 0),
+            FxCmd::Tn2 => (OscParam::Tune, 1),
+            FxCmd::Tn3 => (OscParam::Tune, 2),
+            FxCmd::Fn1 => (OscParam::Fine, 0),
+            FxCmd::Fn2 => (OscParam::Fine, 1),
+            FxCmd::Fn3 => (OscParam::Fine, 2),
+            FxCmd::Fm1 => (OscParam::Fm, 0),
+            FxCmd::Fm2 => (OscParam::Fm, 1),
+            _ => return None,
+        })
     }
 
     pub fn in_category(cat: FxCategory) -> Vec<FxCmd> {
@@ -327,6 +425,9 @@ impl FxCmd {
                 }
             }
 
+            if self.osc_param().is_some() && kind != InstrumentKind::Analog {
+                return Err("ANALOG ONLY");
+            }
             match self {
                 // Sampler-only commands
                 FxCmd::Ofs | FxCmd::Slc | FxCmd::Rev | FxCmd::Bsy => {
@@ -389,6 +490,10 @@ impl FxCmd {
             FxCmd::Atk => 0x10,
             FxCmd::Dec => 0x60,
             FxCmd::Trg => 0x01,
+            FxCmd::Lv1 | FxCmd::Lv2 | FxCmd::Lv3 => 0xC0,
+            FxCmd::Tn1 | FxCmd::Tn2 | FxCmd::Tn3 | FxCmd::Fn1 | FxCmd::Fn2 | FxCmd::Fn3 => 0x80,
+            FxCmd::Wv2 | FxCmd::Wv3 => 0x00,
+            FxCmd::Fm1 | FxCmd::Fm2 => 0x40,
             // Roller defaults tuned to sound awesome immediately!
             FxCmd::Stu => 0x30,
             FxCmd::Rpt => 0xA3,
@@ -500,6 +605,19 @@ impl FxCmd {
             FxCmd::Atk => "ATK",
             FxCmd::Dec => "DEC",
             FxCmd::Trg => "TRG",
+            FxCmd::Lv1 => "LV1",
+            FxCmd::Tn1 => "TN1",
+            FxCmd::Fn1 => "FN1",
+            FxCmd::Fm1 => "FM1",
+            FxCmd::Wv2 => "WV2",
+            FxCmd::Lv2 => "LV2",
+            FxCmd::Tn2 => "TN2",
+            FxCmd::Fn2 => "FN2",
+            FxCmd::Fm2 => "FM2",
+            FxCmd::Wv3 => "WV3",
+            FxCmd::Lv3 => "LV3",
+            FxCmd::Tn3 => "TN3",
+            FxCmd::Fn3 => "FN3",
             FxCmd::Stu => "STU",
             FxCmd::Rpt => "RPT",
             FxCmd::Rls => "RLS",
@@ -575,6 +693,19 @@ impl FxCmd {
             FxCmd::Atk => "ATK XX: ENVELOPE ATTACK",
             FxCmd::Dec => "DEC XX: ENVELOPE DECAY",
             FxCmd::Trg => "TRG XX: RE-STRIKE EXCITER",
+            FxCmd::Lv1 => "LV1 XX: OSC 1 LEVEL",
+            FxCmd::Tn1 => "TN1 XX: OSC 1 SEMITONES (80=0)",
+            FxCmd::Fn1 => "FN1 XX: OSC 1 CENTS (80=0)",
+            FxCmd::Fm1 => "FM1 XX: OSC 2 BENDS OSC 1",
+            FxCmd::Wv2 => "WV2 XX: OSC 2 WAVE",
+            FxCmd::Lv2 => "LV2 XX: OSC 2 LEVEL",
+            FxCmd::Tn2 => "TN2 XX: OSC 2 SEMITONES (80=0)",
+            FxCmd::Fn2 => "FN2 XX: OSC 2 CENTS (80=0)",
+            FxCmd::Fm2 => "FM2 XX: OSC 3 BENDS OSC 2",
+            FxCmd::Wv3 => "WV3 XX: OSC 3 WAVE",
+            FxCmd::Lv3 => "LV3 XX: OSC 3 LEVEL",
+            FxCmd::Tn3 => "TN3 XX: OSC 3 SEMITONES (80=0)",
+            FxCmd::Fn3 => "FN3 XX: OSC 3 CENTS (80=0)",
             FxCmd::Stu => "STU XY: STUT X:1/2..1/2048 Y:GATE (00=OFF)",
             FxCmd::Rpt => "RPT XY: REPEAT PITCH X:DN/UP Y:LEN (80=OFF)",
             FxCmd::Rls => "RLS XY: ROLL SLOWER X:DECEL Y:LEN (00=OFF)",
@@ -651,6 +782,19 @@ impl FxCmd {
             FxCmd::Atk => "ATTACK",
             FxCmd::Dec => "DECAY",
             FxCmd::Trg => "STRIKE AGAIN",
+            FxCmd::Lv1 => "OSC 1 LEVEL",
+            FxCmd::Tn1 => "OSC 1 TUNE",
+            FxCmd::Fn1 => "OSC 1 FINE",
+            FxCmd::Fm1 => "FM 2>1",
+            FxCmd::Wv2 => "OSC 2 WAVE",
+            FxCmd::Lv2 => "OSC 2 LEVEL",
+            FxCmd::Tn2 => "OSC 2 TUNE",
+            FxCmd::Fn2 => "OSC 2 FINE",
+            FxCmd::Fm2 => "FM 3>2",
+            FxCmd::Wv3 => "OSC 3 WAVE",
+            FxCmd::Lv3 => "OSC 3 LEVEL",
+            FxCmd::Tn3 => "OSC 3 TUNE",
+            FxCmd::Fn3 => "OSC 3 FINE",
             FxCmd::Stu => "STUTTER",
             FxCmd::Rpt => "REPEAT PITCH",
             FxCmd::Rls => "ROLL SLOWER",
@@ -750,6 +894,13 @@ impl FxCmd {
             FxCmd::Hrm => "PLAITS MODELS: CHORD,\nFM PATCH OR CHARACTER",
             FxCmd::Atk | FxCmd::Dec => "HIGHER IS LONGER",
             FxCmd::Trg => "ANY VALUE WORKS",
+            FxCmd::Lv1 => "00 IS OFF",
+            FxCmd::Lv2 | FxCmd::Lv3 => "00 IS OFF, THOUGH ITS\nFM STILL WORKS",
+            FxCmd::Tn1 | FxCmd::Tn2 | FxCmd::Tn3 => "80 IS +00\nONE PER SEMITONE",
+            FxCmd::Fn1 | FxCmd::Fn2 | FxCmd::Fn3 => "80 IS +00\nONE PER CENT",
+            FxCmd::Wv2 | FxCmd::Wv3 => "00 SAW, 01 PULSE\n02 SINE, 03 NOISE",
+            FxCmd::Fm1 => "HOW FAR OSCILLATOR 2\nBENDS OSCILLATOR 1",
+            FxCmd::Fm2 => "HOW FAR OSCILLATOR 3\nBENDS OSCILLATOR 2",
             FxCmd::Tps | FxCmd::Tpu => "LENGTH IN 1/16 NOTES",
             FxCmd::Pre => "HIGHER IS DIRTIER",
             FxCmd::Cmb | FxCmd::Rsn => "THE NOTE IT RINGS AT\n0C IS AN OCTAVE",
@@ -766,9 +917,15 @@ impl FxCmd {
         (matches!(self, FxCmd::Cmb | FxCmd::Rsn) && val > 0).then(|| format_note(val.min(0x7F)))
     }
 
+    /// Whether its value counts semitones, one each.
+    pub fn by_octave(self) -> bool {
+        matches!(self, FxCmd::Cmb | FxCmd::Rsn | FxCmd::Tn1 | FxCmd::Tn2 | FxCmd::Tn3)
+    }
+
     /// `val` turned up or down by one step, or a coarse one: 10, or an octave where it's a note.
     pub fn step_val(self, val: u8, up: bool, coarse: bool) -> u8 {
-        let (octave, max) = if matches!(self, FxCmd::Cmb | FxCmd::Rsn) { (12, 0x7F) } else { (16, 0xFF) };
+        let octave = if self.by_octave() { 12 } else { 16 };
+        let max = if matches!(self, FxCmd::Cmb | FxCmd::Rsn) { 0x7F } else { 0xFF };
         let step = if coarse { octave } else { 1 };
         (val as i32 + if up { step } else { -step }).clamp(0, max) as u8
     }

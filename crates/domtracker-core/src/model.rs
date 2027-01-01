@@ -244,7 +244,7 @@ pub enum OscWave {
 }
 
 impl OscWave {
-    const ALL: [OscWave; 4] = [OscWave::Saw, OscWave::Pulse, OscWave::Sine, OscWave::Noise];
+    pub const ALL: [OscWave; 4] = [OscWave::Saw, OscWave::Pulse, OscWave::Sine, OscWave::Noise];
 
     pub fn name(self) -> &'static str {
         match self {

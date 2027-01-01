@@ -297,6 +297,9 @@ impl AudioEngine {
                 SeqEvent::SetTimbre { track, timbre } => self.voices[track].set_timbre(timbre),
                 SeqEvent::SetColor { track, color } => self.voices[track].set_color(color),
                 SeqEvent::SetHarmonic { track, harmonic } => self.voices[track].set_harmonic(harmonic),
+                SeqEvent::SetOsc { track, param, which, val } => {
+                    self.voices[track].set_osc(project, param, which, val)
+                }
                 SeqEvent::SetSends {
                     track,
                     chorus,

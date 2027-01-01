@@ -2,10 +2,12 @@
 //! With nothing held it shows `context_help` instead.
 
 use mutable_sys::plaits_model;
-use domtracker_core::model::{InstrumentKind, Project, EMPTY_U8, TRACK_COUNT};
+use domtracker_core::fx::FxCmd;
+use domtracker_dsp::choices::{list_len, Control};
+use domtracker_core::model::{Instrument, InstrumentKind, Project, EMPTY_U8, TRACK_COUNT};
 
 use crate::lab::LabRow;
-use crate::state::{InstPage, ProjectSubView, Screen, UiState};
+use crate::state::{fx_control, InstPage, ProjectSubView, Screen, UiState};
 
 const BY_16: &str = "←→:+-1  ↑↓:+-16";
 const BY_8: &str = "←→:+-1  ↑↓:+-8";
@@ -22,9 +24,19 @@ fn some(s: &str) -> Option<String> {
     Some(s.to_string())
 }
 
+/// For a control that chooses from a list. `COARSE` of them are in the help.
+const BY_CHOICE: &str = "←→:NEXT  ↑↓:+-4";
+
 /// How an effect's value changes, which goes by notes if it is one.
-fn by_fx(is_note: bool) -> &'static str {
-    if is_note { BY_NOTE } else { BY_16 }
+fn by_fx(cmd: FxCmd, inst: Option<&Instrument>) -> &'static str {
+    if cmd.by_octave() {
+        return BY_NOTE;
+    }
+    fx_control(cmd).zip(inst).map_or(BY_16, |(control, inst)| by_control(inst, control))
+}
+
+fn by_control(inst: &Instrument, control: Control) -> &'static str {
+    if list_len(inst, control).is_some() { BY_CHOICE } else { BY_16 }
 }
 
 impl UiState {
@@ -38,6 +50,13 @@ impl UiState {
         }
         if self.kind_picker.is_some() {
             return Some(("", "{D}:TYPE  RELEASE {E}:APPLY  {O}:CANCEL".to_string()));
+        }
+        if self.shape_picker.is_some() {
+            let move_by = match project.instruments[self.inst_id as usize].kind {
+                InstrumentKind::Macrosynth => "←→:GROUP  ↑↓:SHAPE",
+                _ => "{D}:SHAPE",
+            };
+            return Some(("", format!("{move_by}  {{A}}:HEAR  RELEASE {{E}}:OK  {{O}}:CANCEL")));
         }
         let h = self.held;
         // In the order that presses are handled
@@ -140,7 +159,7 @@ impl UiState {
                 3 | 5 | 7 => "{D}:EFFECT",
                 col @ (4 | 6 | 8) => {
                     let row = &project.phrases[self.phrase_id as usize].rows[self.phrase_row];
-                    by_fx(row.fx[(col - 3) / 2].cmd.note_name(60).is_some())
+                    by_fx(row.fx[(col - 3) / 2].cmd, self.fx_instrument(project, self.phrase_row))
                 }
                 _ => BY_16,
             }),
@@ -149,7 +168,7 @@ impl UiState {
                 2 | 4 | 6 => "{D}:EFFECT",
                 col @ (3 | 5 | 7) => {
                     let row = &project.tables[self.table_id as usize].rows[self.table_row];
-                    by_fx(row.fx[(col - 2) / 2].cmd.note_name(60).is_some())
+                    by_fx(row.fx[(col - 2) / 2].cmd, self.fx_instrument(project, self.table_row))
                 }
                 _ => BY_16,
             }),
@@ -183,8 +202,8 @@ impl UiState {
             InstPage::Loop(_) => return Some("{D}:CHANGE"),
             InstPage::Main => {}
         }
-        if self.inst_row == 0 {
-            return None; // its picker has its own
+        if self.inst_row == 0 || self.on_shape_row(project) {
+            return None; // their pickers have their own
         }
         let shared = Self::inst_shared_row(inst.kind);
         if self.inst_row >= shared {
@@ -195,9 +214,11 @@ impl UiState {
             // These open something instead
             (InstrumentKind::Sampler | InstrumentKind::Analog, 1) => None,
             (InstrumentKind::Sampler, 3) => Some(BY_16),
-            (InstrumentKind::Sampler, 4) | (InstrumentKind::Macrosynth, 1) => Some(BY_8),
-            (InstrumentKind::Sampler, _) | (_, 1) => Some("{D}:CHANGE"),
-            (InstrumentKind::Macrosynth, 4) => plaits_model(inst.shape).map(|_| BY_16),
+            (InstrumentKind::Sampler, 4) => Some(BY_8),
+            (InstrumentKind::Sampler, _) => Some("{D}:CHANGE"),
+            (InstrumentKind::Macrosynth, 4) => plaits_model(inst.shape).map(|_| by_control(inst, Control::Harmonic)),
+            (_, 2) => Some(by_control(inst, Control::Timbre)),
+            (_, 3) => Some(by_control(inst, Control::Color)),
             (InstrumentKind::Rings, 4 | 5) => Some(BY_16),
             (InstrumentKind::Rings, 6) | (InstrumentKind::Macrosynth, 5) | (_, 4) => Some("{D}:SEMITONE"),
             _ => Some(BY_16),

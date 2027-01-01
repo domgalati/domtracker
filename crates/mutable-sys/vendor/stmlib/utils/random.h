@@ -35,14 +35,14 @@ namespace stmlib {
 
 class Random {
  public:
-  static inline uint32_t state() { return rng_state_; }
+  static inline uint32_t state() { return rng_state(); }
 
   static inline void Seed(uint32_t seed) {
-    rng_state_ = seed;
+    rng_state() = seed;
   }
 
   static inline uint32_t GetWord() {
-    rng_state_ = rng_state_ * 1664525L + 1013904223L;
+    rng_state() = rng_state() * 1664525L + 1013904223L;
     return state();
   }
   
@@ -55,7 +55,11 @@ class Random {
   }
 
  private:
-  static uint32_t rng_state_;
+  // LGPT: one for each thread, as an export or a preview can run beside the audio
+  static inline uint32_t& rng_state() {
+    static thread_local uint32_t rng_state = 0x21;
+    return rng_state;
+  }
 
   DISALLOW_COPY_AND_ASSIGN(Random);
 };

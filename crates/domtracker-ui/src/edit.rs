@@ -9,7 +9,7 @@ use domtracker_core::model::{
     TABLE_STEPS, TRACK_COUNT,
 };
 
-use crate::state::{Button, InstPage, Screen, UiAction, UiState};
+use crate::state::{fx_control, step_fx, Button, InstPage, Screen, UiAction, UiState};
 
 const UNDO_LIMIT: usize = 64;
 /// How long Edit must be held to accept a dialog that discards work.
@@ -40,6 +40,14 @@ impl UiState {
             self.history.undo.push_back(before);
         }
         self.history.gesture_open = self.held.edit;
+    }
+
+    /// After a gesture that put everything back, so there's nothing to undo.
+    pub(crate) fn forget_gesture(&mut self, project: &Project) {
+        if self.history.gesture_open && self.history.undo.back().is_some_and(|p| p.same_content(project)) {
+            self.history.undo.pop_back();
+        }
+        self.end_gesture();
     }
 
     pub(crate) fn end_gesture(&mut self) {
@@ -364,7 +372,17 @@ impl UiState {
                     let next = n as i32 + sign * if coarse { 12 } else { 1 };
                     notes_at_end |= n < 128 && !(0..128).contains(&next);
                 }
-                changes.push((r, c, cell.adjusted(sign, coarse)));
+                let mut next = cell.adjusted(sign, coarse);
+                if let (Cell::FxVal(val), true) = (cell, c > 0) {
+                    if let Cell::FxCmd(cmd) = self.read_cell(project, r, c - 1) {
+                        // The ones that choose a sound go to the next one
+                        if fx_control(cmd).is_some() || cmd == FxCmd::Shp || cmd.osc_param().is_some() {
+                            let inst = self.fx_instrument(project, r);
+                            next = Cell::FxVal(step_fx(FxSlot::new(cmd, val), inst, sign > 0, coarse));
+                        }
+                    }
+                }
+                changes.push((r, c, next));
             }
         }
         if notes_at_end {
