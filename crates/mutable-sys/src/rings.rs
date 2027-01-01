@@ -42,8 +42,7 @@ pub struct Rings {
     ptr: NonNull<RingsVoice>,
 }
 
-// Each voice owns its state and only reads shared tables. The noise generator is shared with
-// Braids, where two threads at once can only make it more random.
+// Each voice owns its state and only reads shared tables. Each thread has its own noise generator.
 unsafe impl Send for Rings {}
 
 impl Rings {
