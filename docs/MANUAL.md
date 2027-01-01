@@ -533,7 +533,7 @@ Switching back to SONG interrupts nothing: each track finishes its chain, then p
 
 Every track has its own playhead that you can bend while the song plays, and effects you can play over it. The song keeps running silently underneath, so a track always comes home exactly on time, and nothing you do here edits the song.
 
-The four face buttons are pads. **Hold one to play its move from the next step, and let go to send the track home.** Hold several to stack them. The pads on screen sit where the buttons are.
+The four face buttons are pads. **Hold one to play its move from the next step, or [later](#start-pads-in-time), and let go to send the track home.** Hold several to stack them. The pads on screen sit where the buttons are.
 
 | | With no pad held | While holding a pad |
 | --- | --- | --- |
@@ -544,11 +544,26 @@ The four face buttons are pads. **Hold one to play its move from the next step, 
 * **The D-pad shapes the last pad you pressed.** The box at the bottom right names both settings. Each move remembers them.
 * **To set a pad without playing it**, hold `Shift` and press the pad, then use the D-pad while you hold the pad. It plays that way next time. A move that's already latched keeps its old settings until you press its pad again: hold it and tap `Audition` to latch the new ones.
 * **To end a latched move**, tap its pad with the same tracks chosen. Hold the pad instead to change its settings, then tap `Audition` to latch it again.
-* **`Audition` + a pad** latches it straight away.
+* **`Audition` + a pad** latches it, without having to hold it.
+* **`Shift` + tap `Audition`**: Change `QUANTIZE`, which sets when pads start. See [below](#start-pads-in-time).
 * **`Audition + Up`**: Group all eight tracks, or none.
 * **`Audition + Down`**: Regroup. Every bend and effect ends together on the next bar.
 * **`Audition + Left`** and **`Audition + Right`**: Mute or solo the track or group, as on `MIXER`.
 
+#### Start pads in time
+`QUANTIZE`, at the top left of the pads, sets when a move starts after you press its pad. Hold `Shift` and tap `Audition` to go through the choices:
+
+| `QUANTIZE` | A move starts on |
+| --- | --- |
+| `STEP` | The track's next step |
+| `1/8`, `1/4`, `1/2` | The next 1/8, 1/4 or 1/2 note |
+| `BAR` | The next bar, along with cells launched in LIVE mode |
+
+A pad blinks while it waits. Keep holding it, or latch it. If you let go early, it still plays one step when its time comes; `Audition + Down` calls it off.
+
+Only the start waits. Letting go, ending a latched move and changing a move's settings while it plays all happen on the next step. If you press `REVERSE` during a `LOOP`, or the other way around, the first goes on until the second takes over. DomTracker remembers `QUANTIZE` for every song.
+
+#### Banks and moves
 | Bank | `Edit` | `Opt` | Top | Left |
 | --- | --- | --- | --- | --- |
 | `MAIN` | `LOOP` | `FILTER` | `ECHO` | `GATE` |
@@ -692,7 +707,7 @@ You can keep working while it exports. Press `Edit` again to cancel. Exporting a
 * Hold `Edit` and press left or right on `FONT` to try all 12.
 * In `THEME VIEW`, hold `Edit` and press left or right on `PRESET` to try the 6 themes.
 * To make your own, choose a colour with `Up/Down` and red, green or blue with `Left/Right`, then change it with `Edit + D-Pad`. The last row puts the preset's colours back.
-* Your theme and font are remembered in `~/.config/domtracker/settings.txt` (or under `$XDG_CONFIG_HOME`), and in `%APPDATA%\domtracker` on Windows.
+* Your theme, font and `QUANTIZE` on PERFORM are remembered in `~/.config/domtracker/settings.txt` (or under `$XDG_CONFIG_HOME`), and in `%APPDATA%\domtracker` on Windows.
 
 ## Effects
 

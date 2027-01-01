@@ -125,7 +125,7 @@ impl UiState {
                 let phrase = project.chains[self.chain_id as usize].rows[self.chain_row].phrase;
                 (phrase != EMPTY_U8).then_some("{E}:CLONE")
             }
-            Screen::Perform => Some("PAD:SET VALUES"),
+            Screen::Perform => Some("PAD:SET  {A}:QUANTIZE"),
             Screen::Lab if self.lab.row == LabRow::Offset => Some("{E}:CUT HERE"),
             Screen::Lab if self.lab.row.on_second_page() => None,
             Screen::Lab => self.lab_sliced(project).then_some("{E}:SPLIT"),
@@ -137,7 +137,9 @@ impl UiState {
             Screen::Song | Screen::Chain | Screen::Phrase | Screen::Table => Some("{O}:BLOCK"),
             _ => None,
         };
-        join(&[Some(dirs), edit.map(Into::into), opt.map(Into::into), some(play)])
+        // No room for it beside the pads
+        let play = (self.screen != Screen::Perform).then(|| play.to_string());
+        join(&[Some(dirs), edit.map(Into::into), opt.map(Into::into), play])
     }
 
     fn alt_help(&self, project: &Project) -> Option<String> {

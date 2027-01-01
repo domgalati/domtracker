@@ -9,7 +9,7 @@ use domtracker_core::model::{
     Instrument, InstrumentKind, Jump, Project, CHAIN_STEPS, EMPTY_U8, INSTRUMENT_COUNT, NOTE_OFF, PHRASE_STEPS, PhraseRow,
     TABLE_STEPS, TRACK_COUNT,
 };
-use domtracker_core::perform::{Bend, LiveFx};
+use domtracker_core::perform::{Bend, LiveFx, Quantize};
 use domtracker_core::fx::OscParam;
 use domtracker_core::model::{Osc, OscWave};
 use domtracker_dsp::chip::chip_params;
@@ -273,10 +273,11 @@ pub enum UiAction {
     PreviewWav { path: PathBuf },
     LoadWav { instrument: u8, path: PathBuf },
     StopPreview,
-    /// Bend the tracks in `mask`, or with no `bend` send them home.
-    Bend { mask: u8, bend: Option<Bend> },
+    /// Bend the tracks in `mask`, or with no `bend` send them home. `start` is when a pad that was
+    /// just pressed comes in; without it, this changes or ends what was pressed before.
+    Bend { mask: u8, bend: Option<Bend>, start: Option<Quantize> },
     /// Play an effect over the tracks in `mask`, along with any others, or take it off.
-    LiveFx { mask: u8, fx: LiveFx, on: bool },
+    LiveFx { mask: u8, fx: LiveFx, on: bool, start: Option<Quantize> },
     /// End every bend and live effect on the next bar.
     Regroup,
     SaveProject,

@@ -870,12 +870,12 @@ mod tests {
         let mut ui = UiState { screen: Screen::Perform, ..Default::default() };
         // LOOP is on Edit and GATE on the left pad. The D-pad shapes whichever was pressed last
         let a = ui.set_button(Button::Edit, true, &mut p);
-        assert!(matches!(a, UiAction::Bend { mask: 1, bend: Some(Bend::Loop(4)) }));
+        assert!(matches!(a, UiAction::Bend { mask: 1, bend: Some(Bend::Loop(4)), .. }));
         let a = ui.set_button(Button::Left, true, &mut p);
-        assert!(matches!(a, UiAction::Bend { mask: 1, bend: Some(Bend::Loop(3)) }));
+        assert!(matches!(a, UiAction::Bend { mask: 1, bend: Some(Bend::Loop(3)), .. }));
         assert!(matches!(ui.set_button(Button::Up, true, &mut p), UiAction::None), "LOOP has one setting");
         let gate = |a: &UiAction| match *a {
-            UiAction::LiveFx { mask, fx, on } if fx.cmd() == FxCmd::Gat => Some((mask, fx.val(), on)),
+            UiAction::LiveFx { mask, fx, on, .. } if fx.cmd() == FxCmd::Gat => Some((mask, fx.val(), on)),
             _ => None,
         };
         assert_eq!(gate(&ui.set_button(Button::PadLeft, true, &mut p)), Some((1, 0x48, true)));
@@ -892,7 +892,7 @@ mod tests {
         ui.set_button(Button::Shift, false, &mut p);
         assert_eq!(ui.screen, Screen::Mixer);
         let a = ui.set_button(Button::Edit, false, &mut p);
-        assert!(matches!(a, UiAction::Bend { mask: 1, bend: None }));
+        assert!(matches!(a, UiAction::Bend { mask: 1, bend: None, .. }));
         ui.screen = Screen::Perform;
 
         // Alt latches everything held, and a latched pad ends with a tap. Its settings are kept
@@ -986,7 +986,7 @@ mod tests {
         tap(&mut ui, &mut p, &[Button::Alt]);
         assert_eq!((ui.song_track, ui.perform.group), (2, 0b101));
         let a = ui.set_button(Button::Edit, true, &mut p);
-        assert!(matches!(a, UiAction::Bend { mask: 0b101, bend: Some(_) }));
+        assert!(matches!(a, UiAction::Bend { mask: 0b101, bend: Some(_), .. }));
         ui.set_button(Button::Edit, false, &mut p);
 
         // Mutes and solos go by the group too, and make it all the same before switching it off
@@ -1012,7 +1012,7 @@ mod tests {
         tap(&mut ui, &mut p, &[Button::Right]);
         assert_eq!((ui.perform.bank, ui.song_track), (1, 2));
         let a = ui.set_button(Button::Edit, true, &mut p);
-        assert!(matches!(a, UiAction::LiveFx { mask: 0b100, fx, on: true } if fx.cmd() == FxCmd::Tps));
+        assert!(matches!(a, UiAction::LiveFx { mask: 0b100, fx, on: true, .. } if fx.cmd() == FxCmd::Tps));
         assert!(!ui.dirty);
     }
 
@@ -1042,6 +1042,36 @@ mod tests {
         assert_eq!(ui.resolve_button(Button::PadTop, false), Button::PadTop);
         assert_eq!(ui.resolve_button(Button::PadTop, true), Button::Alt);
         assert_eq!(ui.resolve_button(Button::Edit, true), Button::Edit);
+    }
+
+    #[test]
+    fn shift_and_a_tap_of_alt_choose_when_pads_start() {
+        use crate::state::UiAction;
+        use domtracker_core::perform::Quantize;
+        let mut p = create_demo_project(44100);
+        let mut ui = UiState { screen: Screen::Perform, ..Default::default() };
+        for expect in [Quantize::Eighth, Quantize::Quarter, Quantize::Half, Quantize::Bar, Quantize::Step, Quantize::Eighth] {
+            // Shift may be let go first
+            for (btn, down) in [(Button::Shift, true), (Button::Alt, true), (Button::Shift, false), (Button::Alt, false)] {
+                ui.set_button(btn, down, &mut p);
+            }
+            assert_eq!((ui.perform.quantize, ui.perform.group), (expect, 0));
+        }
+        // Only the press waits. Changing it and letting go don't
+        let start = |a: UiAction| match a {
+            UiAction::Bend { start, .. } | UiAction::LiveFx { start, .. } => start,
+            a => panic!("{a:?}"),
+        };
+        for btn in [Button::Edit, Button::PadLeft] {
+            assert_eq!(start(ui.set_button(btn, true, &mut p)), Some(Quantize::Eighth));
+            assert_eq!(start(ui.set_button(Button::Left, true, &mut p)), None);
+            assert_eq!(start(ui.set_button(btn, false, &mut p)), None);
+        }
+        // It's remembered
+        let mut later = UiState::default();
+        later.apply_settings(&ui.settings_text());
+        later.apply_settings("QUANTIZE NOPE");
+        assert_eq!(later.perform.quantize, Quantize::Eighth);
     }
 
     #[test]

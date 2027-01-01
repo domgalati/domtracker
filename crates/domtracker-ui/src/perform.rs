@@ -3,7 +3,7 @@
 
 use domtracker_core::fx::FxCmd;
 use domtracker_core::model::{Project, EMPTY_U8, PHRASE_STEPS, TRACK_COUNT};
-use domtracker_core::perform::{Bend, FxMove, LiveFx};
+use domtracker_core::perform::{Bend, FxMove, LiveFx, Quantize};
 use domtracker_core::sequencer::TrackPlayhead;
 
 use crate::framebuffer::{Framebuffer, Theme};
@@ -83,6 +83,10 @@ pub struct PerformState {
     pub held: Vec<HeldPad>,
     /// Alt is down and nothing else has been pressed since, so letting go will be a tap.
     pub alt_tap: bool,
+    /// Shift was down too, so that tap changes `quantize`.
+    quantize_tap: bool,
+    /// When a pad starts playing after it's pressed. Kept with the user's settings.
+    pub quantize: Quantize,
 }
 
 impl Default for PerformState {
@@ -92,7 +96,15 @@ impl Default for PerformState {
             REVERSE => [0, 0],
             _ => [FxMove::ALL[id - FIRST_FX].default, FxMove::ALL[id - FIRST_FX].shape_default],
         });
-        Self { bank: 0, settings, group: 0, held: Vec::new(), alt_tap: false }
+        Self {
+            bank: 0,
+            settings,
+            group: 0,
+            held: Vec::new(),
+            alt_tap: false,
+            quantize_tap: false,
+            quantize: Quantize::default(),
+        }
     }
 }
 
@@ -131,6 +143,15 @@ fn is_on(head: &TrackPlayhead, id: usize) -> bool {
     }
 }
 
+/// Whether a move has been pressed for a track but hasn't started yet.
+fn is_waiting(head: &TrackPlayhead, id: usize) -> bool {
+    match id {
+        LOOP => head.bend_waiting.is_some_and(|b| b != Bend::Reverse),
+        REVERSE => head.bend_waiting == Some(Bend::Reverse),
+        _ => head.fx_waiting[id - FIRST_FX],
+    }
+}
+
 impl PerformState {
     fn current(&self, id: usize) -> Move {
         let [amount, shape] = self.settings[id];
@@ -163,14 +184,23 @@ impl PerformState {
         *at != before
     }
 
-    /// The action that plays a pad, or takes it off again.
+    /// The action for a pad that was just pressed, which waits for `quantize`.
+    fn press(&self, pad: HeldPad) -> UiAction {
+        let mut action = self.play(pad, true);
+        if let UiAction::Bend { start, .. } | UiAction::LiveFx { start, .. } = &mut action {
+            *start = Some(self.quantize);
+        }
+        action
+    }
+
+    /// The action that changes how a pressed pad plays, or takes it off again.
     fn play(&self, pad: HeldPad, on: bool) -> UiAction {
         if pad.silent {
             return UiAction::None;
         }
         match self.current(pad.id) {
-            Move::Bend(bend) => UiAction::Bend { mask: pad.mask, bend: on.then_some(bend) },
-            Move::Fx(fx) => UiAction::LiveFx { mask: pad.mask, fx, on },
+            Move::Bend(bend) => UiAction::Bend { mask: pad.mask, bend: on.then_some(bend), start: None },
+            Move::Fx(fx) => UiAction::LiveFx { mask: pad.mask, fx, on, start: None },
         }
     }
 
@@ -228,9 +258,20 @@ impl UiState {
         Some(self.perform.play(pad, false))
     }
 
-    /// A tap of Alt adds the track to the group, or takes it out.
+    /// A tap of Alt adds the track to the group, or takes it out. With Shift, it changes when pads
+    /// start instead.
     pub(crate) fn perform_alt_release(&mut self) {
-        if std::mem::take(&mut self.perform.alt_tap) {
+        if !std::mem::take(&mut self.perform.alt_tap) {
+            return;
+        }
+        if self.perform.quantize_tap {
+            self.perform.quantize = self.perform.quantize.next();
+            self.set_status(match self.perform.quantize {
+                Quantize::Step => "PADS START ON THE NEXT STEP".to_string(),
+                Quantize::Bar => "PADS START ON THE NEXT BAR".to_string(),
+                q => format!("PADS START ON THE NEXT {} NOTE", q.name()),
+            });
+        } else {
             self.perform.group ^= 1 << self.song_track;
         }
     }
@@ -264,12 +305,13 @@ impl UiState {
             if pad.silent || !self.held.alt {
                 self.perform.held.push(pad);
             }
-            return Some(self.perform.play(pad, true));
+            return Some(self.perform.press(pad));
         }
         if btn == Button::Alt {
             // Forgetting what's held leaves it playing
             if self.perform.held.is_empty() {
                 self.perform.alt_tap = true;
+                self.perform.quantize_tap = self.held.shift;
             } else if self.perform.held.iter().any(|h| !h.silent) {
                 self.perform.held.retain(|h| h.silent);
                 self.set_status("LATCHED - TAP THE PAD TO END IT");
@@ -429,8 +471,16 @@ impl UiState {
         for (slot, pad) in pads.iter().enumerate() {
             let ((x, y), id) = (places[slot], pad.id());
             let pressed = self.perform.held.iter().find(|h| h.key == KEYS[slot]);
-            let held = pressed.is_some_and(|h| !h.silent);
-            let latched = heads.iter().enumerate().any(|(tr, h)| targets & (1 << tr) != 0 && is_on(h, id));
+            let on_any = |tracks: u8, is: fn(&TrackPlayhead, usize) -> bool| {
+                heads.iter().enumerate().any(|(tr, h)| tracks & (1 << tr) != 0 && is(h, id))
+            };
+            let latched = on_any(targets, is_on);
+            // Blinks until its time comes, like a queued cell on SONG
+            let held = if on_any(pressed.map_or(targets, |h| h.mask), is_waiting) {
+                self.blink_ms % 300 < 180
+            } else {
+                pressed.is_some_and(|h| !h.silent)
+            };
             fb.fill_rect(x, y, W, H, if held { t.accent } else { t.panel });
             fb.draw_rect_outline(x, y, W, H, if pressed.is_some() { t.accent } else if latched { t.cyan } else { t.border });
             let (key_col, name_col, set_col) =
@@ -444,6 +494,9 @@ impl UiState {
         let count = format!("BANK {}/{}", self.perform.bank + 1, BANKS.len());
         fb.draw_str_px(x + (W - count.len() * 6) / 2, y + 3, &count, t.dim, None);
         fb.draw_str_px(x + (W - bank.len() * 6) / 2, y + 13, bank, t.accent, None);
+        let (x, y) = place(0, 0);
+        fb.draw_str_px(x + 3, y + 3, "QUANTIZE", t.dim, None);
+        fb.draw_str_px(x + 3, y + 13, self.perform.quantize.name(), t.accent, None);
     }
 
     /// What the D-pad is doing to the pad being held, or what it's for when none is.

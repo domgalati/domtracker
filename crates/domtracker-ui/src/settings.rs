@@ -1,8 +1,9 @@
-//! Per-user settings (theme and font) as small readable text. File access lives in the app.
+//! Per-user settings (theme, font and PERFORM's quantize) as small readable text. File access lives in the app.
 
 use crate::font::FontId;
 use crate::framebuffer::{Color, Theme, ThemeId};
 use crate::state::UiState;
+use domtracker_core::perform::Quantize;
 
 /// The colours the theme editor can change, with their names in the settings file.
 fn editable(t: &mut Theme) -> [(&'static str, &mut Color); 7] {
@@ -24,6 +25,7 @@ impl UiState {
         for (name, c) in editable(&mut theme) {
             out.push_str(&format!("COLOR {name} {:02X}{:02X}{:02X}\n", c.0, c.1, c.2));
         }
+        out.push_str(&format!("QUANTIZE {}\n", self.perform.quantize.name()));
         if self.game_best > 0 {
             out.push_str(&format!("SIGNAL {}\n", self.game_best));
         }
@@ -45,6 +47,11 @@ impl UiState {
                 ["THEME", name] => {
                     if let Some(&id) = ThemeId::ALL.iter().find(|t| t.name() == name) {
                         self.set_theme_preset(id);
+                    }
+                }
+                ["QUANTIZE", name] => {
+                    if let Some(&q) = Quantize::ALL.iter().find(|q| q.name() == name) {
+                        self.perform.quantize = q;
                     }
                 }
                 ["SIGNAL", best] => self.game_best = best.parse().unwrap_or(0),

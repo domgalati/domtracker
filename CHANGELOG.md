@@ -9,6 +9,7 @@
 - The effect picker has a page for the step's instrument, with its settings in the order `INST` has them, and one more for the `ANALOG` oscillators. They replace `SOUND` and `MIX`, and what slides is together in `SLIDES`.
 - `HRM` sets `HARMONIC` from a phrase or table, so one instrument can play a chord progression. Older versions ignore it.
 - PERFORM has 13 more effects: `STUTTER`, `PITCH RPT`, `STRETCH`, `SILK`, `DRIVE`, `WOBBLE`, `RESONATE`, `RING MOD`, `DETUNE`, `PITCH`, `JET`, `PAN CHOP` and `SKIP`. `LP SWEEP` is now `FILTER`, which sweeps a highpass filter too. Effects now stack on a track, except those that replay what it just played.
+- PERFORM has `QUANTIZE`, which makes pads wait for the next 1/8, 1/4 or 1/2 note, or the next bar, before they start. Hold `Shift` and tap `Audition` to change it. A pad blinks while it waits. Letting go still ends a move on the next step.
 
 ### Controls
 - PERFORM is played on four pads: `A`, `B`, `X` and `Y`, or `Z`, `X`, `C` and `V` on a keyboard. Hold one to play it, or several to stack them, and shape the last one with the D-pad: most effects have two settings. With nothing held, the D-pad picks the track and one of six banks. Hold `Shift` as you press a pad to change its settings without playing it. `Audition` latches what you're holding, and tapping the pad ends it. `Audition` with the D-pad groups every track, regroups, mutes or solos. Each track shows everything playing on it.

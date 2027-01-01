@@ -13,6 +13,52 @@ pub const TRAIL_LEN: usize = 16;
 /// Sequencer ticks in a 4-beat bar.
 pub const TICKS_PER_BAR: u64 = 96;
 
+/// When a move pressed on PERFORM starts. Letting one go always ends it on the next step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Quantize {
+    /// The track's next step.
+    #[default]
+    Step,
+    Eighth,
+    Quarter,
+    Half,
+    Bar,
+}
+
+impl Quantize {
+    pub const ALL: [Quantize; 5] =
+        [Quantize::Step, Quantize::Eighth, Quantize::Quarter, Quantize::Half, Quantize::Bar];
+
+    /// Also how it's written in the settings file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Quantize::Step => "STEP",
+            Quantize::Eighth => "1/8",
+            Quantize::Quarter => "1/4",
+            Quantize::Half => "1/2",
+            Quantize::Bar => "BAR",
+        }
+    }
+
+    /// The next one, going around from the last to the first.
+    pub fn next(self) -> Self {
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
+    }
+
+    /// The first tick that a move pressed at `now` may start on. Moves only ever start on a step, so
+    /// with a groove that has none there, it's the first step after it.
+    pub(crate) fn start_after(self, now: u64) -> u64 {
+        let every = match self {
+            Quantize::Step => return now,
+            Quantize::Eighth => TICKS_PER_BAR / 8,
+            Quantize::Quarter => TICKS_PER_BAR / 4,
+            Quantize::Half => TICKS_PER_BAR / 2,
+            Quantize::Bar => TICKS_PER_BAR,
+        };
+        (now / every + 1) * every
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bend {
     /// Repeat the last N steps that were played.
@@ -267,28 +313,60 @@ impl FxMove {
     }
 }
 
-/// What the player has asked one track to do. It is picked up on the track's next step.
+/// Something a `Request` can ask for.
+pub(crate) trait Playable: Copy {
+    /// Whether going from `self` to `other` only changes a setting, which never waits.
+    fn same_move(self, other: Self) -> bool;
+}
+
+impl Playable for Bend {
+    fn same_move(self, other: Self) -> bool {
+        (self == Bend::Reverse) == (other == Bend::Reverse)
+    }
+}
+
+impl Playable for LiveFx {
+    fn same_move(self, other: Self) -> bool {
+        self.id == other.id
+    }
+}
+
+/// What the player has asked one track to do. It is picked up on the track's next step, or on the
+/// first one from `start_at` if it isn't playing yet.
 #[derive(Debug, Clone)]
 pub(crate) struct Request<T> {
     pub wanted: Option<T>,
     /// Set on every press so that even a tap shorter than one step is heard.
     tapped: Option<T>,
     regroup_at: Option<u64>,
+    start_at: u64,
 }
 
 impl<T> Default for Request<T> {
     fn default() -> Self {
-        Self { wanted: None, tapped: None, regroup_at: None }
+        Self { wanted: None, tapped: None, regroup_at: None, start_at: 0 }
     }
 }
 
-impl<T: Copy> Request<T> {
+impl<T: Playable> Request<T> {
     pub fn set(&mut self, wanted: Option<T>) {
         self.wanted = wanted;
         if wanted.is_some() {
             self.tapped = wanted;
             self.regroup_at = None;
         }
+    }
+
+    /// Like `set`, but it waits for the tick `at` to start.
+    pub fn start(&mut self, wanted: T, at: u64) {
+        self.set(Some(wanted));
+        self.start_at = at;
+    }
+
+    /// What is waiting for its time to start, if anything is. `current` is what's playing.
+    pub fn waiting(&self, now: u64, current: Option<T>) -> Option<T> {
+        let next = self.tapped.or(self.wanted)?;
+        (now < self.start_at && !current.is_some_and(|c| c.same_move(next))).then_some(next)
     }
 
     /// Puts off something `take` returned until a later step, even if it's let go before then.
@@ -305,10 +383,14 @@ impl<T: Copy> Request<T> {
         self.wanted.is_some() || self.tapped.is_some()
     }
 
-    /// What to play for the step starting now.
-    pub fn take(&mut self, track_active: bool, now: u64) -> Option<T> {
+    /// What to play for the step starting now, after `current`.
+    pub fn take(&mut self, track_active: bool, now: u64, current: Option<T>) -> Option<T> {
         if !track_active || self.regroup_at.is_some_and(|at| now >= at) {
             *self = Self::default();
+        }
+        if self.waiting(now, current).is_some() {
+            // What's playing goes on until then, unless everything has been let go
+            return self.wanted.and(current);
         }
         self.tapped.take().or(self.wanted)
     }

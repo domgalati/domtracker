@@ -292,7 +292,7 @@ mod tests {
     }
 
     use super::model::TRACK_COUNT;
-    use super::perform::{Bend, FxMove, LiveFx, StepPos};
+    use super::perform::{Bend, FxMove, LiveFx, Quantize, StepPos};
 
     const FRAMES_PER_TICK: usize = 1000;
 
@@ -723,6 +723,81 @@ mod tests {
         seq.set_bend(0, Some(Bend::Reverse));
         seq.stop(&mut Vec::new());
         assert_eq!(seq.playhead(0).bend, None);
+    }
+
+    #[test]
+    fn moves_wait_for_the_quantize_to_start_but_not_to_change_or_end() {
+        let gate = |amount| FxMove::live(FxMove::index_of(FxCmd::Gat), amount, 0);
+        let g = gate(0).id as usize;
+        // Pressed on row 5, the first step each one starts on
+        for (quantize, starts) in Quantize::ALL.into_iter().zip([6, 6, 8, 8, 16]) {
+            let (p, mut seq) = perform_song();
+            seq.start_song(&p, 0, &mut Vec::new());
+            run_steps(&mut seq, &p, 5);
+            seq.start_bend(0, Bend::Loop(2), quantize);
+            assert!(seq.start_fx(0, gate(0), quantize));
+            for step in 6..starts {
+                run_steps(&mut seq, &p, 1);
+                let h = seq.playhead(0);
+                assert_eq!((h.bend, h.fx[g]), (None, None), "{quantize:?} on step {step}");
+                assert_eq!((h.bend_waiting, h.fx_waiting[g]), (Some(Bend::Loop(2)), true));
+            }
+            // Changed while it waits, it still waits
+            seq.set_bend(0, Some(Bend::Loop(3)));
+            run_steps(&mut seq, &p, 1);
+            let h = seq.playhead(0);
+            assert_eq!((h.bend, h.fx[g]), (Some(Bend::Loop(3)), Some(gate(0))), "{quantize:?}");
+            assert_eq!((h.bend_waiting, h.fx_waiting[g]), (None, false));
+            // Once it plays, changing it is immediate, even by pressing it again. So is letting go
+            seq.start_bend(0, Bend::Loop(1), quantize);
+            seq.start_fx(0, gate(1), quantize);
+            run_steps(&mut seq, &p, 1);
+            let h = seq.playhead(0);
+            assert_eq!((h.bend, h.fx[g]), (Some(Bend::Loop(1)), Some(gate(1))), "{quantize:?}");
+            seq.set_bend(0, None);
+            seq.set_fx(0, gate(1), false);
+            run_steps(&mut seq, &p, 1);
+            let h = seq.playhead(0);
+            assert_eq!((h.bend, h.fx[g]), (None, None), "{quantize:?}");
+        }
+    }
+
+    #[test]
+    fn a_quantized_tap_plays_one_step_and_regroup_calls_it_off() {
+        for regroup in [false, true] {
+            let (p, mut seq) = perform_song();
+            seq.start_song(&p, 0, &mut Vec::new());
+            run_steps(&mut seq, &p, 6);
+            seq.start_bend(0, Bend::Reverse, Quantize::Bar);
+            seq.set_bend(0, None);
+            if regroup {
+                seq.regroup();
+            }
+            run_steps(&mut seq, &p, 9);
+            assert_eq!(seq.playhead(0).bend, None);
+            run_steps(&mut seq, &p, 1);
+            assert_eq!(seq.playhead(0).bend, (!regroup).then_some(Bend::Reverse));
+            run_steps(&mut seq, &p, 1);
+            assert_eq!(seq.playhead(0).bend, None);
+        }
+    }
+
+    #[test]
+    fn a_bend_goes_on_until_a_quantized_one_takes_over() {
+        let (p, mut seq) = perform_song();
+        seq.start_song(&p, 0, &mut Vec::new());
+        run_steps(&mut seq, &p, 5);
+        seq.set_bend(0, Some(Bend::Loop(2)));
+        run_steps(&mut seq, &p, 1);
+        seq.start_bend(0, Bend::Reverse, Quantize::Bar);
+        run_steps(&mut seq, &p, 9); // the last step of the bar
+        assert_eq!(seq.playhead(0).bend, Some(Bend::Loop(2)));
+        run_steps(&mut seq, &p, 1);
+        assert_eq!(seq.playhead(0).bend, Some(Bend::Reverse));
+        // With REVERSE let go, a LOOP that's still held is back at once
+        seq.set_bend(0, Some(Bend::Loop(2)));
+        run_steps(&mut seq, &p, 1);
+        assert_eq!(seq.playhead(0).bend, Some(Bend::Loop(2)));
     }
 
     #[test]

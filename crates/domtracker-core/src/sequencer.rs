@@ -5,7 +5,7 @@ use crate::model::{
     InstrumentKind, Jump, Project, CHAIN_STEPS, EMPTY_U8, FX_COLS, NOTE_OFF, PHRASE_STEPS, SONG_ROWS, TABLE_STEPS,
     TRACK_COUNT,
 };
-use crate::perform::{Bend, FxMove, LiveFx, Overlay, Request, Sounding, StepPos, TICKS_PER_BAR, TRAIL_LEN};
+use crate::perform::{Bend, FxMove, LiveFx, Overlay, Quantize, Request, Sounding, StepPos, TICKS_PER_BAR, TRAIL_LEN};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlayMode {
@@ -143,6 +143,10 @@ pub struct TrackPlayhead {
     pub bend: Option<Bend>,
     /// The effects PERFORM is playing over this track right now, in the order of `FxMove::ALL`.
     pub fx: [Option<LiveFx>; FxMove::COUNT],
+    /// The bend waiting for its time to start, if one is.
+    pub bend_waiting: Option<Bend>,
+    /// Which effects are waiting for their time to start, in the order of `FxMove::ALL`.
+    pub fx_waiting: [bool; FxMove::COUNT],
     /// Where the track would be without the bend. Same as the playhead when it isn't bent.
     pub ghost: StepPos,
     /// Song row whose cell takes over this track on the next bar. An empty cell stops it,
@@ -378,6 +382,9 @@ impl Sequencer {
             head.bend = Some(b.bend);
         }
         head.fx = std::array::from_fn(|i| perf.fx[i].on);
+        head.bend_waiting = perf.bend_request.waiting(self.global_tick, head.bend);
+        head.fx_waiting =
+            std::array::from_fn(|i| perf.fx[i].request.waiting(self.global_tick, perf.fx[i].on).is_some());
         head.queued = self.launches[track].map(|l| l.song_row);
         head
     }
@@ -390,6 +397,13 @@ impl Sequencer {
     pub fn set_bend(&mut self, track: usize, bend: Option<Bend>) {
         if self.tracks[track].head.active {
             self.perform[track].bend_request.set(bend);
+        }
+    }
+
+    /// Like `set_bend`, but a bend that isn't playing yet waits for its time to start.
+    pub fn start_bend(&mut self, track: usize, bend: Bend, quantize: Quantize) {
+        if self.tracks[track].head.active {
+            self.perform[track].bend_request.start(bend, quantize.start_after(self.global_tick));
         }
     }
 
@@ -412,6 +426,16 @@ impl Sequencer {
             }
         }
         true
+    }
+
+    /// Like `set_fx`, but an effect that isn't playing yet waits for its time to start.
+    pub fn start_fx(&mut self, track: usize, fx: LiveFx, quantize: Quantize) -> bool {
+        let fits = self.set_fx(track, fx, true);
+        if fits && self.tracks[track].head.active {
+            let request = &mut self.perform[track].fx[fx.id as usize].request;
+            request.start(fx, quantize.start_after(self.global_tick));
+        }
+        fits
     }
 
     /// Ends every bend and live effect together on the next bar.
@@ -638,7 +662,7 @@ impl Sequencer {
         let tr = &self.tracks[t];
         let perf = &mut self.perform[t];
         let current = perf.bent.as_ref().map(|b| b.bend);
-        let mut wanted = perf.bend_request.take(tr.head.active, self.global_tick);
+        let mut wanted = perf.bend_request.take(tr.head.active, self.global_tick, current);
         if let Some(bend) = wanted.filter(|&b| b.starts_on_eighth() && wanted != current) {
             if !tr.head.phrase_row.is_multiple_of(2) {
                 perf.bend_request.postpone(bend);
@@ -694,7 +718,7 @@ impl Sequencer {
         let mut over = Overlay::of_roll(perf.bent.as_ref().and_then(|b| b.bend.stutter()));
         let mut latest_time = 0;
         for layer in &mut perf.fx {
-            let on = layer.request.take(self.tracks[t].head.active, self.global_tick);
+            let on = layer.request.take(self.tracks[t].head.active, self.global_tick, layer.on);
             if on != layer.on {
                 layer.on = on;
                 layer.start = self.global_tick;
