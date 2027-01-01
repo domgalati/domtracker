@@ -67,7 +67,12 @@ class ChordBank {
       }
       sorted_ratios_[i] = r;
     }
-    std::sort(&sorted_ratios_[0], &sorted_ratios_[kChordNumNotes]);
+    // DomTracker: not std::sort, which needs the C++ library on a Mac
+    for (int i = 1; i < kChordNumNotes; ++i) {
+      for (int j = i; j > 0 && sorted_ratios_[j] < sorted_ratios_[j - 1]; --j) {
+        std::swap(sorted_ratios_[j], sorted_ratios_[j - 1]);
+      }
+    }
   }
   
   inline void set_chord(float parameter) {
