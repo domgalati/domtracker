@@ -84,6 +84,11 @@ impl Model {
         }
     }
 
+    /// How many patches or chords there are, for the models that choose one.
+    pub fn choice_count(self) -> Option<usize> {
+        self.choices().map(<[_]>::len)
+    }
+
     /// The patch or chord that `harmonics` chooses, from 0 to 255.
     pub fn choice(self, harmonics: u8) -> Option<&'static str> {
         self.choices().map(|list| list[harmonics as usize * list.len() / 256])
@@ -117,8 +122,7 @@ pub struct Plaits {
     model: Model,
 }
 
-// Each voice owns its state and only reads shared tables, apart from the noise generator, which
-// two threads at once can only make more random.
+// Each voice owns its state and only reads shared tables. Each thread has its own noise generator.
 unsafe impl Send for Plaits {}
 
 impl Plaits {

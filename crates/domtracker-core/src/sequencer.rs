@@ -1,6 +1,6 @@
 //! Sample-accurate LSDJ/M8/Renoise tracker sequencer engine.
 
-use crate::fx::{FxCmd, FxSlot};
+use crate::fx::{FxCmd, FxSlot, OscParam};
 use crate::model::{
     InstrumentKind, Jump, Project, CHAIN_STEPS, EMPTY_U8, FX_COLS, NOTE_OFF, PHRASE_STEPS, SONG_ROWS, TABLE_STEPS,
     TRACK_COUNT,
@@ -89,6 +89,13 @@ pub enum SeqEvent {
     SetHarmonic {
         track: usize,
         harmonic: f32,
+    },
+    /// Changes an Analog oscillator
+    SetOsc {
+        track: usize,
+        param: OscParam,
+        which: usize,
+        val: u8,
     },
     SetSends {
         track: usize,
@@ -1232,6 +1239,10 @@ impl Sequencer {
             }
             FxCmd::Hrm => {
                 out.push(SeqEvent::SetHarmonic { track: t, harmonic: (val as f32) / 255.0 });
+            }
+            _ if fx.cmd.osc_param().is_some() => {
+                let (param, which) = fx.cmd.osc_param().unwrap();
+                out.push(SeqEvent::SetOsc { track: t, param, which, val });
             }
             FxCmd::Tsl => {
                 self.tracks[t].tmb_slide_per_tick = (val as i16 - 0x80) as f32 / 512.0;

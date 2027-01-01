@@ -56,8 +56,9 @@ New here? Start with the [README](../README.md), which covers what DomTracker is
   * [How long effects last](#how-long-effects-last)
   * [SEQ: timing, chance and tables](#seq-timing-chance-and-tables)
   * [PITCH: slides and vibrato](#pitch-slides-and-vibrato)
-  * [MIX: volume, pan, filter and sends](#mix-volume-pan-filter-and-sends)
-  * [SOUND: the instrument's own controls](#sound-the-instruments-own-controls)
+  * [SLIDES: volume, filter and timbre](#slides-volume-filter-and-timbre)
+  * [INST: the instrument's settings](#inst-the-instruments-settings)
+  * [OSCS: the oscillators of ANALOG](#oscs-the-oscillators-of-analog)
   * [GLITCH: stutters, stretches and tape effects](#glitch-stutters-stretches-and-tape-effects)
   * [COLOR: distortion, flangers and sweeps](#color-distortion-flangers-and-sweeps)
   * [MOVE: gates, pan chops and throws](#move-gates-pan-chops-and-throws)
@@ -266,6 +267,16 @@ Every kind of instrument has these:
 
 The synths also have a sound to choose (`SHAPE`, `MODEL`, `WAVE` or `CHANNEL`), two controls or more for shaping it, and `TRANSPOS`, which shifts the instrument by up to 48 semitones either way.
 
+Some controls choose from a list, such as the 32 patches of `FM KEYS`, the chords of `CHORD` or the duty of a pulse channel. Several values in a row then sound the same, so `Edit + Left/Right` goes straight to the next choice, and `Edit + Up/Down` moves by at least 4. `TMB`, `CLR` and `HRM` do the same in phrases, and in a table when every instrument that uses it has the same shape.
+
+<p align="center">
+  <img src="images/shapes.png" alt="The shape menu open on a MACROSYN instrument, with the FM group listed on the left and the specs, waveform and spectrum of FM KEYS on the right">
+</p>
+
+Hold `Edit` on that row to open the shape menu. `Up/Down` chooses, and on `MACROSYN`, `Left/Right` changes group. Each choice is heard as you reach it, or through the song if it's playing, and `Audition` plays it again. Let go to keep it, or press `Opt` to go back to the one you had, shown in green.
+
+The right side shows how the shape makes its sound, and what each control does from `00` to `FF`. Below are its waveform and spectrum at `C-3` with the instrument's own control settings, before its envelope, filter and effects. `PEAK` and `RMS` are its level, in dB below full scale. In the specs, `ST` is semitones, `LP`, `BP` and `HP` are lowpass, bandpass and highpass, `>` means "into", and a number with a `+`, such as `80+`, is where something starts.
+
 A new `SAMPLER` starts with `SUSTAIN` at `FF` and the rest of its envelope at `00`, so the sample plays as it is until a note-off, the next note or its end. A new `RINGS` instrument is the same, except that `RELEASE` is `80`, so it fades after a note-off. If you change `TYPE` after editing the envelope, your settings stay.
 
 When you audition a sound with `SUSTAIN`, it lasts for as long as you hold the button. For a pad, try a slow `ATTACK`, some `SUSTAIN` and a long `RELEASE`, then end its notes with note-offs. `KIL` still cuts a note dead, whatever its `RELEASE`.
@@ -292,7 +303,7 @@ Every instrument has two modulators, on a second page of `INST`. Press `Down` pa
   <img src="images/plaits.png" alt="A MACROSYN instrument on INST, with the FM KEYS model and HARMONIC set to E.PIANO 1">
 </p>
 
-`SHAPE` chooses the model. `00` to `2F` are the 48 from Braids, and `TIMBRE` and `COLOR` shape them. `30` to `3C` are from Plaits, and have a third control, `HARMONIC`. On the others it shows `--`.
+`SHAPE` chooses the model, from ten groups in the [shape menu](#shaping-the-sound). `00` to `2F` are the 48 from Braids, and `TIMBRE` and `COLOR` shape them. `30` to `3C` are from Plaits, and have a third control, `HARMONIC`. On the others it shows `--`.
 
 | Model | `HARMONIC` | `TIMBRE` | `COLOR` |
 | --- | --- | --- | --- |
@@ -364,7 +375,7 @@ Three oscillators play together through one filter, in the style of a Juno or SH
 | `FM 2>1` | How far oscillator 2 bends oscillator 1: a little growls, a lot clangs |
 | `FM 3>2` | How far oscillator 3 bends oscillator 2. With `FM 2>1` up too, it reaches oscillator 1 |
 
-On the main page, `WIDTH` is the pulse width of every `PULSE` oscillator (`80` is a square), and `SUB` is the level of a square one octave below oscillator 1. In a phrase, `TMB` sets the width, `CLR` the sub, and `SHP 00` to `SHP 03` the wave of oscillator 1.
+On the main page, `WIDTH` is the pulse width of every `PULSE` oscillator (`80` is a square), and `SUB` is the level of a square one octave below oscillator 1. In a phrase, `TMB` sets the width, `CLR` the sub, and `SHP 00` to `SHP 03` the wave of oscillator 1. The other oscillator settings have [commands](#oscs-the-oscillators-of-analog) too.
 
 * **Pad:** use two or three oscillators, a few cents apart. Give it a slow `ATTACK`, some `SUSTAIN` and a long `RELEASE`, then point a slow `LFO TRI` at `WIDTH` and turn up `CHORUS`.
 * **Chords from one track:** tune the oscillators to `+00`, `+04` and `+07` for major, or `+00`, `+03` and `+07` for minor. The shape is the same on every note, and a new note cuts off the last one's tail.
@@ -651,7 +662,7 @@ Values are hexadecimal. `XX` is one value. `XY` is two, one per digit: in `ARP 3
 | Effects | They last |
 | --- | --- |
 | `ARP`, `RET`, `VIB`, `TRM`, `PRT` and the slides (`PSL`, `VSL`, `FLT`, `TSL`, `CSL`) | For their own step. Repeat them on the next steps to keep going |
-| `VOL`, `PAN`, `CUT`, `RES`, `CHO`, `DLY`, `RVB`, `SHP`, `TMB`, `CLR`, `HRM`, `PIT` | Until the next note, which goes back to the instrument's own settings |
+| `VOL`, `PAN`, `CUT`, `RES`, `CHO`, `DLY`, `RVB`, `SHP`, `TMB`, `CLR`, `HRM`, `PIT` and everything in `OSCS` | Until the next note, which goes back to the instrument's own settings |
 | `GRV`, `TMP`, `TBL`, `TIC` | Until you change them, or start playing again |
 | Everything in `GLITCH`, `COLOR` and `MOVE` | **Until you switch them off**, even into the next phrase. `00` switches one off (`80` for `RPT`), and `FXO` all of them |
 
@@ -679,24 +690,19 @@ The times below are for the normal groove, 6 ticks a step. Note lengths like 1/1
 | `VIB XY` | Vibrato, with speed X and depth Y. `F` is the deepest, a little over a semitone each way |
 | `PIT XX` | Moves the pitch at once, in quarters of a semitone from `80`: `84` is a semitone up and `7C` one down |
 
-### MIX: volume, pan, filter and sends
+### SLIDES: volume, filter and timbre
 | Effect | What it does |
 | --- | --- |
-| `VOL XX` | Replaces the instrument's `VOLUME` |
 | `VSL XY` | Slides the volume up by X or down by Y on each tick after the first, in 64ths of full volume. `VSL 0F` takes a full-volume note to silence within the step, and `VSL 04` takes off about a third |
 | `TRM XY` | Tremolo: the volume rises and falls, then goes back to where it was. X is the speed: `4` takes 16 ticks to go up and down once, `8` takes 8. Y is how far it goes each way, in 16ths of full volume, so `TRM 84` moves a quarter up and a quarter down |
-| `PAN XX` | Sets the exact position: `00` left, `80` centre, `FF` right. The track's pan on `MIXER` doesn't move it |
-| `CUT XX` | Sets the filter's `CUTOFF`. The instrument's `FILTER` has to be on |
-| `RES XX` | Sets the filter's `RES` |
 | `FLT XX` | Slides the cutoff up above `80` or down below it. `FLT 90` adds about `28` over a step |
-| `CHO XX` | How much goes to the shared chorus |
-| `DLY XX` | How much goes to the shared delay |
-| `RVB XX` | How much goes to the shared reverb |
+| `TSL XX` | Synths: slides `TMB`, up above `80` and down below it, as fast as `FLT` |
+| `CSL XX` | Synths: slides `CLR` the same way |
 
 A note already at full volume can only get quieter with `TRM`. Either digit at `0` does nothing.
 
-### SOUND: the instrument's own controls
-Which of these the picker offers depends on the instrument.
+### INST: the instrument's settings
+In the picker, this group has the name of the step's instrument, such as `MACROSYN` or `SAMPLER`. It lists the settings on `INST` that have a command, in the same order and mostly under the same names: `TMB` is `WIDTH` on `ANALOG`, for example, and `STRUCT` on `RINGS`.
 
 | Effect | What it does |
 | --- | --- |
@@ -708,11 +714,38 @@ Which of these the picker offers depends on the instrument.
 | `TMB XX` | Synths: sets the first of the two sound controls. On `INST` it may have another name, such as `WIDTH` or `DUTY` |
 | `CLR XX` | Synths: sets the second one |
 | `HRM XX` | `MACROSYN`: sets `HARMONIC`, such as the [chord](#macrosyn-models-from-braids-and-plaits). Only the models from Plaits have it |
-| `TSL XX` | Synths: slides `TMB`, up above `80` and down below it, as fast as `FLT` |
-| `CSL XX` | Synths: slides `CLR` the same way |
 | `ATK XX` | Starts the volume envelope again with this `ATTACK`. On a step without a note, the sound swells again without restarting |
 | `DEC XX` | Starts the volume envelope again with this `DECAY` |
+| `CUT XX` | Sets the filter's `CUTOFF`. The instrument's `FILTER` has to be on |
+| `RES XX` | Sets the filter's `RES` |
+| `VOL XX` | Replaces the instrument's `VOLUME` |
+| `PAN XX` | Sets the exact position: `00` left, `80` centre, `FF` right. The track's pan on `MIXER` doesn't move it |
+| `CHO XX` | How much goes to the shared chorus |
+| `DLY XX` | How much goes to the shared delay |
+| `RVB XX` | How much goes to the shared reverb |
 | `TRG XX` | `MACROSYN` and `RINGS`: strikes the model again without a new note. On `MACROSYN`, it's for the plucked, bell, FM, speech and drum models. Any value works |
+
+### OSCS: the oscillators of ANALOG
+Only for `ANALOG` instruments. These replace the settings on the `OSCS` page until the next note. `SHP`, which is in this group too, sets the wave of oscillator 1.
+
+| Effect | What it does |
+| --- | --- |
+| `LV1 XX` | Sets the `LEVEL` of oscillator 1. `00` turns it off |
+| `TN1 XX` | Sets its `TUNE`, in semitones from `80`: `87` is `+07`, and `74` is an octave down. It goes up to 36 either way |
+| `FN1 XX` | Sets its `FINE`, in cents from `80`. It goes up to 50 either way |
+| `FM1 XX` | Sets `FM 2>1`, how far oscillator 2 bends oscillator 1 |
+| `WV2 XX` | Sets the `WAVE` of oscillator 2: `00` saw, `01` pulse, `02` sine, `03` noise |
+| `LV2 XX` | Sets its `LEVEL` |
+| `TN2 XX` | Sets its `TUNE` |
+| `FN2 XX` | Sets its `FINE` |
+| `FM2 XX` | Sets `FM 3>2`, how far oscillator 3 bends oscillator 2 |
+| `WV3 XX` | Sets the `WAVE` of oscillator 3 |
+| `LV3 XX` | Sets its `LEVEL` |
+| `TN3 XX` | Sets its `TUNE` |
+| `FN3 XX` | Sets its `FINE` |
+
+* **Chords that change:** with all three oscillators up, `TN2` and `TN3` on each note set the chord. `TN2 84` with `TN3 87` is major, and `TN2 83` with `TN3 87` is minor.
+* **A note that growls halfway through:** put `FM1 60` on a later step, without a note.
 
 ### GLITCH: stutters, stretches and tape effects
 These replay what the track has just played, up to about 3 seconds of it. A track has one at a time: starting another replaces it.

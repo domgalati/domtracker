@@ -1,6 +1,6 @@
 //! D-pad state machine, horizontal tab navigation, chorded editor, FX picker, and sample browser.
 
-use mutable_sys::{plaits_model, MACRO_NAMES};
+use mutable_sys::plaits_model;
 use std::path::{Path, PathBuf};
 
 use domtracker_core::fx::{FxCategory, FxCmd, FxSlot};
@@ -10,8 +10,10 @@ use domtracker_core::model::{
     TABLE_STEPS, TRACK_COUNT,
 };
 use domtracker_core::perform::{Bend, LiveFx};
+use domtracker_core::fx::OscParam;
+use domtracker_core::model::{Osc, OscWave};
 use domtracker_dsp::chip::chip_params;
-use domtracker_dsp::rings::RINGS_MODELS;
+use domtracker_dsp::choices::{self, Control};
 
 use crate::edit::{Clipboard, Confirm, History, Selection};
 use crate::font::FontId;
@@ -22,6 +24,7 @@ use crate::loops::{DIGITS as LOOP_DIGITS, LOOP_ROWS};
 use crate::mods::MOD_ROWS;
 use crate::oscs::OSC_ROWS;
 use crate::perform::PerformState;
+use crate::shapes::ShapePicker;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
@@ -381,6 +384,7 @@ pub struct UiState {
     pub fx_picker: FxPickerState,
     /// The kind chosen so far while the instrument picker is open.
     pub kind_picker: Option<InstrumentKind>,
+    pub shape_picker: Option<Box<ShapePicker>>,
     // In-app D-pad Sample Browser modal
     pub sample_browser: SampleBrowserState,
     /// The hidden game, over everything while it is open (see game.rs)
@@ -583,6 +587,7 @@ impl Default for UiState {
             status_ttl: 300,
             fx_picker: FxPickerState::default(),
             kind_picker: None,
+            shape_picker: None,
             sample_browser: SampleBrowserState::default(),
             game: None,
             game_best: 0,
@@ -593,6 +598,46 @@ impl Default for UiState {
 
 /// The key hints name for Audition. macOS takes Ctrl with the arrows to switch desktops, so they name W there.
 pub(crate) const AUDITION_KEY: &str = if cfg!(target_os = "macos") { "W" } else { "CTRL" };
+
+/// The control on `INST` that an effect sets.
+pub(crate) fn fx_control(cmd: FxCmd) -> Option<Control> {
+    match cmd {
+        FxCmd::Tmb => Some(Control::Timbre),
+        FxCmd::Clr => Some(Control::Color),
+        FxCmd::Hrm => Some(Control::Harmonic),
+        _ => None,
+    }
+}
+
+/// An effect's value turned up or down, past any that would sound the same on `inst`.
+pub(crate) fn step_fx(fx: FxSlot, inst: Option<&Instrument>, up: bool, coarse: bool) -> u8 {
+    let plain = |v: u8| fx.cmd.step_val(v, up, coarse);
+    // These go round again past the last, so stop there
+    let list = |n: usize| (plain(fx.val % n as u8) as usize).min(n - 1) as u8;
+    match (fx.cmd, inst) {
+        (FxCmd::Wv2 | FxCmd::Wv3, _) => list(OscWave::ALL.len()),
+        (FxCmd::Shp, Some(inst)) => match inst.kind {
+            InstrumentKind::Analog => list(OscWave::ALL.len()),
+            kind => match crate::shapes::names(kind).len() {
+                0 => plain(fx.val),
+                n => list(n),
+            },
+        },
+        (cmd, Some(inst)) if fx_control(cmd).is_some() => {
+            choices::step(inst, fx_control(cmd).unwrap(), fx.val, up, coarse)
+        }
+        (cmd, _) => {
+            let most = match cmd.osc_param() {
+                Some((OscParam::Tune, _)) => Osc::MAX_TUNE,
+                Some((OscParam::Fine, _)) => Osc::MAX_FINE,
+                _ => return plain(fx.val),
+            } as u8;
+            // Past these is no further out of tune
+            let (low, high) = (0x80 - most, 0x80 + most);
+            plain(fx.val.clamp(low, high)).clamp(low, high)
+        }
+    }
+}
 
 impl UiState {
     pub fn set_status(&mut self, msg: impl Into<String>) {
@@ -696,6 +741,7 @@ impl UiState {
         let modal = self.sample_browser.open
             || self.fx_picker.open
             || self.kind_picker.is_some()
+            || self.shape_picker.is_some()
             || (self.screen == Screen::Project && self.project_sub != ProjectSubView::Main);
         if down && btn == Button::Edit && self.held.alt && !modal {
             self.undo(project, self.held.shift);
@@ -707,6 +753,7 @@ impl UiState {
         let mut action = UiAction::None;
         if down || commits_picker {
             let before = project.clone();
+            let cancels = btn == Button::Opt && self.shape_picker.is_some();
             if down {
                 action = self.on_press(btn, project);
             } else if self.kind_picker.is_some() {
@@ -714,9 +761,14 @@ impl UiState {
             } else {
                 self.commit_fx_picker(project);
             }
-            self.record_change(before, project);
+            if cancels {
+                self.forget_gesture(project);
+            } else {
+                self.record_change(before, project);
+            }
         }
         if btn == Button::Edit && !down {
+            self.shape_picker = None;
             self.end_gesture();
         }
         action
@@ -729,6 +781,21 @@ impl UiState {
         btn != Button::Alt
             && matches!(self.screen, Screen::Instrument | Screen::Lab)
             && matches!(action, UiAction::Audition { .. })
+    }
+
+    /// The instrument that the effects on a step work on: the phrase's, or what uses the table, if
+    /// that's all the same sound.
+    pub(crate) fn fx_instrument<'a>(&self, project: &'a Project, row: usize) -> Option<&'a Instrument> {
+        if self.screen != Screen::Table {
+            let id = self.resolve_phrase_instrument(project, self.phrase_id, row)?;
+            return Some(&project.instruments[id as usize]);
+        }
+        let mut users = project
+            .instruments
+            .iter()
+            .filter(|i| i.kind != InstrumentKind::None && i.default_table == self.table_id);
+        let first = users.next()?;
+        users.all(|i| (i.kind, i.shape) == (first.kind, first.shape)).then_some(first)
     }
 
     pub(crate) fn resolve_phrase_instrument(
@@ -778,7 +845,11 @@ impl UiState {
     /// The commands in a group that work here. What the slot already holds is always included.
     pub(crate) fn picker_cmds(&self, project: &Project, group: FxCategory) -> Vec<FxCmd> {
         let kind = self.picker_inst_kind(project);
-        let mut cmds = FxCmd::in_category(group);
+        let mut cmds: Vec<FxCmd> = FxCmd::ALL.iter().copied().filter(|c| c.category_for(kind) == group).collect();
+        if group == FxCategory::Oscs {
+            // Oscillator 1's wave first, as on its page
+            cmds.sort_by_key(|&c| c != FxCmd::Shp);
+        }
         cmds.retain(|c| {
             *c == self.fx_picker.original_cmd || c.check_available(kind, self.fx_picker.in_table).is_ok()
         });
@@ -799,20 +870,22 @@ impl UiState {
             list[(i + if forwards { 1 } else { list.len() - 1 }) % list.len()]
         }
         let from = self.fx_picker.selected;
+        let group = from.category_for(self.picker_inst_kind(project));
         self.fx_picker.selected = if matches!(btn, Button::Up | Button::Down) {
-            step(&self.picker_cmds(project, from.category()), from, btn == Button::Down)
+            step(&self.picker_cmds(project, group), from, btn == Button::Down)
         } else {
-            let group = step(&self.picker_groups(project), from.category(), btn == Button::Right);
+            let group = step(&self.picker_groups(project), group, btn == Button::Right);
             let cmds = self.picker_cmds(project, group);
             let place = self.fx_picker.places[group as usize];
             if cmds.contains(&place) { place } else { cmds[0] }
         };
-        self.picker_remember();
+        self.picker_remember(project);
     }
 
-    fn picker_remember(&mut self) {
+    fn picker_remember(&mut self, project: &Project) {
         let cmd = self.fx_picker.selected;
-        self.fx_picker.places[cmd.category() as usize] = cmd;
+        let group = cmd.category_for(self.picker_inst_kind(project));
+        self.fx_picker.places[group as usize] = cmd;
     }
 
     fn open_fx_picker(&mut self, project: &Project, in_table: bool, fx_index: usize) {
@@ -848,7 +921,7 @@ impl UiState {
             resolved_inst,
             original_cmd,
         };
-        self.picker_remember();
+        self.picker_remember(project);
     }
 
     /// Remembers an effect that was entered or cleared, so the next new one starts out the same.
@@ -1212,6 +1285,9 @@ impl UiState {
         if let Some(kind) = self.kind_picker {
             return self.kind_picker_press(kind, btn);
         }
+        if self.shape_picker.is_some() {
+            return self.shape_picker_press(project, btn);
+        }
 
         if self.selection.is_some() && self.selection_press(btn, project) {
             return UiAction::None;
@@ -1232,6 +1308,11 @@ impl UiState {
                 self.kind_picker = Some(inst.kind);
                 return UiAction::None;
             }
+            if self.on_shape_row(project) {
+                self.open_shape_picker(project);
+                return UiAction::None;
+            }
+            let inst = &project.instruments[self.inst_id as usize];
             let on_source =
                 self.screen == Screen::Instrument && self.page(inst) == InstPage::Main && self.inst_row == 1;
             if on_source && inst.kind == InstrumentKind::Analog {
@@ -1694,6 +1775,7 @@ impl UiState {
                 }
             }
             Screen::Phrase => {
+                let inst = self.fx_instrument(project, self.phrase_row).cloned();
                 let row = &mut project.phrases[self.phrase_id as usize].rows[self.phrase_row];
                 match self.phrase_col {
                     0 => {
@@ -1741,7 +1823,7 @@ impl UiState {
                     }
                     4 | 6 | 8 => {
                         let fi = (self.phrase_col - 3) / 2;
-                        row.fx[fi].val = row.fx[fi].cmd.step_val(row.fx[fi].val, sign > 0, coarse);
+                        row.fx[fi].val = step_fx(row.fx[fi], inst.as_ref(), sign > 0, coarse);
                         let slot = row.fx[fi];
                         self.remember_fx(slot);
                     }
@@ -1809,30 +1891,17 @@ impl UiState {
                     }
                 } else {
                     match self.inst_row {
-                        1 => match inst.kind {
-                            InstrumentKind::Macrosynth => {
-                                let d = if coarse { sign * 8 } else { sign };
-                                inst.shape = (inst.shape as i32 + d).rem_euclid(MACRO_NAMES.len() as i32) as u8;
-                            }
-                            InstrumentKind::Rings => {
-                                let models = RINGS_MODELS.len() as i32;
-                                inst.shape = (inst.shape as i32 % models + sign).rem_euclid(models) as u8;
-                            }
-                            InstrumentKind::Wavsynth | InstrumentKind::Chiptune => {
-                                inst.shape = (inst.shape as i32 + sign).rem_euclid(8) as u8;
-                            }
-                            _ => {}
-                        },
+                        1 => return UiAction::None, // it has a menu
                         // Chip channels without this control show "--", so leave it alone
                         r @ (2 | 3)
                             if inst.kind == InstrumentKind::Chiptune
                                 && chip_params(inst.shape, 0, 0)[r - 2].is_none() => {}
-                        2 => adj_u8(&mut inst.timbre),
-                        3 => adj_u8(&mut inst.color),
+                        2 => inst.timbre = choices::step(inst, Control::Timbre, inst.timbre, sign > 0, coarse),
+                        3 => inst.color = choices::step(inst, Control::Color, inst.color, sign > 0, coarse),
                         4 if inst.kind == InstrumentKind::Macrosynth => {
                             // Braids models show "--" here, so leave it alone
                             if plaits_model(inst.shape).is_some() {
-                                adj_u8(&mut inst.harmonic);
+                                inst.harmonic = choices::step(inst, Control::Harmonic, inst.harmonic, sign > 0, coarse);
                             }
                         }
                         4 if inst.kind == InstrumentKind::Rings => adj_u8(&mut inst.damp),
@@ -1849,6 +1918,7 @@ impl UiState {
                 };
             }
             Screen::Table => {
+                let inst = self.fx_instrument(project, self.table_row).cloned();
                 let row = &mut project.tables[self.table_id as usize].rows[self.table_row];
                 match self.table_col {
                     0 => {
@@ -1867,7 +1937,7 @@ impl UiState {
                     }
                     3 | 5 | 7 => {
                         let fi = (self.table_col - 2) / 2;
-                        row.fx[fi].val = row.fx[fi].cmd.step_val(row.fx[fi].val, sign > 0, coarse);
+                        row.fx[fi].val = step_fx(row.fx[fi], inst.as_ref(), sign > 0, coarse);
                         let slot = row.fx[fi];
                         self.remember_fx(slot);
                     }

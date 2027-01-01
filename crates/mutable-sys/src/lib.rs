@@ -67,6 +67,14 @@ pub fn set_host_sample_rate(rate: u32) {
     }
 }
 
+/// What was last set, for a voice beside the ones that are playing.
+pub fn host_sample_rate() -> u32 {
+    match CONFIGURED_RATE.load(Ordering::SeqCst) {
+        0 => 44100,
+        rate => rate as u32,
+    }
+}
+
 pub fn host_pitch_offset() -> i16 {
     unsafe { braids_host_pitch_offset() }
 }

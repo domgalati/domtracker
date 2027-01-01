@@ -87,6 +87,23 @@ impl AnalogOscs {
     /// `fm` is how far, 0..1, oscillator 2 bends 1 and 3 bends 2. A modulator's level doesn't matter.
     #[inline]
     pub fn next(&mut self, oscs: &[Osc; 3], fm: [f32; 2], midi: f32, width: f32, sub: f32, sample_rate: f32) -> f32 {
+        let levels = oscs.map(|o| o.level as f32);
+        self.next_at(oscs, levels, fm, midi, width, sub, sample_rate)
+    }
+
+    /// The same, but with levels of 0..255 that can be between two settings.
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub fn next_at(
+        &mut self,
+        oscs: &[Osc; 3],
+        levels: [f32; 3],
+        fm: [f32; 2],
+        midi: f32,
+        width: f32,
+        sub: f32,
+        sample_rate: f32,
+    ) -> f32 {
         if self.note.0 != midi {
             let hz = 440.0 * 2.0f32.powf((midi - 69.0) / 12.0);
             self.note = (midi, hz / sample_rate);
@@ -123,7 +140,7 @@ impl AnalogOscs {
             }
             let phase = if step == dt { (self.phase[i] + dt) % 1.0 } else { (self.phase[i] + step).rem_euclid(1.0) };
             self.phase[i] = phase;
-            if osc.level == 0 && !(i > 0 && fm[i - 1] > 0.0) {
+            if levels[i] == 0.0 && !(i > 0 && fm[i - 1] > 0.0) {
                 continue;
             }
             // Edges are smoothed by how fast they pass, in either direction
@@ -140,7 +157,7 @@ impl AnalogOscs {
                 }
             };
             self.last[i].0 = v;
-            sum += v * osc.level as f32 / 255.0;
+            sum += v * levels[i] / 255.0;
         }
         sum * 0.42
     }
@@ -260,5 +277,122 @@ mod tests {
         alone[0].level = 255;
         let x = play(alone, 105.0, 0.5, 0.0, 48000);
         assert!(tone(&x, 2240.0) < tone(&x, 3520.0) / 100.0);
+    }
+
+    use crate::engine::AudioEngine;
+    use domtracker_core::fx::{FxCmd, FxSlot};
+    use domtracker_core::model::{Instrument, InstrumentKind, Project};
+
+    /// Two sine oscillators, the second silent, on notes held at 120 BPM: a step is 6000 frames.
+    fn song(notes: &[usize], fx: &[(usize, FxCmd, u8)]) -> Project {
+        let mut p = Project { bpm: 120.0, ..Default::default() };
+        let inst = &mut p.instruments[0];
+        inst.set_kind(InstrumentKind::Analog);
+        (inst.env_sustain, inst.env_attack, inst.color) = (0xFF, 0, 0);
+        inst.oscs = [osc(OscWave::Sine, 0xC0, 0), osc(OscWave::Sine, 0, 12), osc(OscWave::Sine, 0, 0)];
+        for &row in notes {
+            (p.phrases[0].rows[row].note, p.phrases[0].rows[row].instrument) = (57, 0);
+        }
+        for &(row, cmd, val) in fx {
+            p.phrases[0].rows[row].fx[0] = FxSlot::new(cmd, val);
+        }
+        p
+    }
+
+    /// The left side of the first `steps` steps.
+    fn hear(p: &Project, steps: usize) -> Vec<f32> {
+        let mut engine = AudioEngine::new(SR as u32);
+        engine.start_phrase(p, 0, 0);
+        let mut buf = vec![0.0f32; steps * 6000 * 2];
+        engine.render(p, &mut buf);
+        buf.chunks(2).map(|f| f[0]).collect()
+    }
+
+    fn furthest(a: &[f32], b: &[f32]) -> f32 {
+        a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn a_command_sounds_like_its_setting() {
+        type Edit = fn(&mut Instrument);
+        let cases: [(FxCmd, u8, Edit); 13] = [
+            (FxCmd::Lv1, 0x40, |i| i.oscs[0].level = 0x40),
+            (FxCmd::Lv2, 0x80, |i| i.oscs[1].level = 0x80),
+            (FxCmd::Lv3, 0xFF, |i| i.oscs[2].level = 0xFF),
+            (FxCmd::Tn1, 0x87, |i| i.oscs[0].tune = 7),
+            (FxCmd::Tn2, 0x00, |i| i.oscs[1].tune = -36),
+            (FxCmd::Tn3, 0xFF, |i| i.oscs[2].tune = 36),
+            (FxCmd::Fn1, 0x8A, |i| i.oscs[0].fine = 10),
+            (FxCmd::Fn2, 0x76, |i| i.oscs[1].fine = -10),
+            (FxCmd::Fn3, 0xFF, |i| i.oscs[2].fine = 50),
+            (FxCmd::Wv2, 0x01, |i| i.oscs[1].wave = OscWave::Pulse),
+            (FxCmd::Wv3, 0x00, |i| i.oscs[2].wave = OscWave::Saw),
+            (FxCmd::Fm1, 0x60, |i| i.fm[0] = 0x60),
+            (FxCmd::Fm2, 0x60, |i| i.fm[1] = 0x60),
+        ];
+        for (cmd, val, edit) in cases {
+            // Everything audible and bent, so that every setting matters
+            let loud = |p: &mut Project| {
+                let i = &mut p.instruments[0];
+                (i.oscs[1].level, i.oscs[2].level, i.fm) = (0x60, 0x60, [0x30, 0x30]);
+            };
+            let (mut set, mut by_cmd, mut plain) = (song(&[0], &[]), song(&[0], &[(0, cmd, val)]), song(&[0], &[]));
+            loud(&mut set);
+            loud(&mut by_cmd);
+            loud(&mut plain);
+            edit(&mut set.instruments[0]);
+            let (want, got) = (hear(&set, 2), hear(&by_cmd, 2));
+            assert!(furthest(&want, &got) < 1e-6, "{}: {}", cmd.code(), furthest(&want, &got));
+            assert!(furthest(&want, &hear(&plain, 2)) > 0.01, "{} changes nothing", cmd.code());
+
+            // From a table too
+            let mut table = song(&[0], &[(0, FxCmd::Tbl, 0)]);
+            loud(&mut table);
+            table.tables[0].rows[0].fx[0] = FxSlot::new(cmd, val);
+            assert!(furthest(&hear(&plain, 2), &hear(&table, 2)) > 0.01, "{} in a table", cmd.code());
+        }
+    }
+
+    #[test]
+    fn commands_last_until_the_next_note() {
+        let p = song(&[0, 4], &[(0, FxCmd::Lv1, 0)]);
+        let x = hear(&p, 8);
+        let most = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(most(&x[..23_000]) < 1e-4, "{}", most(&x[..23_000]));
+        assert!(most(&x[26_000..]) > 0.05);
+
+        // Without commands, and with ones for another kind of instrument, nothing changes
+        let mut sampler = song(&[0], &[(0, FxCmd::Lv1, 0)]);
+        sampler.instruments[0].kind = InstrumentKind::Wavsynth;
+        let mut plain = song(&[0], &[]);
+        plain.instruments[0].kind = InstrumentKind::Wavsynth;
+        assert_eq!(hear(&sampler, 2), hear(&plain, 2));
+    }
+
+    #[test]
+    fn changing_the_level_or_fm_during_a_note_does_not_click() {
+        // A click is a bend sharper than any in the sounds on either side of it
+        let sharpest = |x: &[f32]| x.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).fold(0.0, f32::max);
+        for (cmd, from, to) in [
+            (FxCmd::Lv1, 0xFF, 0x00),
+            (FxCmd::Lv1, 0x00, 0xFF),
+            (FxCmd::Lv2, 0x00, 0xFF),
+            (FxCmd::Fm1, 0x00, 0x60),
+            (FxCmd::Fm1, 0x60, 0x00),
+        ] {
+            // At several places in the wave
+            for late in 1..6 {
+                let mut p = song(&[0], &[(0, cmd, from)]);
+                p.bpm = 120.0 + late as f32 * 1.7;
+                let step = (48000.0 * 60.0 / p.bpm / 4.0) as usize;
+                p.phrases[0].rows[2].fx[0] = FxSlot::new(cmd, to);
+                let x = hear(&p, 4);
+                let (at, near) = (2 * step, 600);
+                let around = sharpest(&x[at - near..at + near]);
+                let usual = sharpest(&x[at - 5000..at - near]).max(sharpest(&x[at + near..at + 5000]));
+                // Ramps have small corners; a jump would be around a hundred times sharper
+                assert!(around < 1.3 * usual + 2e-3, "{} {from:02X} to {to:02X}: {around}, usually {usual}", cmd.code());
+            }
+        }
     }
 }

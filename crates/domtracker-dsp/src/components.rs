@@ -52,6 +52,12 @@ impl DcBlocker {
         self.y1 = 0.0;
     }
 
+    /// Takes over from an unfiltered signal that's at `x`, without a jump.
+    pub fn start_at(&mut self, x: f32) {
+        self.x1 = x;
+        self.y1 = x;
+    }
+
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
         let y = x - self.x1 + self.r * self.y1;

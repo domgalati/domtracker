@@ -208,8 +208,15 @@ mod tests {
             assert!(c.value_note().lines().all(|l| l.len() <= 22), "{}", c.code());
             assert_eq!(c.xy_labels().is_some(), c.help().contains(" XY:"), "{}", c.code());
         }
-        // The picker has room for 14 rows
-        assert!(super::fx::FxCategory::ALL.iter().all(|&g| FxCmd::in_category(g).len() <= 14));
+        // The picker has room for 14 rows, and scrolls only when there's no instrument to go by
+        use super::model::InstrumentKind::*;
+        for kind in [Macrosynth, Rings, Wavsynth, Analog, Chiptune, Sampler] {
+            for group in super::fx::FxCategory::ALL {
+                let fits = |c: &&FxCmd| c.category_for(Some(kind)) == group && c.check_available(Some(kind), false).is_ok();
+                let n = FxCmd::ALL.iter().filter(fits).count();
+                assert!(n <= 14, "{kind:?} has {n} in {}", group.name());
+            }
+        }
     }
 
     #[test]
@@ -985,6 +992,25 @@ mod tests {
             _ => None,
         });
         assert_eq!(last, Some(128.0 / 255.0));
+    }
+
+    #[test]
+    fn every_command_survives_a_save() {
+        let mut p = Project::default();
+        let cmds: Vec<_> = FxCmd::ALL.iter().copied().filter(|&c| c != FxCmd::None).collect();
+        for (i, &cmd) in cmds.iter().enumerate() {
+            p.phrases[i / 16].rows[i % 16].fx[1] = FxSlot::new(cmd, i as u8 + 1);
+            p.tables[i / 16].rows[i % 16].fx[2] = FxSlot::new(cmd, i as u8 + 1);
+        }
+        let tmp = std::env::temp_dir().join("domtracker_test_commands.dtr");
+        save_project(&p, &tmp).unwrap();
+        let l = load_project(&tmp).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        for (i, &cmd) in cmds.iter().enumerate() {
+            let want = FxSlot::new(cmd, i as u8 + 1);
+            assert_eq!(l.phrases[i / 16].rows[i % 16].fx[1], want);
+            assert_eq!(l.tables[i / 16].rows[i % 16].fx[2], want);
+        }
     }
 
     #[test]

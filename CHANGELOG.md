@@ -5,7 +5,16 @@
 ### New
 - `MACROSYN` has 13 more models, from Mutable Instruments Plaits: three banks of six-operator FM patches, chords, a string machine, chip chords, speech, additive, grains, wave terrain, and a kick, snare and hi-hat. They follow the 48 from Braids, as `30` to `3C`. Older versions open songs that use them, but play the first Braids model instead.
 - Those models have a third control, `HARMONIC`, below `COLOR` on `INST`. It picks the chord or FM patch, shown by name, or changes the character of the others.
+- Every oscillator setting of `ANALOG` has a command, for chords and FM that change from note to note: `LV1` to `LV3` for the levels, `TN1` to `TN3` and `FN1` to `FN3` for the tuning, `WV2` and `WV3` for the waves, and `FM1` and `FM2`. `SHP` already sets the first wave. Older versions ignore them.
+- The effect picker has a page for the step's instrument, with its settings in the order `INST` has them, and one more for the `ANALOG` oscillators. They replace `SOUND` and `MIX`, and what slides is together in `SLIDES`.
 - `HRM` sets `HARMONIC` from a phrase or table, so one instrument can play a chord progression. Older versions ignore it.
+
+### Controls
+- Hold `Edit` on `SHAPE`, `MODEL`, `WAVE` or `CHANNEL` on `INST` to choose from a menu. It puts the 61 `MACROSYN` models in ten groups. For each shape it shows the synthesis method, the range of each control, and a waveform, spectrum and level measured at `C-3` with the instrument's settings. `Opt` cancels. The D-pad now moves around the menu, rather than stepping by 1 or 8.
+- `Edit + D-pad` skips values that sound the same. On controls that choose from a list, such as FM patches, chords, wavetables, words and pulse duties, each press reaches the next choice. It works on `INST`, in phrases and tables, and on selected blocks. `SHP`, `WV2` and `WV3` stop at the last shape, and `TN1` to `FN3` at the end of their range.
+
+### Fixed
+- Exporting while a song plays no longer shares one random number generator with it, for `MACROSYN` and `RINGS`.
 
 ## 0.9.0-beta.8
 

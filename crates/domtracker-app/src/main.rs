@@ -728,10 +728,30 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
             (inst.shape, inst.harmonic, inst.name) = (shape, harmonic, "KEYS".into());
         })?;
     }
+    for (name, kind, cmd, val) in [
+        ("picker_macrosyn", InstrumentKind::Macrosynth, FxCmd::Hrm, 0x50),
+        ("picker_analog", InstrumentKind::Analog, FxCmd::Clr, 0x50),
+        ("picker_oscs", InstrumentKind::Analog, FxCmd::Tn2, 0x87),
+        ("picker_rings", InstrumentKind::Rings, FxCmd::Tmb, 0x40),
+        ("picker_sampler", InstrumentKind::Sampler, FxCmd::Slc, 0x02),
+        ("picker_slides", InstrumentKind::Macrosynth, FxCmd::Flt, 0x90),
+        ("picker_unknown", InstrumentKind::Macrosynth, FxCmd::Pan, 0x80),
+    ] {
+        shot(name, &|u, p| {
+            (u.screen, u.phrase_id, u.phrase_row, u.phrase_col) = (Screen::Phrase, 0, 0, 3);
+            p.instruments[0].set_kind(kind);
+            p.instruments[0].shape = if kind == InstrumentKind::Macrosynth { 0x33 } else { 0 };
+            p.phrases[0].rows[0].fx[0] = FxSlot::new(cmd, val);
+            if name == "picker_unknown" {
+                p.phrases[0].rows.iter_mut().for_each(|r| r.instrument = domtracker_core::model::EMPTY_U8);
+            }
+            u.set_button(Button::Edit, true, p);
+        })?;
+    }
     shot("phrase_harmonic", &|u, p| {
         (u.screen, u.phrase_row, u.phrase_col) = (Screen::Phrase, 0, 4);
         (p.instruments[0].shape, p.phrases[0].rows[0].instrument) = (0x33, 0);
-        p.phrases[0].rows[0].fx[0] = domtracker_core::fx::FxSlot::new(domtracker_core::fx::FxCmd::Hrm, 0x50);
+        p.phrases[0].rows[0].fx[0] = FxSlot::new(FxCmd::Hrm, 0x50);
         u.phrase_id = 0;
     })?;
     shot("inst_kinds", &|u, p| {
@@ -740,6 +760,24 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
             u.set_button(b, true, p);
         }
     })?;
+    for (name, kind, shape, [timbre, color, harmonic]) in [
+        ("shapes", InstrumentKind::Macrosynth, 0x31, [0x80, 0x80, 0x00]),
+        ("shapes_analog", InstrumentKind::Macrosynth, 0x01, [0x60, 0x20, 0x00]),
+        ("shapes_speech", InstrumentKind::Macrosynth, 0x36, [0x80, 0x40, 0xC0]),
+        ("shapes_drum", InstrumentKind::Macrosynth, 0x22, [0x80, 0x60, 0x00]),
+        ("shapes_wav", InstrumentKind::Wavsynth, 0x05, [0x60, 0x80, 0x00]),
+        ("shapes_chip", InstrumentKind::Chiptune, 0x04, [0x60, 0x80, 0x00]),
+        ("shapes_rings", InstrumentKind::Rings, 0x00, [0x60, 0x80, 0x00]),
+    ] {
+        shot(name, &|u, p| {
+            (u.screen, u.inst_row) = (Screen::Instrument, 1);
+            let inst = &mut p.instruments[0];
+            *inst = Default::default();
+            inst.set_kind(kind);
+            (inst.shape, inst.timbre, inst.color, inst.harmonic) = (shape, timbre, color, harmonic);
+            u.set_button(Button::Edit, true, p);
+        })?;
+    }
     shot("inst_none", &|u, _| (u.screen, u.inst_id) = (Screen::Instrument, 0x7F))?;
     shot("inst_chip", &|u, p| {
         (u.screen, u.inst_row) = (Screen::Instrument, 2);

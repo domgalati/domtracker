@@ -13,6 +13,7 @@ mod oscs;
 pub mod perform;
 pub mod render;
 pub mod settings;
+pub mod shapes;
 pub mod state;
 
 #[cfg(test)]
@@ -104,9 +105,12 @@ mod tests {
         ui.render(&mut fb, &proj, PlayMode::Stopped, &heads, &peaks, &scope);
 
         // Only what works on a Macrosynth is offered: no sampler controls
-        let sound = ui.picker_cmds(&proj, FxCategory::Sound);
+        let sound = ui.picker_cmds(&proj, FxCategory::Inst);
         assert!(sound.contains(&FxCmd::Tmb) && !sound.contains(&FxCmd::Ofs));
-        assert_eq!(ui.picker_groups(&proj), FxCategory::ALL);
+        // and no oscillators
+        let mut groups = FxCategory::ALL.to_vec();
+        groups.retain(|&g| g != FxCategory::Oscs);
+        assert_eq!(ui.picker_groups(&proj), groups);
 
         // It opens on the last effect used; walk one group right and down to AKA
         assert_eq!(ui.fx_picker.selected, FxCmd::Tmb);
@@ -156,6 +160,59 @@ mod tests {
         assert!(!ui.fx_picker.open);
         assert_eq!(proj.phrases[0].rows[1].fx[0].cmd, FxCmd::None);
         assert_eq!(proj.phrases[0].rows[1].fx[0].val, 0);
+    }
+
+    #[test]
+    fn the_picker_has_a_page_of_the_instruments_settings() {
+        use FxCmd::*;
+        let mut p = create_demo_project(44100);
+        let mut ui = phrase_ui(9, 0, 3);
+        let mut fb = Framebuffer::new();
+        p.phrases[9].rows[0].instrument = 9;
+        let after = [Atk, Dec, Cut, Res, Vol, Pan, Cho, Dly, Rvb];
+        for (kind, first, last) in [
+            (InstrumentKind::Macrosynth, &[Shp, Tmb, Clr, Hrm][..], &[Trg][..]),
+            (InstrumentKind::Rings, &[Shp, Tmb, Clr], &[Trg]),
+            (InstrumentKind::Chiptune, &[Shp, Tmb, Clr], &[]),
+            (InstrumentKind::Analog, &[Tmb, Clr], &[]),
+            (InstrumentKind::Sampler, &[Ofs, Slc, Rev, Bsy], &[]),
+        ] {
+            p.instruments[9].set_kind(kind);
+            ui.set_button(Button::Edit, true, &mut p);
+            assert_eq!(ui.picker_cmds(&p, FxCategory::Inst), [first, &after, last].concat(), "{kind:?}");
+            assert_eq!(ui.picker_groups(&p).contains(&FxCategory::Oscs), kind == InstrumentKind::Analog);
+            ui.set_button(Button::Opt, true, &mut p);
+            ui.set_button(Button::Opt, false, &mut p);
+            ui.set_button(Button::Edit, false, &mut p);
+        }
+
+        // On Analog, SHP is the first oscillator's wave, and Right from it leaves the page
+        p.instruments[9].set_kind(InstrumentKind::Analog);
+        p.phrases[9].rows[0].fx[0] = FxSlot::new(Shp, 2);
+        ui.set_button(Button::Edit, true, &mut p);
+        let oscs = [Shp, Lv1, Tn1, Fn1, Fm1, Wv2, Lv2, Tn2, Fn2, Fm2, Wv3, Lv3, Tn3, Fn3];
+        assert_eq!(ui.picker_cmds(&p, FxCategory::Oscs), oscs);
+        ui.set_button(Button::Down, true, &mut p);
+        assert_eq!(ui.fx_picker.selected, Lv1);
+        ui.set_button(Button::Right, true, &mut p);
+        assert_eq!(ui.fx_picker.selected, Stu);
+        ui.set_button(Button::Edit, false, &mut p);
+
+        // With no instrument to go by, everything is there, and scrolls
+        p.phrases[9].rows[0].instrument = domtracker_core::model::EMPTY_U8;
+        p.phrases[9].rows[0].fx[0] = FxSlot::new(Ofs, 0);
+        ui.set_button(Button::Edit, true, &mut p);
+        let n = ui.picker_cmds(&p, FxCategory::Inst).len();
+        assert_eq!(n, 18);
+        for _ in 0..n {
+            ui.render(&mut fb, &p, PlayMode::Stopped, &[TrackPlayhead::default(); 8], &[0.0; 8], &[0.0; SCOPE_LEN]);
+            ui.set_button(Button::Down, true, &mut p);
+        }
+        assert_eq!(ui.fx_picker.selected, Ofs);
+        ui.set_button(Button::Edit, false, &mut p);
+
+        // An octave at a time
+        assert_eq!((Tn2.step_val(0x80, true, true), Tn2.step_val(0x80, false, false)), (0x8C, 0x7F));
     }
 
     #[test]
@@ -1231,21 +1288,65 @@ mod tests {
         // The last Braids model has none
         tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
         assert_eq!(p.instruments[9], Instrument { kind: InstrumentKind::Macrosynth, shape: 0x2F, ..Default::default() });
-        // On to the first from Plaits, which does
-        ui.inst_row = 1;
-        tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
+        // The first from Plaits does
+        p.instruments[9].shape = 0x30;
         for row in 4..=19 {
             ui.inst_row = row;
             tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
         }
         let i = &p.instruments[9];
-        assert_eq!((i.shape, i.harmonic, i.transpose), (0x30, 0x81, 1));
+        assert_eq!((i.shape, i.harmonic, i.transpose), (0x30, 0x8B, 1)); // the next patch
         assert_eq!(i.reverb_send, 1);
         assert_ne!(i.default_table, Instrument::default().default_table);
-        // And round from the last model to the first
-        (p.instruments[9].shape, ui.inst_row) = (0x3C, 1);
+    }
+
+    #[test]
+    fn values_that_sound_the_same_are_skipped() {
+        use domtracker_core::fx::{FxCmd, FxSlot};
+        use domtracker_core::model::Instrument;
+        let mut p = create_demo_project(44100);
+        let keys = Instrument { kind: InstrumentKind::Macrosynth, shape: 0x31, ..Default::default() };
+        p.instruments[9] = keys.clone();
+        let patch = |v: u8| mutable_sys::plaits_model(0x31).unwrap().choice(v).unwrap();
+
+        // On INST
+        let mut ui = UiState { screen: Screen::Instrument, inst_id: 9, inst_row: 4, ..Default::default() };
+        p.instruments[9].harmonic = 0;
         tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
-        assert_eq!(p.instruments[9].shape, 0);
+        assert_eq!(patch(p.instruments[9].harmonic), "FENDER 1");
+
+        // In a phrase, by the step's instrument
+        let row = &mut p.phrases[0x50].rows[0];
+        (row.instrument, row.fx[0], row.fx[1]) = (9, FxSlot::new(FxCmd::Hrm, 0), FxSlot::new(FxCmd::Shp, 0x3C));
+        let mut ui = UiState { screen: Screen::Phrase, phrase_id: 0x50, phrase_col: 4, ..Default::default() };
+        tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
+        assert_eq!(patch(p.phrases[0x50].rows[0].fx[0].val), "FENDER 1");
+        // There's no shape after the last
+        ui.phrase_col = 6;
+        tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
+        assert_eq!(p.phrases[0x50].rows[0].fx[1].val, 0x3C);
+
+        // On a block of them
+        ui.phrase_col = 4;
+        tap(&mut ui, &mut p, &[Button::Shift, Button::Opt]);
+        tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
+        assert_eq!(patch(p.phrases[0x50].rows[0].fx[0].val), "WINTRHODES");
+
+        // In a table, by what uses it, unless that's different sounds
+        p.tables[0x60].rows[0].fx[0] = FxSlot::new(FxCmd::Hrm, 0);
+        p.instruments[9].default_table = 0x60;
+        let mut ui = UiState { screen: Screen::Table, table_id: 0x60, table_col: 3, ..Default::default() };
+        tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
+        let val = p.tables[0x60].rows[0].fx[0].val;
+        assert_eq!(patch(val), "FENDER 1");
+        p.instruments[10] = Instrument { shape: 0x33, default_table: 0x60, ..keys };
+        tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
+        assert_eq!(p.tables[0x60].rows[0].fx[0].val, val + 1);
+
+        // The same goes for the tuning of an ANALOG oscillator
+        let fine = FxSlot::new(FxCmd::Fn2, 0xFF);
+        assert_eq!(crate::state::step_fx(fine, None, true, false), 0x80 + 50);
+        assert_eq!(crate::state::step_fx(fine, None, false, false), 0x80 + 49);
     }
 
     #[test]

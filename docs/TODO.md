@@ -1,23 +1,20 @@
 # To do
 
-## Effect commands for the ANALOG FM amounts
+## Check for effects, commands and instruments that overlap
 
-Make `FM 2>1` and `FM 3>2` settable from phrases and tables. The names are a proposal: the number is the oscillator being bent.
+Best done before 1.0, while things can still be removed or merged, and before adding more commands.
 
-| Command | What it sets |
-| --- | --- |
-| `FM1 XX` | `FM 2>1`, how far oscillator 2 bends oscillator 1 |
-| `FM2 XX` | `FM 3>2`, how far oscillator 3 bends oscillator 2 |
+Places to look first. These do similar jobs, but may each be worth keeping:
 
-Like `TMB` and `CLR`, each replaces the slider's value until the next note, from `00` to `FF`. Modulators still add to `FM1`. Older versions drop the commands when they open a song.
+- **Instruments:** `WAVSYNTH` beside `ANALOG` and the plain waves in `MACROSYN`. Bells and plucks in Braids beside `RINGS`. Drums, chords, FM and speech in both Braids and Plaits.
+- **Sends:** `DLY` and `EHT`, `RVB` and `RVT`.
+- **Tuned ringing:** `CMB` and `CMF` beside `RSN` and `RSD`.
+- **Repeats:** `RET`, `STU`, `RPT` and `DBL`.
+- **Slowing down:** `RLS`, `TPS` and `HLF`. `AKA` and `SLK` both stretch.
+- **Chopping:** `GAT`, `PCH` and `SKP`.
+- **Filter moves:** `FLT`, `LPS` and `HPS`.
 
-- [ ] Create `feat/fm-commands` from master.
-- [ ] Add `FM1` and `FM2` to `crates/domtracker-core/src/fx.rs`, with their names, help and default values.
-- [ ] Offer them in the effect picker for `ANALOG` instruments only.
-- [ ] Send them from the sequencer to the voice, from phrases and tables (`sequencer.rs`, `engine.rs`).
-- [ ] Override the sliders until the next note (`voice.rs`).
-- [ ] Start FM without a click in the middle of a note. The filter that keeps the wave centred goes by the instrument's settings, so a command can start FM while it's off. Songs without FM must sound the same as before.
-- [ ] Make room in the effect picker. With no instrument known, `SOUND` would list 14 commands, and 13 fit above the help.
-- [ ] Test phrases, tables, saving and loading, the reset on a new note, and clicks.
-- [ ] Update the manual's effect table and `ANALOG` section, and the changelog.
-- [ ] Run all the tests and `tools/check-docs.py`, compare existing sounds with master, and build for the Brick.
+- [ ] List every instrument, model and command with what only it can do.
+- [ ] Listen to the ones that look alike, at matching settings.
+- [ ] Decide which to keep, merge or remove, with Dom.
+- [ ] Make the changes, and update the manual and changelog.

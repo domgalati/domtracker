@@ -37,6 +37,7 @@ PICTURES = {
     "phrase": "phrase_fx",
     "plaits": "inst_plaits",
     "rings": "inst_rings",
+    "shapes": "shapes",
 }
 
 # Drawn like settings, but headings beside them

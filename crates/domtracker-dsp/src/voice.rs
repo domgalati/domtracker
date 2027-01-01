@@ -1,8 +1,9 @@
 //! Per-track stereo voice supporting Macrosynth (Braids and Plaits), Rings, Wavsynth, Analog, Chiptune, and Renoise Beat-Sync Sampler.
 
 use mutable_sys::{plaits_model, MacroOscillator, BLOCK_SIZE};
+use domtracker_core::fx::OscParam;
 use domtracker_core::model::{
-    BeatSyncMode, EnvShape, Instrument, InstrumentKind, Jump, ModDest, OscWave, Project, SampleBuffer, SamplePlayMode,
+    BeatSyncMode, EnvShape, Instrument, InstrumentKind, Jump, ModDest, Osc, OscWave, Project, SampleBuffer, SamplePlayMode,
     SliceShape,
 };
 
@@ -75,6 +76,40 @@ struct Leaving {
     speed: f64,
 }
 
+/// An Analog instrument's oscillators once commands have changed them, until the next note.
+#[derive(Debug, Clone)]
+struct OscSet {
+    oscs: [Osc; 3],
+    fm: [u8; 2],
+    /// Where the levels and FM have got to, 0..255. They take a few ms, as a jump would click.
+    levels: [f32; 3],
+    depths: [f32; 2],
+}
+
+impl OscSet {
+    fn of(inst: &Instrument) -> Self {
+        let mut set = Self { oscs: inst.oscs, fm: inst.fm, levels: [0.0; 3], depths: [0.0; 2] };
+        set.jump();
+        set
+    }
+
+    fn jump(&mut self) {
+        self.levels = self.oscs.map(|o| o.level as f32);
+        self.depths = self.fm.map(|v| v as f32);
+    }
+
+    #[inline]
+    fn glide(&mut self, sample_rate: f32) {
+        let most = 255.0 / (0.005 * sample_rate);
+        for (v, to) in self.levels.iter_mut().zip(self.oscs.map(|o| o.level as f32)) {
+            *v += (to - *v).clamp(-most, most);
+        }
+        for (v, to) in self.depths.iter_mut().zip(self.fm.map(|v| v as f32)) {
+            *v += (to - *v).clamp(-most, most);
+        }
+    }
+}
+
 pub struct Voice {
     sample_rate: u32,
     instrument_id: usize,
@@ -92,6 +127,11 @@ pub struct Voice {
     timbre_override: Option<f32>,
     color_override: Option<f32>,
     harmonic_override: Option<f32>,
+    osc_set: Option<OscSet>,
+    /// Nothing of this note has been heard yet
+    fresh: bool,
+    /// A command has turned FM on, which stays true for the notes that run on from it
+    fm_set: bool,
     chorus_override: Option<f32>,
     delay_override: Option<f32>,
     reverb_override: Option<f32>,
@@ -133,6 +173,9 @@ impl Voice {
             timbre_override: None,
             color_override: None,
             harmonic_override: None,
+            osc_set: None,
+            fresh: true,
+            fm_set: false,
             chorus_override: None,
             delay_override: None,
             reverb_override: None,
@@ -173,6 +216,7 @@ impl Voice {
         }
         let was = project.instruments[self.instrument_id].kind;
         let sounding = self.active && self.env.is_active();
+        self.fm_set &= sounding && self.instrument_id == idx;
         let ringing = sounding && was == InstrumentKind::Rings;
         let plaits_sounding = sounding && was == InstrumentKind::Macrosynth;
         self.instrument_id = idx;
@@ -189,6 +233,8 @@ impl Voice {
         self.timbre_override = None;
         self.color_override = None;
         self.harmonic_override = None;
+        self.osc_set = None;
+        self.fresh = true;
         self.chorus_override = None;
         self.delay_override = None;
         self.reverb_override = None;
@@ -294,6 +340,18 @@ impl Voice {
 
     pub fn set_harmonic(&mut self, h: f32) {
         self.harmonic_override = Some(h.clamp(0.0, 1.0));
+    }
+
+    pub fn set_osc(&mut self, project: &Project, param: OscParam, which: usize, val: u8) {
+        let inst = &project.instruments[self.instrument_id];
+        if inst.kind != InstrumentKind::Analog {
+            return;
+        }
+        let set = self.osc_set.get_or_insert_with(|| OscSet::of(inst));
+        param.apply(which, val, &mut set.oscs, &mut set.fm);
+        if self.fresh {
+            set.jump();
+        }
     }
 
     pub fn set_sends(&mut self, cho: Option<f32>, dly: Option<f32>, rvb: Option<f32>) {
@@ -411,6 +469,7 @@ impl Voice {
 
         let sr_f = self.sample_rate as f32;
         let env_val = self.env.next();
+        self.fresh = false;
 
         // Evaluate per-instrument modulators
         let mut mod_pitch = 0.0f32;
@@ -477,16 +536,25 @@ impl Voice {
                 self.rings.next(shape, midi, [timbre, color, at(inst.damp), at(inst.position)])
             }
             InstrumentKind::Analog => {
-                let mut oscs = inst.oscs;
+                let (mut oscs, mut levels, mut fm) =
+                    (inst.oscs, inst.oscs.map(|o| o.level as f32), inst.fm.map(|v| v as f32));
+                if let Some(set) = &mut self.osc_set {
+                    set.glide(sr_f);
+                    (oscs, levels, fm) = (set.oscs, set.levels, set.depths);
+                }
                 if let Some(wave) = self.shape_override {
                     oscs[0].wave = OscWave::from_index(wave);
                 }
-                let fm = [(inst.fm[0] as f32 / 255.0 + mod_fm).clamp(0.0, 1.0), inst.fm[1] as f32 / 255.0];
-                let s = self.analog.next(&oscs, fm, midi, timbre, color, sr_f);
+                let fm = [(fm[0] / 255.0 + mod_fm).clamp(0.0, 1.0), fm[1] / 255.0];
+                let s = self.analog.next_at(&oscs, levels, fm, midi, timbre, color, sr_f);
                 // Bent waves can sit off-centre. This goes by the settings, not the amount of the
                 // moment, as switching it mid-note would click
                 let bent = inst.fm != [0; 2] || inst.mods.iter().any(|m| m.dest == ModDest::Fm);
-                let s = if bent { self.dc.process(s) } else { s };
+                if !bent && !self.fm_set && fm != [0.0; 2] {
+                    self.fm_set = true;
+                    self.dc.start_at(s);
+                }
+                let s = if bent || self.fm_set { self.dc.process(s) } else { s };
                 (s, s)
             }
             InstrumentKind::Chiptune => {

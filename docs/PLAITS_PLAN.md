@@ -1,6 +1,6 @@
 # Plan: Plaits in MACROSYN
 
-Status: built, apart from trying it on the Brick. The timings below are from before the last change to how the models run.
+Status: done, and tried on the Brick. The timings below are from before the last change to how the models run.
 
 ## Goal
 Add 13 models from Mutable Instruments Plaits to `MACROSYN`, after the 48 from Braids, making 61. Existing model numbers stay the same.
@@ -52,7 +52,7 @@ Flat out at each model's slowest settings, as a share of real time (`dtbench --p
 - [x] Bundle the 13 models, set to 44100 Hz, with tests for tuning and stability.
 - [x] Time them on the Brick.
 - [x] Match their levels to Braids, by measuring them.
-- [ ] Listen to each one (`dtbench --plaits-wav DIR`), and try them on the Brick.
+- [x] Listen to each one (`dtbench --plaits-wav DIR`), and try them on the Brick.
 - [x] Rename `braids-sys` to `mutable-sys`.
 - [x] Play them from `MACROSYN`, including note-offs, and stop working once a drum has faded.
 - [x] Add `HARMONIC` to `INST` and the file format, and `HRM` to the commands.
