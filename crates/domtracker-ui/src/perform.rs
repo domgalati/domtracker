@@ -248,6 +248,11 @@ impl UiState {
     /// of Play and screen navigation.
     pub(crate) fn perform_press(&mut self, btn: Button, project: &mut Project) -> Option<UiAction> {
         let dpad = matches!(btn, Button::Up | Button::Down | Button::Left | Button::Right);
+        if btn == Button::Play && self.held.shift && self.held.alt {
+            self.dev_overlay = !self.dev_overlay;
+            self.set_status(if self.dev_overlay { "DEV OVERLAY ON" } else { "DEV OVERLAY OFF" });
+            return Some(UiAction::None);
+        }
         if btn == Button::Play || (self.held.shift && dpad && !self.perform.is_setting()) {
             return None;
         }
@@ -317,6 +322,9 @@ impl UiState {
     ) {
         for (tr, head) in heads.iter().enumerate() {
             self.render_lane(fb, project, tr, head, t);
+        }
+        if self.dev_overlay {
+            self.render_dev(fb, heads, t);
         }
         fb.fill_rect(4, 146, 312, 1, t.border);
         self.render_pads(fb, heads, t);

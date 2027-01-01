@@ -3,7 +3,9 @@
 // No console window beside the tracker when it's opened from Explorer
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod alsa;
 mod console;
+mod dev;
 mod load;
 mod sdl2_dyn;
 mod session;
@@ -25,11 +27,13 @@ use domtracker_core::model::{BeatSyncMode, InstrumentKind, Jump, ModDest, OscWav
 use domtracker_core::perform::{Bend, FxMove};
 use domtracker_core::sequencer::PlayMode;
 use domtracker_dsp::engine::AudioEngine;
+use domtracker_ui::dev::DevStats;
 use domtracker_ui::edit::DpadRepeat;
 use domtracker_ui::framebuffer::{Framebuffer, FB_H, FB_W};
 use domtracker_ui::lab::{LabRow, LabState};
 use domtracker_ui::state::{Button, InstPage, ProjectSubView, RenderMode, Screen, UiAction, UiState};
 
+use crate::dev::DevMonitor;
 use crate::load::{LoadMeter, PeakHold};
 use crate::sdl2_dyn::*;
 use crate::session::{Autosave, ExportJob, SettingsFile, AUTOSAVE_FILE};
@@ -66,13 +70,15 @@ unsafe extern "C" fn audio_callback(userdata: *mut c_void, stream: *mut u8, len:
 
     let shared = &*(userdata as *const Mutex<SharedState>);
     let floats = std::slice::from_raw_parts_mut(stream as *mut f32, (len as usize) / 4);
-    if let Ok(mut guard) = shared.lock() {
+    let guard = shared.lock();
+    let locked = Instant::now();
+    if let Ok(mut guard) = guard {
         let SharedState { project, engine } = &mut *guard;
         engine.render(project, floats);
     } else {
         floats.fill(0.0);
     }
-    AUDIO_LOAD.record(started, floats.len() / 2, SAMPLE_RATE);
+    AUDIO_LOAD.record(started, locked, floats.len() / 2, SAMPLE_RATE);
 }
 
 fn map_scancode(sc: i32) -> Option<Button> {
@@ -983,6 +989,32 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
     for btn in [Button::Opt, Button::Shift] {
         ui_prf.set_button(btn, false, &mut copy);
     }
+    // The developer overlay, with made-up numbers
+    for btn in [Button::Shift, Button::Alt, Button::Play] {
+        ui_prf.set_button(btn, true, &mut copy);
+    }
+    for btn in [Button::Play, Button::Alt, Button::Shift] {
+        ui_prf.set_button(btn, false, &mut copy);
+    }
+    ui_prf.status_ttl = 0;
+    ui_prf.sys_stats.dev = Some(DevStats {
+        history: (0..344).map(|i| 0.55 + 0.3 * (i as f32 * 0.07).sin() + if i % 90 == 89 { 0.5 } else { 0.0 }).collect(),
+        avg: 0.62,
+        peak: 1.24,
+        max: 1.63,
+        late: 12,
+        dropouts: Some(3),
+        buffer_ms: 23.2,
+        gap_ms: 31.4,
+        lock_ms: 0.3,
+        frame_ms: 17.2,
+        cpu_mhz: Some(1416),
+        temp_c: Some(62),
+        tracks: std::array::from_fn(|t| if t < 4 { [0.04 + 0.01 * t as f32, 0.02 * t as f32] } else { [0.01, 0.0] }),
+    });
+    ui_prf.render(&mut fb, project, live.sequencer.mode, &live.playheads(), &live.track_peaks, &live.scope);
+    write_ppm(&dir.join("perform_dev.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
+    ui_prf.dev_overlay = false;
     for bank in 0..domtracker_ui::perform::BANK_COUNT {
         ui_prf.perform.bank = bank;
         ui_prf.render(&mut fb, project, live.sequencer.mode, &live.playheads(), &live.track_peaks, &live.scope);
@@ -1277,6 +1309,8 @@ fn main() {
         userdata: Arc::as_ptr(&shared) as *mut c_void,
         ..Default::default()
     };
+    let driver = sdl.audio_driver();
+    alsa::listen(&driver);
     let mut obtained = SDL_AudioSpec::default();
     let audio_dev = unsafe {
         (sdl.open_audio_device)(std::ptr::null(), 0, &desired, &mut obtained, 0)
@@ -1288,7 +1322,7 @@ fn main() {
         );
     } else {
         eprintln!(
-            "[audio] {} Hz, {}-frame buffers ({:.1} ms)",
+            "[audio] {driver}, {} Hz, {}-frame buffers ({:.1} ms)",
             obtained.freq,
             obtained.samples,
             obtained.samples as f32 * 1000.0 / obtained.freq.max(1) as f32
@@ -1323,6 +1357,8 @@ fn main() {
     let mut prev_hat: u8 = 0;
     let mut frame_count: u32 = 0;
     let mut load_peak = PeakHold::new();
+    let mut dev: Option<DevMonitor> = None;
+    let mut logged_dropouts = 0;
     let mut last_load_log = Instant::now();
     let mut logged_totals = AUDIO_LOAD.totals();
 
@@ -1408,6 +1444,7 @@ fn main() {
             }
         }
 
+        let frame_ms = last_frame.elapsed().as_secs_f32() * 1000.0;
         let dt_ms = last_frame.elapsed().as_millis().min(100) as u32;
         last_frame = Instant::now();
         let action = ui.tick_frame(dt_ms);
@@ -1424,14 +1461,18 @@ fn main() {
         settings.save_if_changed(&ui);
 
         ui.sys_stats.session_secs = session_start.elapsed().as_secs();
-        if let Some((avg, peak)) = AUDIO_LOAD.take_recent() {
+        let recent = AUDIO_LOAD.take_recent();
+        if let Some((avg, peak)) = recent {
             ui.sys_stats.audio_load = Some((avg, load_peak.update(peak)));
             ui.sys_stats.audio_overruns = AUDIO_LOAD.totals().overruns;
         }
         if last_load_log.elapsed().as_secs() >= LOAD_LOG_SECS {
             let now = AUDIO_LOAD.totals();
             if now.callbacks > logged_totals.callbacks {
-                eprintln!("[load] last {}s: {}", LOAD_LOG_SECS, now.since(&logged_totals).summary());
+                let dropouts = alsa::dropouts().unwrap_or(0);
+                let new = dropouts - logged_dropouts;
+                eprintln!("[load] last {}s: {}, {new} dropouts", LOAD_LOG_SECS, now.since(&logged_totals).summary());
+                logged_dropouts = dropouts;
             }
             logged_totals = now;
             last_load_log = Instant::now();
@@ -1443,9 +1484,17 @@ fn main() {
             last_bat_poll = Instant::now();
         }
 
+        if ui.dev_overlay != dev.is_some() {
+            dev = ui.dev_overlay.then(|| DevMonitor::new(&AUDIO_LOAD));
+        }
+
         // Take a ~1-microsecond telemetry snapshot, then render the entire UI completely unlocked!
         let (play_mode, heads, peaks, ducked, scope) = {
-            let g = shared.lock().unwrap();
+            let mut g = shared.lock().unwrap();
+            g.engine.profile(ui.dev_overlay);
+            if let Some(dev) = &mut dev {
+                dev.read_engine(&mut g.engine);
+            }
             (
                 g.engine.sequencer.mode,
                 g.engine.playheads(),
@@ -1455,6 +1504,7 @@ fn main() {
             )
         };
         ui.ducked = ducked;
+        ui.sys_stats.dev = dev.as_mut().zip(recent).map(|(d, recent)| d.update(&AUDIO_LOAD, recent, frame_ms, &heads));
         ui.render(&mut fb, &ui_project, play_mode, &heads, &peaks, &scope);
 
         unsafe {
@@ -1492,7 +1542,7 @@ fn main() {
     unsafe {
         if audio_dev != 0 {
             (sdl.close_audio_device)(audio_dev);
-            eprintln!("[load] whole session: {}", AUDIO_LOAD.totals().summary());
+            eprintln!("[load] whole session: {}, {} dropouts", AUDIO_LOAD.totals().summary(), alsa::dropouts().unwrap_or(0));
         }
         for gc in opened_controllers {
             (sdl.game_controller_close)(gc);

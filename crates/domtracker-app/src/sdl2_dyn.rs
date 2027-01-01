@@ -149,7 +149,7 @@ impl SDL_Event {
 }
 
 #[cfg(not(windows))]
-mod dl {
+pub(crate) mod dl {
     use super::{c_char, c_int, c_void};
 
     #[link(name = "dl")]
@@ -189,7 +189,7 @@ mod dl {
 }
 
 #[cfg(windows)]
-mod dl {
+pub(crate) mod dl {
     use super::{c_char, c_int, c_void};
 
     #[link(name = "kernel32")]
@@ -237,6 +237,7 @@ pub struct Sdl2 {
         unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void, c_int) -> c_int,
     pub poll_event: unsafe extern "C" fn(*mut SDL_Event) -> c_int,
     pub delay: unsafe extern "C" fn(u32),
+    pub get_current_audio_driver: unsafe extern "C" fn() -> *const c_char,
     pub open_audio_device: unsafe extern "C" fn(
         *const c_char,
         c_int,
@@ -300,6 +301,7 @@ impl Sdl2 {
                 update_texture: load_sym(handle, "SDL_UpdateTexture")?,
                 poll_event: load_sym(handle, "SDL_PollEvent")?,
                 delay: load_sym(handle, "SDL_Delay")?,
+                get_current_audio_driver: load_sym(handle, "SDL_GetCurrentAudioDriver")?,
                 open_audio_device: load_sym(handle, "SDL_OpenAudioDevice")?,
                 pause_audio_device: load_sym(handle, "SDL_PauseAudioDevice")?,
                 close_audio_device: load_sym(handle, "SDL_CloseAudioDevice")?,
@@ -313,6 +315,12 @@ impl Sdl2 {
                 joystick_instance_id: load_sym(handle, "SDL_JoystickInstanceID")?,
             })
         }
+    }
+
+    /// Such as "alsa" or "pulseaudio", or empty if there is no audio.
+    pub fn audio_driver(&self) -> String {
+        let name = unsafe { (self.get_current_audio_driver)() };
+        if name.is_null() { String::new() } else { unsafe { CStr::from_ptr(name) }.to_string_lossy().into_owned() }
     }
 
     pub fn last_error(&self) -> String {

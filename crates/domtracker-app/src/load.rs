@@ -4,7 +4,11 @@
 //! result in atomics that the UI thread reads without blocking it.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::OnceLock;
 use std::time::Instant;
+
+/// How many buffers' loads are kept, about 8 seconds of them.
+const HISTORY: usize = 344;
 
 /// A buffer that takes more than this share of its time counts as close to a dropout.
 pub const HIGH_LOAD: f32 = 0.8;
@@ -22,6 +26,14 @@ pub struct LoadMeter {
     high: AtomicU64,
     overruns: AtomicU64,
     frames: AtomicU32,
+    /// The latest loads, as f32 bits. Buffer n is at n % HISTORY.
+    history: [AtomicU32; HISTORY],
+    /// Longest wait between two buffers, and for the song's lock, since the UI last took them.
+    gap_ns: AtomicU64,
+    lock_ns: AtomicU64,
+    /// When the last buffer was asked for, in ns after `epoch`.
+    last_start: AtomicU64,
+    epoch: OnceLock<Instant>,
 }
 
 impl LoadMeter {
@@ -36,11 +48,17 @@ impl LoadMeter {
             high: AtomicU64::new(0),
             overruns: AtomicU64::new(0),
             frames: AtomicU32::new(0),
+            history: [const { AtomicU32::new(0) }; HISTORY],
+            gap_ns: AtomicU64::new(0),
+            lock_ns: AtomicU64::new(0),
+            last_start: AtomicU64::new(0),
+            epoch: OnceLock::new(),
         }
     }
 
-    /// Called by the audio callback once its buffer is done. Only one thread may call it.
-    pub fn record(&self, started: Instant, frames: usize, sample_rate: u32) {
+    /// Called by the audio callback once its buffer is done. Only one thread may call it. `locked` is
+    /// when it got hold of the song.
+    pub fn record(&self, started: Instant, locked: Instant, frames: usize, sample_rate: u32) {
         let busy = started.elapsed().as_nanos() as u64;
         let budget = frames as u64 * 1_000_000_000 / sample_rate.max(1) as u64;
         if budget == 0 {
@@ -63,6 +81,14 @@ impl LoadMeter {
         if load >= 1.0 {
             self.overruns.fetch_add(1, Relaxed);
         }
+        let n = self.callbacks.load(Relaxed);
+        self.history[n as usize % HISTORY].store(load.to_bits(), Relaxed);
+        let start = started.saturating_duration_since(*self.epoch.get_or_init(|| started)).as_nanos() as u64;
+        let last = self.last_start.swap(start, Relaxed);
+        if n > 0 {
+            self.gap_ns.fetch_max(start.saturating_sub(last), Relaxed);
+        }
+        self.lock_ns.fetch_max(locked.saturating_duration_since(started).as_nanos() as u64, Relaxed);
         self.busy_ns.fetch_add(busy, Relaxed);
         self.budget_ns.fetch_add(budget, Relaxed);
         self.frames.store(frames as u32, Relaxed);
@@ -76,6 +102,19 @@ impl LoadMeter {
         }
         let peak = f32::from_bits(self.window_peak.swap(0, Relaxed));
         Some((f32::from_bits(self.avg.load(Relaxed)), peak))
+    }
+
+    /// The loads of the latest buffers, oldest first.
+    pub fn history(&self) -> Vec<f32> {
+        let n = self.callbacks.load(Relaxed);
+        let first = n.saturating_sub(HISTORY as u64);
+        (first..n).map(|i| f32::from_bits(self.history[i as usize % HISTORY].load(Relaxed))).collect()
+    }
+
+    /// The longest waits since the last call, in ms: between buffers, and for the song's lock.
+    pub fn take_waits(&self) -> (f32, f32) {
+        let ms = |ns: &AtomicU64| ns.swap(0, Relaxed) as f32 / 1e6;
+        (ms(&self.gap_ns), ms(&self.lock_ns))
     }
 
     pub fn totals(&self) -> LoadTotals {
@@ -174,13 +213,22 @@ mod tests {
         assert_eq!(m.take_recent(), None);
         // 441 frames at 44.1 kHz leave 10 ms; sleeping 12 ms is an overrun
         let t = Instant::now() - Duration::from_millis(12);
-        m.record(t, 441, 44100);
+        m.record(t, t + Duration::from_millis(3), 441, 44100);
         let (avg, peak) = m.take_recent().unwrap();
         assert!(avg >= 1.2 && peak >= 1.2, "{avg} {peak}");
         assert_eq!(m.take_recent().unwrap().1, 0.0, "the peak resets once taken");
         let tot = m.totals();
         assert_eq!((tot.callbacks, tot.high, tot.overruns, tot.frames), (1, 1, 1, 441));
         assert!((tot.seconds - 0.01).abs() < 1e-9);
+        assert_eq!(m.take_waits(), (0.0, 3.0));
+        // The next is asked for 25 ms later
+        let t = t + Duration::from_millis(25);
+        m.record(t, t, 441, 44100);
+        assert_eq!(m.take_waits(), (25.0, 0.0));
+        assert_eq!(m.history().len(), 2);
+        (0..400).for_each(|_| m.record(Instant::now(), Instant::now(), 441, 44100));
+        let history = m.history();
+        assert!(history.len() == HISTORY && history.iter().all(|&l| l < 1.0), "the oldest make way");
     }
 
     #[test]

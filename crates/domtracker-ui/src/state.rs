@@ -238,6 +238,8 @@ pub struct SystemStats {
     pub audio_load: Option<(f32, f32)>,
     /// Buffers that took longer than they last, each a likely click.
     pub audio_overruns: u64,
+    /// For the developer overlay, while it's open.
+    pub dev: Option<crate::dev::DevStats>,
 }
 
 impl Default for SystemStats {
@@ -249,6 +251,7 @@ impl Default for SystemStats {
             roller_ram_kb: 0,
             audio_load: None,
             audio_overruns: 0,
+            dev: None,
         }
     }
 }
@@ -360,6 +363,8 @@ pub struct UiState {
     pub theme_editor: ThemeEditorState,
     pub render_cfg: RenderSettings,
     pub sys_stats: SystemStats,
+    /// Shows audio load in detail on PERFORM.
+    pub dev_overlay: bool,
     // Last-used values for LSDJ/M8 instant tap-to-insert
     pub last_chain: u8,
     pub last_phrase: u8,
@@ -573,6 +578,7 @@ impl Default for UiState {
             theme_editor: ThemeEditorState::default(),
             render_cfg: RenderSettings::default(),
             sys_stats: SystemStats::default(),
+            dev_overlay: false,
             last_chain: 0,
             last_phrase: 0,
             last_note: 60,

@@ -10,6 +10,7 @@ mod loops;
 pub mod map;
 mod mods;
 mod oscs;
+pub mod dev;
 pub mod perform;
 pub mod render;
 pub mod settings;
@@ -915,6 +916,24 @@ mod tests {
         // Performing never edits the song
         assert_eq!(p.phrases, before);
         assert!(!ui.dirty);
+    }
+
+    #[test]
+    fn a_hidden_chord_on_perform_shows_the_developer_overlay() {
+        use crate::state::UiAction;
+        let mut p = create_demo_project(44100);
+        let mut ui = UiState { screen: Screen::Perform, ..Default::default() };
+        for (chord, on) in [([Button::Shift, Button::Alt], true), ([Button::Alt, Button::Shift], false)] {
+            for btn in chord.into_iter().chain([Button::Play]) {
+                assert!(matches!(ui.set_button(btn, true, &mut p), UiAction::None), "it doesn't start the song");
+            }
+            for btn in chord.into_iter().chain([Button::Play]) {
+                ui.set_button(btn, false, &mut p);
+            }
+            assert_eq!((ui.dev_overlay, ui.perform.group), (on, 0));
+        }
+        // Play still plays
+        assert!(matches!(ui.set_button(Button::Play, true, &mut p), UiAction::TogglePlaySong { .. }));
     }
 
     #[test]

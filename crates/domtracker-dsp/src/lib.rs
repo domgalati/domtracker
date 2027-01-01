@@ -86,6 +86,33 @@ mod tests {
     }
 
     #[test]
+    fn measuring_tracks_changes_no_sound_and_finds_the_busy_one() {
+        use domtracker_core::model::InstrumentKind;
+        use domtracker_core::perform::FxMove;
+        let mut p = domtracker_core::io::create_demo_project(44100);
+        // MACROSYN's sample rate is shared by every engine, and other tests change it
+        for inst in p.instruments.iter_mut().filter(|i| i.kind == InstrumentKind::Macrosynth) {
+            inst.set_kind(InstrumentKind::Analog);
+        }
+        let play = |measure: bool| {
+            let mut engine = AudioEngine::new(44100);
+            engine.profile(measure);
+            engine.start_song(&p, 0);
+            for cmd in [FxCmd::Shf, FxCmd::Drv, FxCmd::Det, FxCmd::Rsn] {
+                engine.sequencer.set_fx(0, FxMove::live(FxMove::index_of(cmd), 1, 1), true);
+            }
+            let mut out = vec![0.0f32; 44100 * 2];
+            engine.render(&p, &mut out);
+            (out, engine.take_track_loads())
+        };
+        let ((plain, off), (measured, on)) = (play(false), play(true));
+        assert_eq!(off, [[0.0; 2]; 8]);
+        assert!(plain == measured);
+        let most = (0..8).max_by(|&a, &b| on[a][1].total_cmp(&on[b][1]));
+        assert_eq!(most, Some(0), "{on:?}");
+    }
+
+    #[test]
     fn roller_ram_budget_fits_512mb_handhelds_easily() {
         let engine = AudioEngine::new(44100);
         let bytes = engine.roller_mem_bytes();
