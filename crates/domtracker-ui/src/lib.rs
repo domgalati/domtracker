@@ -650,7 +650,6 @@ mod tests {
                     let on = |i: u8| bits & (1 << i) != 0;
                     let h = &mut ui.held;
                     (h.edit, h.opt, h.shift, h.alt, h.select) = (on(0), on(1), on(2), on(3), on(4));
-                    ui.perform.held = on(0) as u8;
                     if let Some((buttons, help)) = ui.held_help(&p) {
                         let line = format!("{} {}", ui.hint(buttons), ui.hint(&help));
                         assert!(line.chars().count() <= 52, "too long: {line}");
@@ -658,7 +657,6 @@ mod tests {
                     }
                 }
                 ui.held = Default::default();
-                ui.perform.held = 0;
             }
         };
         use Screen::*;
@@ -785,7 +783,7 @@ mod tests {
         for screen in [Screen::Song, Screen::Phrase, Screen::Instrument, Screen::Perform] {
             let mut ui = UiState { screen, status_ttl: 0, ..Default::default() };
             let quiet = shot(&ui);
-            ui.set_status("LATCHED - {O}:RELEASE  {S}+{E}:REGROUP ALL");
+            ui.set_status("LATCHED - TAP THE PAD TO END IT");
             let message = shot(&ui);
             assert!(message[..bottom] != quiet[..bottom], "the message shows in the header");
             assert!(message[bottom..] == quiet[bottom..], "and covers nothing else");
@@ -861,54 +859,58 @@ mod tests {
     }
 
     #[test]
-    fn perform_screen_holds_latches_groups_and_regroups() {
+    fn perform_pads_hold_stack_latch_and_outlive_the_screen() {
         use crate::state::UiAction;
+        use domtracker_core::fx::FxCmd;
         use domtracker_core::perform::Bend;
 
         let mut p = create_demo_project(44100);
-        let mut ui = UiState { screen: Screen::Mixer, ..Default::default() };
         let before = p.phrases.clone();
-        ui.set_button(Button::Shift, true, &mut p);
-        ui.set_button(Button::Right, true, &mut p);
-        ui.set_button(Button::Shift, false, &mut p);
-        assert_eq!(ui.screen, Screen::Perform);
-
-        // Hold plays the move, the D-pad changes it live, release sends the track home
+        let mut ui = UiState { screen: Screen::Perform, ..Default::default() };
+        // LOOP is on Edit and GATE on the left pad. The D-pad shapes whichever was pressed last
         let a = ui.set_button(Button::Edit, true, &mut p);
         assert!(matches!(a, UiAction::Bend { mask: 1, bend: Some(Bend::Loop(4)) }));
         let a = ui.set_button(Button::Left, true, &mut p);
         assert!(matches!(a, UiAction::Bend { mask: 1, bend: Some(Bend::Loop(3)) }));
-        // ...even after leaving the screen
+        assert!(matches!(ui.set_button(Button::Up, true, &mut p), UiAction::None), "LOOP has one setting");
+        let gate = |a: &UiAction| match *a {
+            UiAction::LiveFx { mask, fx, on } if fx.cmd() == FxCmd::Gat => Some((mask, fx.val(), on)),
+            _ => None,
+        };
+        assert_eq!(gate(&ui.set_button(Button::PadLeft, true, &mut p)), Some((1, 0x48, true)));
+        assert_eq!(gate(&ui.set_button(Button::Right, true, &mut p)), Some((1, 0x88, true)));
+        assert_eq!(gate(&ui.set_button(Button::Up, true, &mut p)), Some((1, 0x8C, true)));
+        assert_eq!((ui.song_track, ui.perform.bank), (0, 0), "the D-pad only shapes while a pad is held");
+        // Letting one go leaves the other, which the D-pad goes back to
+        assert_eq!(gate(&ui.set_button(Button::PadLeft, false, &mut p)), Some((1, 0x8C, false)));
+        let a = ui.set_button(Button::Left, true, &mut p);
+        assert!(matches!(a, UiAction::Bend { bend: Some(Bend::Loop(2)), .. }));
+        // A hold ends when it's let go, even after leaving the screen
         ui.set_button(Button::Shift, true, &mut p);
         ui.set_button(Button::Left, true, &mut p);
+        ui.set_button(Button::Shift, false, &mut p);
         assert_eq!(ui.screen, Screen::Mixer);
         let a = ui.set_button(Button::Edit, false, &mut p);
         assert!(matches!(a, UiAction::Bend { mask: 1, bend: None }));
-        ui.set_button(Button::Right, true, &mut p);
-        ui.set_button(Button::Shift, false, &mut p);
+        ui.screen = Screen::Perform;
 
-        // Group tracks 1 and 3, then latch by pressing Opt during a hold
+        // Alt latches everything held, and a latched pad ends with a tap. Its settings are kept
+        ui.set_button(Button::PadLeft, true, &mut p);
+        ui.set_button(Button::Edit, true, &mut p);
         ui.set_button(Button::Alt, true, &mut p);
         ui.set_button(Button::Alt, false, &mut p);
-        assert_eq!(ui.perform.group, 0b001);
+        assert_eq!(ui.perform.group, 0, "latching is not a tap");
+        for btn in [Button::Edit, Button::PadLeft] {
+            assert!(matches!(ui.set_button(btn, false, &mut p), UiAction::None));
+        }
+        assert_eq!(gate(&ui.set_button(Button::PadLeft, true, &mut p)), Some((1, 0x8C, true)));
+        assert_eq!(gate(&ui.set_button(Button::PadLeft, false, &mut p)), Some((1, 0x8C, false)));
+        // With Alt down first, a pad starts latched
         ui.set_button(Button::Alt, true, &mut p);
-        ui.set_button(Button::Down, true, &mut p);
-        ui.set_button(Button::Down, true, &mut p);
+        assert!(gate(&ui.set_button(Button::PadLeft, true, &mut p)).is_some());
+        assert!(matches!(ui.set_button(Button::PadLeft, false, &mut p), UiAction::None));
         ui.set_button(Button::Alt, false, &mut p);
-        assert_eq!((ui.song_track, ui.perform.group), (2, 0b001), "moving the cursor is not a tap");
-        ui.set_button(Button::Alt, true, &mut p);
-        ui.set_button(Button::Alt, false, &mut p);
-        let a = ui.set_button(Button::Edit, true, &mut p);
-        assert!(matches!(a, UiAction::Bend { mask: 0b101, bend: Some(_) }));
-        ui.set_button(Button::Opt, true, &mut p);
-        ui.set_button(Button::Opt, false, &mut p);
-        assert!(matches!(ui.set_button(Button::Edit, false, &mut p), UiAction::None));
-        let a = ui.set_button(Button::Opt, true, &mut p);
-        assert!(matches!(a, UiAction::ToggleBend { mask: 0b101, .. }));
-        ui.set_button(Button::Opt, false, &mut p);
-
-        ui.set_button(Button::Shift, true, &mut p);
-        assert!(matches!(ui.set_button(Button::Edit, true, &mut p), UiAction::Regroup));
+        assert_eq!(ui.perform.group, 0);
 
         // Performing never edits the song
         assert_eq!(p.phrases, before);
@@ -916,63 +918,90 @@ mod tests {
     }
 
     #[test]
-    fn perform_amounts_change_while_held_and_are_remembered() {
+    fn perform_picks_tracks_banks_mutes_and_solos() {
         use crate::state::UiAction;
-        use domtracker_core::fx::FxCmd;
-        use domtracker_core::perform::Bend;
-
         let mut p = create_demo_project(44100);
         let mut ui = UiState { screen: Screen::Perform, ..Default::default() };
-        // Rolling down the loop lengths carries on below one step, without moving the track cursor
-        ui.set_button(Button::Edit, true, &mut p);
-        let roll: Vec<_> = (0..6).map(|_| ui.set_button(Button::Left, true, &mut p)).collect();
-        assert!(matches!(
-            roll[..],
-            [
-                UiAction::Bend { bend: Some(Bend::Loop(3)), .. },
-                UiAction::Bend { bend: Some(Bend::Loop(2)), .. },
-                UiAction::Bend { bend: Some(Bend::Loop(1)), .. },
-                UiAction::Bend { bend: Some(Bend::Roll(2)), .. },
-                UiAction::Bend { bend: Some(Bend::Roll(4)), .. },
-                UiAction::None
-            ]
-        ));
-        assert_eq!(ui.song_track, 0);
-        // A held bend swaps with REVERSE, never with an effect
-        let a = ui.set_button(Button::Down, true, &mut p);
-        assert!(matches!(a, UiAction::Bend { mask: 1, bend: Some(Bend::Reverse) }));
-        let a = ui.set_button(Button::Down, true, &mut p);
-        assert!(matches!(a, UiAction::Bend { mask: 1, bend: Some(Bend::Roll(4)) }));
+        tap(&mut ui, &mut p, &[Button::Alt]);
+        tap(&mut ui, &mut p, &[Button::Down]);
+        tap(&mut ui, &mut p, &[Button::Down]);
+        tap(&mut ui, &mut p, &[Button::Alt]);
+        assert_eq!((ui.song_track, ui.perform.group), (2, 0b101));
+        let a = ui.set_button(Button::Edit, true, &mut p);
+        assert!(matches!(a, UiAction::Bend { mask: 0b101, bend: Some(_) }));
         ui.set_button(Button::Edit, false, &mut p);
 
-        // SHUFFLE is the third move, and works the same way
-        for _ in 0..2 {
-            ui.set_button(Button::Down, true, &mut p);
-        }
-        let a = ui.set_button(Button::Edit, true, &mut p);
-        assert!(matches!(a, UiAction::LiveFx { mask: 1, fx: Some(f) } if (f.cmd, f.amount) == (FxCmd::Rnd, "1/16")));
-        let a = ui.set_button(Button::Right, true, &mut p);
-        assert!(matches!(a, UiAction::LiveFx { mask: 1, fx: Some(f) } if f.amount == "1/32"));
-        let a = ui.set_button(Button::Edit, false, &mut p);
-        assert!(matches!(a, UiAction::LiveFx { mask: 1, fx: None }));
-        let a = ui.set_button(Button::Opt, true, &mut p);
-        assert!(matches!(a, UiAction::ToggleFx { mask: 1, fx } if fx.amount == "1/32"));
-
-        // With nothing held, an amount changes silently and is there when the move is played
-        assert!(matches!(ui.set_button(Button::Left, true, &mut p), UiAction::None));
-        let a = ui.set_button(Button::Opt, true, &mut p);
-        assert!(matches!(a, UiAction::ToggleFx { mask: 1, fx } if fx.amount == "1/16"));
-
-        // Up from LOOP wraps to the last effect, and the track cursor only moves with Alt
-        ui.perform.move_idx = 0;
-        ui.set_button(Button::Up, true, &mut p);
-        let a = ui.set_button(Button::Opt, true, &mut p);
-        assert!(matches!(a, UiAction::ToggleFx { fx, .. } if fx.cmd == FxCmd::Rvt));
-        assert_eq!(ui.song_track, 0);
+        // Mutes and solos go by the group too, and make it all the same before switching it off
+        p.mixer.track_muted[0] = true;
+        tap(&mut ui, &mut p, &[Button::Alt, Button::Left]);
+        assert_eq!(p.mixer.track_muted[..4], [true, false, true, false]);
+        tap(&mut ui, &mut p, &[Button::Alt, Button::Left]);
+        assert!(!p.mixer.track_muted.contains(&true));
+        tap(&mut ui, &mut p, &[Button::Alt, Button::Right]);
+        assert_eq!(p.mixer.track_solo[..4], [true, false, true, false]);
+        tap(&mut ui, &mut p, &[Button::Alt, Button::Up]);
+        assert_eq!(ui.perform.group, 0xFF);
+        tap(&mut ui, &mut p, &[Button::Alt, Button::Up]);
+        assert_eq!(ui.perform.group, 0);
         ui.set_button(Button::Alt, true, &mut p);
-        ui.set_button(Button::Up, true, &mut p);
-        assert_eq!(ui.song_track, 7);
+        assert!(matches!(ui.set_button(Button::Down, true, &mut p), UiAction::Regroup));
+        ui.set_button(Button::Alt, false, &mut p);
+
+        // Banks wrap, and put other moves under the same buttons
+        tap(&mut ui, &mut p, &[Button::Left]);
+        assert_eq!(ui.perform.bank, 7);
+        tap(&mut ui, &mut p, &[Button::Right]);
+        tap(&mut ui, &mut p, &[Button::Right]);
+        assert_eq!((ui.perform.bank, ui.song_track), (1, 2));
+        let a = ui.set_button(Button::Edit, true, &mut p);
+        assert!(matches!(a, UiAction::LiveFx { mask: 0b100, fx, on: true } if fx.cmd() == FxCmd::Tps));
         assert!(!ui.dirty);
+    }
+
+    #[test]
+    fn letting_go_of_reverse_goes_back_to_a_bend_still_held() {
+        use crate::state::UiAction;
+        use domtracker_core::perform::Bend;
+        let mut p = create_demo_project(44100);
+        let mut ui = UiState { screen: Screen::Perform, ..Default::default() };
+        ui.set_button(Button::Edit, true, &mut p); // LOOP
+        ui.perform.bank = 3; // REVERSE is on Opt here
+        let a = ui.set_button(Button::Opt, true, &mut p);
+        assert!(matches!(a, UiAction::Bend { bend: Some(Bend::Reverse), .. }));
+        let a = ui.set_button(Button::Opt, false, &mut p);
+        assert!(matches!(a, UiAction::Bend { bend: Some(Bend::Loop(4)), .. }));
+    }
+
+    #[test]
+    fn the_extra_face_buttons_are_pads_only_on_perform() {
+        let mut ui = UiState::default();
+        assert_eq!(ui.resolve_button(Button::PadLeft, true), Button::Shift);
+        // Let go on PERFORM, it's still the Shift it was pressed as, and the other way around
+        ui.screen = Screen::Perform;
+        assert_eq!(ui.resolve_button(Button::PadLeft, false), Button::Shift);
+        assert_eq!(ui.resolve_button(Button::PadTop, true), Button::PadTop);
+        ui.screen = Screen::Song;
+        assert_eq!(ui.resolve_button(Button::PadTop, false), Button::PadTop);
+        assert_eq!(ui.resolve_button(Button::PadTop, true), Button::Alt);
+        assert_eq!(ui.resolve_button(Button::Edit, true), Button::Edit);
+    }
+
+    #[test]
+    fn help_fits_for_every_pad_held() {
+        let mut p = create_demo_project(44100);
+        for pad_hints in [true, false] {
+            let mut ui = UiState { screen: Screen::Perform, pad_hints, ..Default::default() };
+            for bank in 0..8 {
+                ui.perform.bank = bank;
+                for btn in [Button::Edit, Button::Opt, Button::PadTop, Button::PadLeft] {
+                    ui.set_button(btn, true, &mut p);
+                    let (_, help) = ui.held_help(&p).unwrap();
+                    let help = ui.hint(&help);
+                    assert!(help.chars().count() <= 52 && help.contains("LATCH"), "{help}");
+                    ui.set_button(btn, false, &mut p);
+                }
+            }
+        }
     }
 
     #[test]

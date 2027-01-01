@@ -44,8 +44,10 @@ pub const SDL_HAT_LEFT: u8 = 0x08;
 
 // SDL_Scancode values
 pub const SCANCODE_A: i32 = 4;
+pub const SCANCODE_C: i32 = 6;
 pub const SCANCODE_Q: i32 = 20;
 pub const SCANCODE_S: i32 = 22;
+pub const SCANCODE_V: i32 = 25;
 pub const SCANCODE_W: i32 = 26;
 pub const SCANCODE_X: i32 = 27;
 pub const SCANCODE_Z: i32 = 29;

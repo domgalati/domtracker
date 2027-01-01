@@ -87,6 +87,8 @@ fn map_scancode(sc: i32) -> Option<Button> {
         SCANCODE_SPACE | SCANCODE_RETURN => Some(Button::Play),
         SCANCODE_LCTRL | SCANCODE_RCTRL | SCANCODE_W => Some(Button::Alt),
         SCANCODE_TAB => Some(Button::Select),
+        SCANCODE_C => Some(Button::PadTop),
+        SCANCODE_V => Some(Button::PadLeft),
         _ => None,
     }
 }
@@ -99,9 +101,12 @@ fn map_controller_button(btn: u8) -> Option<Button> {
         CTRL_DPAD_RIGHT => Some(Button::Right),
         CTRL_A => Some(Button::Edit),
         CTRL_B => Some(Button::Opt),
-        CTRL_LEFTSHOULDER | CTRL_X => Some(Button::Shift),
+        CTRL_LEFTSHOULDER => Some(Button::Shift),
+        // SDL names these by where they are on an Xbox pad, whatever is printed on them
+        CTRL_X => Some(Button::PadLeft),
+        CTRL_Y => Some(Button::PadTop),
         CTRL_START => Some(Button::Play),
-        CTRL_RIGHTSHOULDER | CTRL_Y => Some(Button::Alt),
+        CTRL_RIGHTSHOULDER => Some(Button::Alt),
         CTRL_BACK => Some(Button::Select),
         _ => None,
     }
@@ -129,8 +134,10 @@ fn map_raw_joy_button(btn: u8) -> Option<Button> {
         // Also support standard 0=A, 1=B, 4=L1, 5=R1, 7=START on generic USB pads via SDL_GameController
         5 => Some(Button::Edit),
         4 => Some(Button::Opt),
-        8 | 6 => Some(Button::Shift),
-        9 | 7 => Some(Button::Alt),
+        6 => Some(Button::PadLeft),
+        7 => Some(Button::PadTop),
+        8 => Some(Button::Shift),
+        9 => Some(Button::Alt),
         12 => Some(Button::Select),
         13 => Some(Button::Play),
         _ => None,
@@ -281,14 +288,12 @@ fn apply_ui_action(
             g.engine.stop_preview();
         }
         UiAction::Bend { .. }
-        | UiAction::LiveFx { .. }
-        | UiAction::ToggleBend { .. }
-        | UiAction::ToggleFx { .. } => {
+        | UiAction::LiveFx { .. } => {
             let mut g = shared.lock().unwrap();
             let seq = &mut g.engine.sequencer;
             if seq.mode == PlayMode::Stopped {
                 let release =
-                    matches!(action, UiAction::Bend { bend: None, .. } | UiAction::LiveFx { fx: None, .. });
+                    matches!(action, UiAction::Bend { bend: None, .. } | UiAction::LiveFx { on: false, .. });
                 if !release {
                     ui.set_status("PRESS {P} FIRST, THEN PLAY A MOVE");
                 }
@@ -297,9 +302,7 @@ fn apply_ui_action(
             let tracks = |mask: u8| (0..TRACK_COUNT).filter(move |t| mask & (1 << t) != 0);
             match action {
                 UiAction::Bend { mask, bend } => tracks(mask).for_each(|t| seq.set_bend(t, bend)),
-                UiAction::LiveFx { mask, fx } => tracks(mask).for_each(|t| seq.set_fx(t, fx)),
-                UiAction::ToggleBend { mask, bend } => _ = seq.toggle_bend(mask, bend),
-                UiAction::ToggleFx { mask, fx } => _ = seq.toggle_fx(mask, fx),
+                UiAction::LiveFx { mask, fx, on } => tracks(mask).for_each(|t| seq.set_fx(t, fx, on)),
                 _ => {}
             }
         }
@@ -515,6 +518,7 @@ fn dispatch_button(
     export: &mut Option<ExportJob>,
     running: &mut bool,
 ) {
+    let btn = ui.resolve_button(btn, down);
     // Run UI state & any directory browsing completely OUTSIDE the real-time audio mutex!
     let mut action = ui.set_button(btn, down, ui_project);
     // Sync cheap Arc-shared project snapshot to audio thread only on key press/release
@@ -914,7 +918,7 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
     })?;
     shot("message", &|u, _| {
         u.screen = Screen::Perform;
-        u.set_status("LATCHED - {O}:RELEASE  {S}+{E}:REGROUP ALL");
+        u.set_status("LATCHED - TAP THE PAD TO END IT");
     })?;
     shot("message_short", &|u, p| {
         (u.screen, u.phrase_id) = (Screen::Phrase, 5);
@@ -936,31 +940,46 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
         u.render_cfg.progress = Some(0.43);
     })?;
 
-    // PERFORM with tracks bent away from their ghosts
+    // PERFORM: LOOP and GATE held on two tracks, with others latched
     let mut live = AudioEngine::new(SAMPLE_RATE);
     live.start_song(project, 0);
     let step = (SAMPLE_RATE as f32 * 15.0 / project.bpm) as usize;
     live.render(project, &mut vec![0.0; step * 6 * 2]);
-    live.sequencer.set_bend(0, Some(Bend::Loop(3)));
-    live.sequencer.set_bend(2, Some(Bend::Loop(1)));
+    let mut ui_prf = UiState { screen: Screen::Perform, status_ttl: 0, pad_hints: true, ..Default::default() };
+    ui_prf.perform.group = 0b101;
+    let fx = |cmd, amount| {
+        let id = FxMove::index_of(cmd);
+        FxMove::live(id, amount, FxMove::ALL[id].shape_default)
+    };
+    live.sequencer.set_fx(1, fx(FxCmd::Rvt, 1), true);
     live.sequencer.set_bend(3, Some(Bend::Reverse));
+    for (cmd, amount) in [(FxCmd::Frz, 1), (FxCmd::Cru, 0), (FxCmd::Eht, 1)] {
+        live.sequencer.set_fx(3, fx(cmd, amount), true);
+    }
+    let mut copy = project.clone();
+    for btn in [Button::Edit, Button::Left, Button::PadLeft] {
+        match ui_prf.set_button(btn, true, &mut copy) {
+            UiAction::Bend { mask, bend } => (0..TRACK_COUNT).filter(|t| mask & (1 << t) != 0).for_each(|t| live.sequencer.set_bend(t, bend)),
+            UiAction::LiveFx { mask, fx, on } => (0..TRACK_COUNT).filter(|t| mask & (1 << t) != 0).for_each(|t| live.sequencer.set_fx(t, fx, on)),
+            _ => {}
+        }
+    }
     live.render(project, &mut vec![0.0; step * 5 * 2]);
-    let mut ui_prf = UiState { screen: Screen::Perform, status_ttl: 0, ..Default::default() };
-    ui_prf.song_track = 3;
-    ui_prf.perform.group = 0b1101;
+    for (name, pad) in [("perform", true), ("perform_keys", false)] {
+        ui_prf.pad_hints = pad;
+        ui_prf.render(&mut fb, project, live.sequencer.mode, &live.playheads(), &live.track_peaks, &live.scope);
+        write_ppm(&dir.join(format!("{name}.ppm")), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
+    }
+    // Every bank, with the group let go
     ui_prf.pad_hints = true;
-    ui_prf.render(&mut fb, project, live.sequencer.mode, &live.playheads(), &live.track_peaks, &live.scope);
-    write_ppm(&dir.join("perform.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
-    ui_prf.pad_hints = false;
-    ui_prf.render(&mut fb, project, live.sequencer.mode, &live.playheads(), &live.track_peaks, &live.scope);
-    write_ppm(&dir.join("perform_keys.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
-    // An effect held, with one effect alone and one stacked on a bend
-    live.sequencer.set_fx(1, Some(FxMove::ALL[5].at(2)));
-    live.sequencer.set_fx(3, Some(FxMove::ALL[0].at(2)));
-    live.render(project, &mut vec![0.0; step * 2 * 2]);
-    (ui_prf.perform.move_idx, ui_prf.perform.held) = (2, 0b1000);
-    ui_prf.render(&mut fb, project, live.sequencer.mode, &live.playheads(), &live.track_peaks, &live.scope);
-    write_ppm(&dir.join("perform_fx.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
+    for btn in [Button::Edit, Button::PadLeft] {
+        ui_prf.set_button(btn, false, &mut copy);
+    }
+    for bank in 0..8 {
+        ui_prf.perform.bank = bank;
+        ui_prf.render(&mut fb, project, live.sequencer.mode, &live.playheads(), &live.track_peaks, &live.scope);
+        write_ppm(&dir.join(format!("perform_bank{}.ppm", bank + 1)), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
+    }
 
     // SONG in LIVE mode: tracks on different rows, some about to change
     let mut jam = project.clone();
@@ -1330,7 +1349,9 @@ fn main() {
                 SDL_CONTROLLERBUTTONDOWN | SDL_CONTROLLERBUTTONUP => {
                     let down = ev.event_type() == SDL_CONTROLLERBUTTONDOWN;
                     let raw = ev.joy_button();
-                    let raw = if swapped_ab_ids.contains(&ev.joy_which()) { swap_ab(raw) } else { raw };
+                    let swapped = swapped_ab_ids.contains(&ev.joy_which());
+                    ui.xbox_pad = !swapped;
+                    let raw = if swapped { swap_ab(raw) } else { raw };
                     if let Some(btn) = map_controller_button(raw) {
                         ui.pad_hints = true;
                         repeat.on_button(btn, down, now_ms(session_start));

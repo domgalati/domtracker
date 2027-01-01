@@ -39,6 +39,8 @@ pub enum Button {
     Play,  // M8 PLAY  / Start
     Alt,   // R1 (Clone / Audition / Quick action)
     Select, // Hold for the screen map
+    PadLeft, // The face buttons besides Edit and Opt, by position. See `resolve_button`
+    PadTop,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -270,12 +272,8 @@ pub enum UiAction {
     StopPreview,
     /// Bend the tracks in `mask`, or with no `bend` send them home.
     Bend { mask: u8, bend: Option<Bend> },
-    /// Leave tracks bent hands-free, or send them home if they already are.
-    ToggleBend { mask: u8, bend: Bend },
-    /// Play an effect over the tracks in `mask`, or with no `fx` take it off.
-    LiveFx { mask: u8, fx: Option<LiveFx> },
-    /// Leave an effect on hands-free, or take it off if it already is.
-    ToggleFx { mask: u8, fx: LiveFx },
+    /// Play an effect over the tracks in `mask`, along with any others, or take it off.
+    LiveFx { mask: u8, fx: LiveFx, on: bool },
     /// End every bend and live effect on the next bar.
     Regroup,
     SaveProject,
@@ -347,6 +345,10 @@ pub struct UiState {
     pub ducked: [f32; TRACK_COUNT],
     // Perform view (see perform.rs); its track cursor is `song_track`
     pub perform: PerformState,
+    /// Whether PadLeft and PadTop were standing in for Shift and Alt when they were last pressed.
+    pub pad_is_other: [bool; 2],
+    /// The gamepad has A at the bottom and B on the right, unlike the Brick.
+    pub xbox_pad: bool,
     // Lab view (see lab.rs); it shows `inst_id`
     pub lab: LabState,
     /// For drawing the last sample shown.
@@ -561,6 +563,8 @@ impl Default for UiState {
             mixer_row: 0,
             ducked: [0.0; TRACK_COUNT],
             perform: PerformState::default(),
+            pad_is_other: [false; 2],
+            xbox_pad: false,
             lab: LabState::default(),
             peaks: Default::default(),
             project_row: 0,
@@ -714,6 +718,7 @@ impl UiState {
             Button::Play => self.held.play = down,
             Button::Alt => self.held.alt = down,
             Button::Select => self.held.select = down,
+            Button::PadLeft | Button::PadTop => {}
         }
         if self.confirm.is_none() {
             if let Some(game) = &mut self.game {
@@ -731,8 +736,10 @@ impl UiState {
         } else if !down {
             self.perform_alt_release();
         }
-        if btn == Button::Edit && !down && self.perform.held != 0 {
-            return self.perform_release();
+        if !down {
+            if let Some(action) = self.perform_release(btn) {
+                return action;
+            }
         }
         if self.confirm.is_some() {
             return self.confirm_button(btn, down);
@@ -748,7 +755,7 @@ impl UiState {
             return UiAction::None;
         }
         if down && self.screen == Screen::Perform {
-            if let Some(action) = self.perform_press(btn) {
+            if let Some(action) = self.perform_press(btn, project) {
                 return action;
             }
         }

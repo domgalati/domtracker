@@ -103,11 +103,13 @@ A song holds 255 chains, 255 phrases, 128 instruments, 255 tables and 32 grooves
 | Move cursor | D-Pad / Hat 0 | Arrow keys |
 | **Edit (A)** | A | `Z` or `S` |
 | **Opt (B)** | B | `X` or `A` |
-| **Shift (L1)** | L1 / X | `Shift` or `Q` |
+| **Shift (L1)** | L1, or the left face button | `Shift` or `Q` |
 | **Play (Start)** | Start | `Space` or `Enter` |
-| **Audition (R1)** | R1 / Y | `Ctrl` or `W` |
+| **Audition (R1)** | R1, or the top face button | `Ctrl` or `W` |
 | **Map (Select)** | Select | Hold `Shift`, or `Tab` |
 | Quit | L1 + R1 + Start | `Esc` |
+
+On [`PERFORM`](#perform-independent-playheads-and-live-effects), the left and top face buttons are pads instead. On a keyboard, those are `V` and `C`.
 
 On a Mac, use `W` for Audition: macOS uses `Ctrl` with the arrow keys to switch desktops.
 
@@ -526,37 +528,78 @@ Switching back to SONG interrupts nothing: each track finishes its chain, then p
 
 ### PERFORM: independent playheads and live effects
 <p align="center">
-  <img src="images/perform.png" alt="The PERFORM screen: three tracks looped or reversed, each with an outline where it will come home to">
+  <img src="images/perform.png" alt="The PERFORM screen: eight tracks with badges for the moves playing on each, and below them four pads laid out like the buttons, two of them held">
 </p>
 
 Every track has its own playhead that you can bend while the song plays, and effects you can play over it. The song keeps running silently underneath, so a track always comes home exactly on time, and nothing you do here edits the song.
 
-* **`Up/Down`**: Choose a move: `LOOP` the last few steps, `REVERSE` through the pattern, or an effect.
-* **`Left/Right`**: Change its amount. Nothing plays unless you're holding `Edit`, so you can set a move up first. `LOOP` goes from 8 steps down to 1, then to `1/2` and `1/4` of a step. Each move remembers its amount.
-* **`Audition + Up/Down`**: Choose a track.
-* **Hold `Edit`**: Play the move from the next step; let go to send the track home. `LOOP 1/2`, the 1/32 stutter, waits for the next 1/8 note and repeats the sound that lands there.
-* **While holding `Edit`**: `Left/Right` changes the amount live, so turning `LOOP` down is a roll. `Up/Down` swaps `LOOP` with `REVERSE`, or one effect with another.
-* **`Opt`**: Latch the move so it keeps going hands-free, or release it. After changing the amount of a latched move, press `Opt` to switch to the new one. Pressing `Opt` while holding `Edit` latches what you're playing.
-* **Tap `Audition`**: Add the track to a group, or remove it. Moves are then played on the whole group.
-* **`Shift + Edit`**: Regroup. Every bend and effect ends together on the next bar.
+The four face buttons are pads. **Hold one to play its move from the next step, and let go to send the track home.** Hold several to stack them. The pads on screen sit where the buttons are.
 
-The effects are the same ones you can [write into a phrase](#effects). `LP SWEEP` repeats only on PERFORM: in a phrase, each `LPS` closes the filter once and leaves it closed.
-
-| Effect | What it does | Amounts and their commands |
+| | With no pad held | While holding a pad |
 | --- | --- | --- |
-| `SHUFFLE` | Play recent slices in a random order | `1/4` `RND C2`, `1/8` `RND 16`, `1/16` `RND 46`, `1/32` `RND 86` |
-| `TAPE STOP` | Slow to a stop over some beats | `1/2BT` `TPS 02`, `1 BT` `TPS 04`, `2 BT` `TPS 08`, `4 BT` `TPS 10` |
-| `FREEZE` | Hold the sound as a cloud of grains | `SMALL` `FRZ 44`, `MID` `FRZ 84`, `LARGE` `FRZ F4` |
-| `GATE` | Chop into pulses | `1/8` `GAT 28`, `1/16` `GAT 48`, `1/32` `GAT 88`, `1/64` `GAT C8` |
-| `CRUSH` | Bitcrush | `LOW` `CRU 64`, `MID` `CRU A8`, `HIGH` `CRU DC` |
-| `LP SWEEP` | Close a lowpass filter over this many beats, then open it and start again | `1/2BT` `LPS C4`, `1 BT` `LPS C7`, `2 BT` `LPS CB`, `4 BT` `LPS CF` |
-| `COMB` | Ring at a note, like a plucked string or a metal tube. Changing the note while it plays slides to it | `C-2` to `C-5` in semitones: `C-2` `CMB 24`, `C-3` `CMB 30`, `C-4` `CMB 3C`, `C-5` `CMB 48` |
-| `ECHO` | Throw the track into the echo; the tail rings on | `LOW` `EHT 60`, `MID` `EHT C0`, `HIGH` `EHT FF` |
-| `REVERB` | Throw the track into the reverb; the tail rings on | `LOW` `RVT 60`, `MID` `RVT C0`, `HIGH` `RVT FF` |
+| **`Left/Right`** | Change bank: eight sets of four pads | Change its main setting, such as the length of `LOOP` or the rate of `GATE` |
+| **`Up/Down`** | Choose a track | Change its second setting, if it has one |
+| **Tap `Audition`** | Add the track to a group, or remove it. Moves are then played on the whole group | Latch everything you're holding, so it keeps going hands-free |
 
-A track can have one bend and one effect at a time: latch `LOOP 4`, then hold `LP SWEEP` over it. Letting go of an effect brings back whatever the phrase had set, and nothing in the phrase, not even `FXO`, can cut a live effect short.
+* **The D-pad shapes the last pad you pressed.** The box at the bottom right names both settings. Each move remembers them.
+* **To end a latched move**, tap its pad with the same tracks chosen. Hold the pad instead to change its settings, then tap `Audition` to latch it again.
+* **`Audition` + a pad** latches it straight away.
+* **`Audition + Up`**: Group all eight tracks, or none.
+* **`Audition + Down`**: Regroup. Every bend and effect ends together on the next bar.
+* **`Audition + Left`** and **`Audition + Right`**: Mute or solo the track or group, as on `MIXER`.
 
-The solid block is what you hear; the outline is where the track will come home to. The effect's name and amount appear above the track. The header says `BENT` on every screen while any track has a bend or effect. Loops of odd lengths (`LOOP 3`) drift against the other tracks. Long samples are cut and looped too, even if they were only triggered once.
+| Bank | `Edit` | `Opt` | Top | Left |
+| --- | --- | --- | --- | --- |
+| `MAIN` | `LOOP` | `LP SWEEP` | `ECHO` | `GATE` |
+| `TAPE` | `TAPE STOP` | `TAPE GO` | `REVERB` | `HP SWEEP` |
+| `CHOP` | `SHUFFLE` | `STUTTER` | `PAN CHOP` | `SKIP` |
+| `SPACE` | `FREEZE` | `REVERSE` | `DETUNE` | `WOBBLE` |
+| `SPIN` | `SPINBACK` | `HALF SPD` | `JET` | `CRUSH` |
+| `TUNE` | `RESONATE` | `COMB` | `PITCH` | `REPEAT` |
+| `DIRT` | `DRIVE` | `PREAMP` | `RING MOD` | `FAST LOOP` |
+| `WARP` | `STRETCH` | `SILK` | `SLOWDOWN` | `LOOP` |
+
+`LOOP` and `REVERSE` bend the playhead, so a track can have one of them at a time. `LOOP` repeats the last few steps, from 8 down to 1, then `1/2` and `1/4` of a step: turn it down while you hold it for a roll. `LOOP 1/2`, the 1/32 stutter, waits for the next 1/8 note and repeats the sound that lands there.
+
+The rest are the same effects you can [write into a phrase](#effects). `LP SWEEP` and `HP SWEEP` repeat only on PERFORM: in a phrase, each `LPS` or `HPS` moves the filter once and leaves it there.
+
+| Effect | What it does | `Left/Right` | `Up/Down` | Command |
+| --- | --- | --- | --- | --- |
+| `SHUFFLE` | Play recent slices in a random order | Slice length | How many slices back it reaches | `RND` |
+| `STUTTER` | Repeat the last moment, down to a buzz | Rate | How much of each repeat sounds | `STU` |
+| `TAPE STOP` | Slow to a stop, then stay silent | Time | | `TPS` |
+| `TAPE GO` | Spin up from a standstill | Time | | `TPU` |
+| `FREEZE` | Hold the sound as a cloud of grains | Grain size | Scatter | `FRZ` |
+| `SPINBACK` | Rewind, fading to silence | Speed | Fade time | `SPN` |
+| `HALF SPD` | Play slower and lower | Speed | Tone: higher is darker | `HLF` |
+| `FAST LOOP` | Loop a short piece, sped up | Speed | Length | `DBL` |
+| `REPEAT` | Repeat, moving up or down in pitch each time | Semitones each time | Length | `RPT` |
+| `SLOWDOWN` | A roll that gets slower | How much it slows | Length to start from | `RLS` |
+| `STRETCH` | Stretch time like an old Akai sampler | How far | Grain: higher is buzzier | `AKA` |
+| `SILK` | Smooth stretch with a flanger | How far | Flanger | `SLK` |
+| `PREAMP` | Push it into a hard-clipping preamp | Drive | | `PRE` |
+| `DRIVE` | Distortion at an even level | Gain | Tone: higher is darker | `DRV` |
+| `CRUSH` | Bitcrush | Bits lost | Sample rate lost | `CRU` |
+| `LP SWEEP` | Close a lowpass filter, then open it and start again | Time | How far it closes | `LPS` |
+| `HP SWEEP` | Thin the sound out with a highpass filter, then start again | Time | How far it goes | `HPS` |
+| `WOBBLE` | Bandpass filter that moves with the beat | Rate | Resonance | `WOB` |
+| `COMB` | Ring at a note, like a plucked string or a metal tube. Changing the note slides to it | Note, `C-2` to `C-5` | How long it rings | `CMB`, `CMF` |
+| `RESONATE` | Set Mutable Instruments Rings ringing at a note | Note, `C-2` to `C-5` | How long it rings | `RSN`, `RSD` |
+| `RING MOD` | Metallic ring modulation | Frequency | Drift | `RNG` |
+| `DETUNE` | Spread it wide with two detuned copies | Detune | Width | `DET` |
+| `PITCH` | Shift the pitch without changing the speed | Semitones | Mix | `SHF` |
+| `JET` | Flanger in time with the song | Time for one sweep | Feedback | `JET` |
+| `GATE` | Chop into pulses | Rate | Gap | `GAT` |
+| `PAN CHOP` | Jump between left and right | Rate | Width | `PCH` |
+| `SKIP` | Leave out every 2nd, 3rd or 4th step | Step length | Which to leave out | `SKP` |
+| `ECHO` | Throw the track into the echo; the tail rings on | Send | | `EHT` |
+| `REVERB` | Throw the track into the reverb; the tail rings on | Send | | `RVT` |
+
+Effects stack, on their own or over a bend, with one exception: the first twelve, from `SHUFFLE` to `SILK`, all replay what the track just played, so only the last one pressed is heard. Let it go and the one before comes back. On `COMB` and `RESONATE`, the ring setting `SONG` keeps whatever `CMF` or `RSD` has set.
+
+Letting go of an effect brings back whatever the phrase had set, and nothing in the phrase, not even `FXO`, can cut a live effect short.
+
+On each track, the solid block is what you hear, and the outline is where it will come home to. The badges beside it name what's playing: filled for held, outlined for latched. Latched pads are outlined too. The header says `BENT` on every screen while any track has a bend or effect. Loops of odd lengths (`LOOP 3`) drift against the other tracks. Long samples are cut and looped too, even if they were only triggered once.
 
 ### MIXER: levels, pan, ducking, mutes and shared effects
 <p align="center">
@@ -797,7 +840,7 @@ These change the tone. You can stack as many as you like.
 | `LPS XY` | Closes a lowpass filter, then leaves it closed. Higher X closes further. Y is how long it takes: `0` 1/16, `7` or `8` about a beat, `B` about 2, `F` a bar |
 | `HPS XY` | The same with a highpass filter, which takes away the bass |
 
-Each step with a `CMB` slides it to that note, and `CMB 00` switches it off. On its value, a big step is an octave, and the panel beside the phrase names the note. The note is always the one you set, whatever the chain transposes. `CMF` lasts until `CMF 00` or `FXO`, and also changes `COMB` on PERFORM.
+Each step with a `CMB` slides it to that note, and `CMB 00` switches it off. On its value, a big step is an octave, and the panel beside the phrase names the note. The note is always the one you set, whatever the chain transposes. `CMF` lasts until `CMF 00` or `FXO`, and also changes `COMB` on PERFORM while its ring is set to `SONG`.
 
 `RSN` and `RSD` work the same way. The comb filter buzzes like a string or a tube, and the resonator sounds more like a bell or a bowl.
 
@@ -942,7 +985,7 @@ Then put `FXO 00` on step `0` of the phrase that follows, or the track stays tha
 * **`SLC`:** the instrument has no slices, or the sample has already finished and the step has no note.
 
 ### An effect won't stop
-`GLITCH`, `COLOR` and `MOVE` effects stay on until you switch them off, even in the next phrase. Put `FXO 00` where they should end. If the header says `BENT`, it's a move on `PERFORM`: press `Shift + Edit` there to end them all.
+`GLITCH`, `COLOR` and `MOVE` effects stay on until you switch them off, even in the next phrase. Put `FXO 00` where they should end. If the header says `BENT`, it's a move on `PERFORM`: press `Audition + Down` there to end them all.
 
 ### A note plays at the wrong pitch
 * **A table is still running** from an earlier instrument. Put `TBL FF` on the step.

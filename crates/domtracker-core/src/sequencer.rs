@@ -5,7 +5,7 @@ use crate::model::{
     InstrumentKind, Jump, Project, CHAIN_STEPS, EMPTY_U8, FX_COLS, NOTE_OFF, PHRASE_STEPS, SONG_ROWS, TABLE_STEPS,
     TRACK_COUNT,
 };
-use crate::perform::{Bend, LiveFx, Overlay, Request, Sounding, StepPos, TICKS_PER_BAR, TRAIL_LEN};
+use crate::perform::{Bend, FxMove, LiveFx, Overlay, Request, Sounding, StepPos, TICKS_PER_BAR, TRAIL_LEN};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlayMode {
@@ -141,8 +141,8 @@ pub struct TrackPlayhead {
     pub ticks_for_step: u8,
     /// How PERFORM is bending this track right now, if it is.
     pub bend: Option<Bend>,
-    /// The effect PERFORM is playing over this track right now, if any.
-    pub fx: Option<LiveFx>,
+    /// The effects PERFORM is playing over this track right now, in the order of `FxMove::ALL`.
+    pub fx: [Option<LiveFx>; FxMove::COUNT],
     /// Where the track would be without the bend. Same as the playhead when it isn't bent.
     pub ghost: StepPos,
     /// Song row whose cell takes over this track on the next bar. An empty cell stops it,
@@ -288,13 +288,24 @@ struct BentTrack {
     sounding: Sounding,
 }
 
+/// One effect PERFORM can play over a track.
+#[derive(Debug, Clone, Default)]
+struct FxLayer {
+    request: Request<LiveFx>,
+    on: Option<LiveFx>,
+    /// The tick it started on, for effects that repeat.
+    start: u64,
+    /// When it was last asked for. The latest time effect is the one heard.
+    press: u32,
+}
+
 #[derive(Debug, Clone, Default)]
 struct PerformTrack {
     bend_request: Request<Bend>,
-    fx_request: Request<LiveFx>,
-    fx: Option<LiveFx>,
-    /// The tick `fx` started on, for effects that repeat.
-    fx_start: u64,
+    /// One for each of `FxMove::ALL`, so any of them can play together.
+    fx: [FxLayer; FxMove::COUNT],
+    /// How many times an effect has been asked for, which orders them by press.
+    presses: u32,
     /// Everything PERFORM has on top of the song's own effects. `sounding` never includes it.
     over: Overlay,
     trail: [StepPos; TRAIL_LEN],
@@ -366,7 +377,7 @@ impl Sequencer {
             b.pos.put(&mut head);
             head.bend = Some(b.bend);
         }
-        head.fx = perf.fx;
+        head.fx = std::array::from_fn(|i| perf.fx[i].on);
         head.queued = self.launches[track].map(|l| l.song_row);
         head
     }
@@ -382,36 +393,18 @@ impl Sequencer {
         }
     }
 
-    /// Plays an effect over a track from the next step, or with `None` goes back to the song's own
-    /// effects. Works alongside a bend. Ignored if the track isn't playing.
-    pub fn set_fx(&mut self, track: usize, fx: Option<LiveFx>) {
+    /// Plays an effect over a track from the next step along with any others, or takes it off. The
+    /// song's own effects come back underneath. Ignored if the track isn't playing.
+    pub fn set_fx(&mut self, track: usize, fx: LiveFx, on: bool) {
         if self.tracks[track].head.active {
-            self.perform[track].fx_request.set(fx);
+            let perf = &mut self.perform[track];
+            let layer = &mut perf.fx[fx.id as usize];
+            layer.request.set(on.then_some(fx));
+            if on {
+                perf.presses += 1;
+                layer.press = perf.presses;
+            }
         }
-    }
-
-    /// Leaves the tracks in `mask` bent, or sends them home if they all are already.
-    /// Returns whether they are now bent.
-    pub fn toggle_bend(&mut self, mask: u8, bend: Bend) -> bool {
-        let playing = |s: &Self, t: usize| mask & (1 << t) != 0 && s.tracks[t].head.active;
-        let engage =
-            (0..TRACK_COUNT).any(|t| playing(self, t) && self.perform[t].bend_request.wanted != Some(bend));
-        for t in (0..TRACK_COUNT).filter(|t| mask & (1 << t) != 0) {
-            self.set_bend(t, engage.then_some(bend));
-        }
-        engage
-    }
-
-    /// Leaves an effect on over the tracks in `mask`, or takes it off if they all have it already.
-    /// Returns whether it is now on.
-    pub fn toggle_fx(&mut self, mask: u8, fx: LiveFx) -> bool {
-        let playing = |s: &Self, t: usize| mask & (1 << t) != 0 && s.tracks[t].head.active;
-        let engage = (0..TRACK_COUNT)
-            .any(|t| playing(self, t) && self.perform[t].fx_request.wanted != Some(fx));
-        for t in (0..TRACK_COUNT).filter(|t| mask & (1 << t) != 0) {
-            self.set_fx(t, engage.then_some(fx));
-        }
-        engage
     }
 
     /// Ends every bend and live effect together on the next bar.
@@ -419,7 +412,7 @@ impl Sequencer {
         let bar = (self.global_tick / TICKS_PER_BAR + 1) * TICKS_PER_BAR;
         for perf in &mut self.perform {
             perf.bend_request.regroup(bar);
-            perf.fx_request.regroup(bar);
+            perf.fx.iter_mut().for_each(|layer| layer.request.regroup(bar));
         }
     }
 
@@ -691,13 +684,23 @@ impl Sequencer {
     /// Starts, changes or ends the effects on top of a track. Runs after its bend is settled.
     fn advance_fx(&mut self, t: usize, out: &mut Vec<SeqEvent>) {
         let perf = &mut self.perform[t];
-        let fx = perf.fx_request.take(self.tracks[t].head.active, self.global_tick);
-        if fx != perf.fx {
-            perf.fx = fx;
-            perf.fx_start = self.global_tick;
+        let mut over = Overlay::of_roll(perf.bent.as_ref().and_then(|b| b.bend.stutter()));
+        let mut latest_time = 0;
+        for layer in &mut perf.fx {
+            let on = layer.request.take(self.tracks[t].head.active, self.global_tick);
+            if on != layer.on {
+                layer.on = on;
+                layer.start = self.global_tick;
+            }
+            let Some(fx) = on else { continue };
+            if Sounding::is_time(fx.cmd()) {
+                if layer.press < latest_time {
+                    continue;
+                }
+                latest_time = layer.press;
+            }
+            over.add(fx);
         }
-        let roll = perf.bent.as_ref().and_then(|b| b.bend.stutter());
-        let over = [roll, perf.fx.map(|f| (f.cmd, f.val))];
         if over != perf.over {
             let under = perf.bent.as_ref().map_or(perf.sounding, |b| b.sounding);
             under.with(perf.over).morph_fx(&under.with(over), t, out);
@@ -705,13 +708,14 @@ impl Sequencer {
         }
     }
 
-    /// Starts a repeating live effect over when its time is up, in step with the song.
+    /// Starts repeating live effects over when their time is up, in step with the song.
     fn repeat_fx(&self, t: usize, out: &mut Vec<SeqEvent>) {
-        let perf = &self.perform[t];
-        let Some(fx) = perf.fx else { return };
-        let held = self.global_tick - perf.fx_start;
-        if held > 0 && fx.repeat_ticks().is_some_and(|every| held.is_multiple_of(every)) {
-            out.push(SeqEvent::RollerFx { track: t, cmd: fx.cmd, val: fx.val });
+        for layer in &self.perform[t].fx {
+            let Some(fx) = layer.on else { continue };
+            let held = self.global_tick - layer.start;
+            if held > 0 && fx.repeat_ticks().is_some_and(|every| held.is_multiple_of(every)) {
+                out.push(SeqEvent::RollerFx { track: t, cmd: fx.cmd(), val: fx.val() });
+            }
         }
     }
 

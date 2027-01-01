@@ -307,13 +307,13 @@ mod tests {
         engine.render(&p, &mut buf);
         assert!(peak(&buf) > 0.01);
 
-        let stop = FxMove::ALL.iter().find(|f| f.cmd == FxCmd::Tps).unwrap().at(1);
-        engine.sequencer.set_fx(3, Some(stop));
+        let stop = FxMove::live(FxMove::index_of(FxCmd::Tps), 1, 0);
+        engine.sequencer.set_fx(3, stop, true);
         engine.render(&p, &mut buf); // it takes a beat to stop
         engine.render(&p, &mut buf);
         assert!(peak(&buf) < 1e-3, "still sounding: {}", peak(&buf));
 
-        engine.sequencer.set_fx(3, None);
+        engine.sequencer.set_fx(3, stop, false);
         engine.render(&p, &mut buf);
         assert!(peak(&buf) > 0.01, "did not come back");
     }
@@ -332,14 +332,14 @@ mod tests {
             p.mixer.delay_feedback = 0x20;
             let mut engine = AudioEngine::new(44100);
             engine.start_phrase(&p, 3, 4);
-            let stop = FxMove::ALL.iter().find(|f| f.cmd == FxCmd::Tps).unwrap().at(1);
-            engine.sequencer.set_fx(3, Some(stop));
+            let stop = FxMove::live(FxMove::index_of(FxCmd::Tps), 1, 0);
+            engine.sequencer.set_fx(3, stop, true);
             engine.render(&p, &mut vec![0.0f32; 44100 * 2 * 8]);
             let mut buf = vec![0.0f32; 44100 * 2];
             engine.render(&p, &mut buf);
             assert!(peak(&buf) < 1e-3, "send {send} still hears the track: {}", peak(&buf));
 
-            engine.sequencer.set_fx(3, None);
+            engine.sequencer.set_fx(3, stop, false);
             engine.render(&p, &mut buf);
             assert!(peak(&buf) > 0.01, "send {send}: did not come back");
         }
