@@ -10,7 +10,8 @@ use std::f32::consts::PI;
 
 use domtracker_core::fx::FxCmd;
 
-use crate::math::{exp2, sin_turns, tanh};
+use crate::fx_bus::{Frame, BLOCK};
+use crate::math::{exp2, sin_turns, sin_turns_f32, tanh};
 use crate::rings::Resonator;
 
 const TWO_PI: f64 = std::f64::consts::TAU;
@@ -27,41 +28,46 @@ fn next_pow2(v: usize) -> usize {
     p
 }
 
-/// Simple power-of-2 delay ring with linear tap interpolation.
+/// Simple power-of-2 delay ring with linear tap interpolation, for `N` channels side by side.
 #[derive(Clone)]
-struct Ring {
-    d: Vec<f32>,
+struct Ring<const N: usize> {
+    d: Vec<[f32; N]>,
     mask: usize,
     w: usize,
 }
 
-impl Ring {
+impl<const N: usize> Ring<N> {
     fn new(min_len: usize) -> Self {
         let len = next_pow2(min_len.max(16));
         Self {
-            d: vec![0.0; len],
+            d: vec![[0.0; N]; len],
             mask: len - 1,
             w: 0,
         }
     }
 
     fn clear(&mut self) {
-        self.d.fill(0.0);
+        self.d.fill([0.0; N]);
         self.w = 0;
     }
 
     fn mem_bytes(&self) -> usize {
-        self.d.len() * std::mem::size_of::<f32>()
+        std::mem::size_of_val(&self.d[..])
     }
 
     #[inline]
-    fn push(&mut self, x: f32) {
+    fn push(&mut self, x: [f32; N]) {
         self.d[self.w] = x;
         self.w = (self.w + 1) & self.mask;
     }
 
+    fn push_block(&mut self, x: &[[f32; N]]) {
+        write_ring(&mut self.d, self.w, x);
+        self.w = (self.w + x.len()) & self.mask;
+    }
+
     /// Fills the ring with the latest `self.d.len()` samples of `hist`, the last one at `end - 1`.
-    fn fill_from(&mut self, hist: &[f32], hist_mask: usize, end: usize) {
+    fn fill_from(&mut self, hist: &[[f32; N]], hist_mask: usize, end: usize) {
         let len = self.d.len();
         for (i, x) in self.d.iter_mut().enumerate() {
             *x = hist[end.wrapping_sub(len).wrapping_add(i) & hist_mask];
@@ -69,47 +75,73 @@ impl Ring {
         self.w = 0;
     }
 
-    #[inline]
-    fn tap(&self, delay: f64) -> f32 {
-        let p = self.w as f64 - 1.0 - delay;
-        let fl = p.floor();
-        let i = fl as isize;
-        let f = (p - fl) as f32;
-        let a = self.d[(i as usize) & self.mask];
-        let b = self.d[((i + 1) as usize) & self.mask];
-        a + (b - a) * f
+    /// What went in `delay` samples before the latest, or before the one `back` samples before that.
+    #[inline(always)]
+    fn tap(&self, delay: f64, back: usize) -> [f32; N] {
+        let whole = delay as u32;
+        let f = (delay - whole as f64) as f32;
+        let i = self.w.wrapping_sub(1 + back + whole as usize);
+        let newer = self.d[i & self.mask];
+        let older = self.d[i.wrapping_sub(1) & self.mask];
+        std::array::from_fn(|ch| newer[ch] + (older[ch] - newer[ch]) * f)
     }
+}
+
+/// Writes `x` into a buffer that goes round, from `at`.
+#[inline]
+fn write_ring<T: Copy>(ring: &mut [T], at: usize, x: &[T]) {
+    let (first, rest) = x.split_at(x.len().min(ring.len() - at));
+    ring[at..at + first.len()].copy_from_slice(first);
+    ring[..rest.len()].copy_from_slice(rest);
 }
 
 /// TPT State-Variable Filter (stereo) matching Roller's `FxEngine::Svf`.
 #[derive(Clone, Default)]
 struct RollerSvf {
-    ic1: [f32; 2],
-    ic2: [f32; 2],
+    ic1: Frame,
+    ic2: Frame,
 }
+
+const LOW_PASS: u8 = 0;
+const BAND_PASS: u8 = 1;
+const HIGH_PASS: u8 = 2;
 
 impl RollerSvf {
     fn reset(&mut self) {
-        self.ic1 = [0.0; 2];
-        self.ic2 = [0.0; 2];
+        *self = Self::default();
     }
 
-    /// mode: 0 = lowpass, 1 = bandpass, 2 = highpass
-    #[inline]
-    fn process(&mut self, x: f32, ch: usize, g: f32, k: f32, mode: u8) -> f32 {
-        let a1 = 1.0 / (1.0 + g * (g + k));
-        let a2 = g * a1;
-        let a3 = g * a2;
-        let v3 = x - self.ic2[ch];
-        let v1 = a1 * self.ic1[ch] + a2 * v3;
-        let v2 = self.ic2[ch] + a2 * self.ic1[ch] + a3 * v3;
-        self.ic1[ch] = 2.0 * v1 - self.ic1[ch];
-        self.ic2[ch] = 2.0 * v2 - self.ic2[ch];
-        match mode {
-            0 => v2,
-            1 => v1,
-            _ => x - k * v1 - v2,
+    /// Filters `audio` into `out`, with `g` the cutoff's setting at each frame.
+    #[inline(always)]
+    fn run<const MODE: u8>(&mut self, audio: &[Frame], g: &[f32], k: f32, out: &mut [Frame]) {
+        let mut a1 = [0.0f32; BLOCK];
+        let a1 = &mut a1[..audio.len()];
+        let at = |g: f32| 1.0 / (1.0 + g * (g + k));
+        if g.iter().all(|&x| x == g[0]) {
+            a1.fill(at(g[0]));
+        } else {
+            for (a1, &g) in a1.iter_mut().zip(g) {
+                *a1 = at(g);
+            }
         }
+        let (mut ic1, mut ic2) = (self.ic1, self.ic2);
+        for (((x, out), &a1), &g) in audio.iter().zip(out).zip(&*a1).zip(g) {
+            let a2 = g * a1;
+            let a3 = g * a2;
+            for ch in 0..2 {
+                let v3 = x[ch] - ic2[ch];
+                let v1 = a1 * ic1[ch] + a2 * v3;
+                let v2 = ic2[ch] + a2 * ic1[ch] + a3 * v3;
+                ic1[ch] = 2.0 * v1 - ic1[ch];
+                ic2[ch] = 2.0 * v2 - ic2[ch];
+                out[ch] = match MODE {
+                    LOW_PASS => v2,
+                    BAND_PASS => v1,
+                    _ => x[ch] - k * v1 - v2,
+                };
+            }
+        }
+        (self.ic1, self.ic2) = (ic1, ic2);
     }
 }
 
@@ -119,7 +151,7 @@ impl RollerSvf {
 #[derive(Clone)]
 pub struct DecimortPreAmp {
     stages: [RbjStage; 2],
-    state: [[BiquadState; 2]; 2],
+    state: [BiquadState; 2],
     smooth_coef: f64,
     gain: f64,
     tone: f64,
@@ -128,19 +160,20 @@ pub struct DecimortPreAmp {
     target_gain: f64,
 }
 
+/// What a stage remembers, left and right.
 #[derive(Clone, Copy, Default)]
 struct BiquadState {
-    z1: f64,
-    z2: f64,
+    z1: Frame,
+    z2: Frame,
 }
 
 #[derive(Clone, Copy, Default)]
 struct RbjStage {
-    b0: f64,
-    b1: f64,
-    b2: f64,
-    a1: f64,
-    a2: f64,
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
 }
 
 impl RbjStage {
@@ -152,19 +185,19 @@ impl RbjStage {
         let b0 = (1.0 - c) / 2.0 / a0;
         let b1 = (1.0 - c) / a0;
         Self {
-            b0,
-            b1,
-            b2: b0,
-            a1: -2.0 * c / a0,
-            a2: (1.0 - alpha) / a0,
+            b0: b0 as f32,
+            b1: b1 as f32,
+            b2: b0 as f32,
+            a1: (-2.0 * c / a0) as f32,
+            a2: ((1.0 - alpha) / a0) as f32,
         }
     }
 
-    #[inline]
-    fn run(&self, x: f64, s: &mut BiquadState) -> f64 {
-        let y = self.b0 * x + s.z1;
-        s.z1 = self.b1 * x - self.a1 * y + s.z2;
-        s.z2 = self.b2 * x - self.a2 * y;
+    #[inline(always)]
+    fn run(&self, x: Frame, s: &mut BiquadState) -> Frame {
+        let y: Frame = std::array::from_fn(|ch| self.b0 * x[ch] + s.z1[ch]);
+        s.z1 = std::array::from_fn(|ch| self.b1 * x[ch] - self.a1 * y[ch] + s.z2[ch]);
+        s.z2 = std::array::from_fn(|ch| self.b2 * x[ch] - self.a2 * y[ch]);
         y
     }
 }
@@ -177,7 +210,7 @@ impl DecimortPreAmp {
                 RbjStage::low_pass(18374.0f64.min(0.45 * sr), 0.455, sr),
                 RbjStage::low_pass(19460.0f64.min(0.46 * sr), 0.479, sr),
             ],
-            state: [[BiquadState::default(); 2]; 2],
+            state: [BiquadState::default(); 2],
             smooth_coef: (-1.0 / (0.02 * sr)).exp(),
             gain: 1.0,
             tone: 0.0,
@@ -187,7 +220,7 @@ impl DecimortPreAmp {
     }
 
     pub fn reset(&mut self) {
-        self.state = [[BiquadState::default(); 2]; 2];
+        self.state = [BiquadState::default(); 2];
         self.drive_db = 0.0;
         self.target_gain = 1.0;
         self.gain = 1.0;
@@ -209,26 +242,33 @@ impl DecimortPreAmp {
         self.drive_db <= 0.0 && self.gain == 1.0 && self.tone == 0.0
     }
 
-    #[inline]
-    pub fn process_sample(&mut self, l: f32, r: f32) -> (f32, f32) {
-        let target_gain = self.target_gain;
+    /// Runs a block through it, in place.
+    fn render(&mut self, audio: &mut [Frame]) {
         let target_tone = (self.drive_db as f64 / 2.0).clamp(0.0, 1.0);
-        if self.drive_db <= 0.0 && (self.gain - 1.0).abs() < 1e-6 && self.tone < 1e-6 {
-            self.gain = 1.0;
-            self.tone = 0.0;
-            return (l, r);
+        let (mut gain, mut tone) = ([0.0f32; BLOCK], [0.0f32; BLOCK]);
+        let (gain, tone) = (&mut gain[..audio.len()], &mut tone[..audio.len()]);
+        if self.gain == self.target_gain && self.tone == target_tone {
+            gain.fill(self.gain as f32);
+            tone.fill(self.tone as f32);
+        } else {
+            for (gain, tone) in gain.iter_mut().zip(tone.iter_mut()) {
+                self.gain = self.target_gain + (self.gain - self.target_gain) * self.smooth_coef;
+                self.tone = target_tone + (self.tone - target_tone) * self.smooth_coef;
+                (*gain, *tone) = (self.gain as f32, self.tone as f32);
+            }
+            if (self.gain - self.target_gain).abs() < 1e-6 && (self.tone - target_tone).abs() < 1e-6 {
+                (self.gain, self.tone) = (self.target_gain, target_tone);
+            }
         }
-        self.gain = target_gain + (self.gain - target_gain) * self.smooth_coef;
-        self.tone = target_tone + (self.tone - target_tone) * self.smooth_coef;
-
-        let mut out = [l, r];
-        for ch in 0..2 {
-            let clipped = ((out[ch] as f64) * self.gain).clamp(-1.0, 1.0);
-            let s0 = self.stages[0].run(clipped, &mut self.state[ch][0]);
-            let lp = self.stages[1].run(s0, &mut self.state[ch][1]);
-            out[ch] = (clipped + self.tone * (lp - clipped)) as f32;
+        for (x, gain) in audio.iter_mut().zip(gain) {
+            *x = x.map(|x| (x * *gain).clamp(-1.0, 1.0));
         }
-        (out[0], out[1])
+        let mut state = self.state;
+        for (x, tone) in audio.iter_mut().zip(tone) {
+            let lp = self.stages[1].run(self.stages[0].run(*x, &mut state[0]), &mut state[1]);
+            *x = std::array::from_fn(|ch| x[ch] + *tone * (lp[ch] - x[ch]));
+        }
+        self.state = state;
     }
 }
 
@@ -388,19 +428,65 @@ enum ColourSlot {
 
 const NUM_COLOUR: usize = 15;
 
-impl ColourSlot {
-    /// Whether it takes in the sound even while it's off, so that turning it on is click-free and instant.
-    #[inline(always)]
-    fn listens(self) -> bool {
-        use ColourSlot::*;
-        matches!(self, SilkFlange | PitchShift | Comb | JetFlanger | DetuneSpread | Drive)
-    }
-}
-
 /// Half a turn on from a phase of 0 to 1.
 #[inline(always)]
 fn half_on(phase: f64) -> f64 {
     if phase >= 0.5 { phase - 0.5 } else { phase + 0.5 }
+}
+
+/// Moves a phase of 0 to 1 on by less than a turn, either way.
+#[inline(always)]
+fn turn(phase: &mut f64, by: f64) -> f64 {
+    let p = *phase + by;
+    *phase = if p < 0.0 {
+        p + 1.0
+    } else if p >= 1.0 {
+        p - 1.0
+    } else {
+        p
+    };
+    *phase
+}
+
+/// cos(π·x) for `x` within half a turn of 0, as a Taylor series that is right to the last digit or so of
+/// an f32. It's how loud a piece of sound is, `x` of its length from its middle.
+#[inline(always)]
+fn swell(x: f32) -> f32 {
+    let y = PI * x;
+    let y2 = y * y;
+    1.0 + y2 * (-0.5 + y2 * (1.0 / 24.0 + y2 * (-1.0 / 720.0 + y2 * (1.0 / 40320.0 - y2 / 3628800.0))))
+}
+
+/// The two pieces a pitch shifter plays at once, half a turn apart.
+struct Pieces {
+    phase: [f64; BLOCK],
+    /// How loud each is.
+    gain: [[f32; 2]; BLOCK],
+}
+
+impl Pieces {
+    /// Moves `phase` on by `by` for each of `n` samples.
+    #[inline(always)]
+    fn new(phase: &mut f64, by: f64, n: usize) -> Self {
+        let mut s = Self { phase: [0.0; BLOCK], gain: [[0.0; 2]; BLOCK] };
+        for p in &mut s.phase[..n] {
+            *p = turn(phase, by);
+        }
+        for (gain, p) in s.gain[..n].iter_mut().zip(&s.phase[..n]) {
+            let p = *p as f32;
+            *gain = [swell(p - 0.5), swell(if p >= 0.5 { p - 1.0 } else { p })];
+        }
+        s
+    }
+
+    /// What sample `i` of `n` sounds like, from a ring that already holds all `n`. The pieces are `w` long.
+    #[inline(always)]
+    fn play<const N: usize>(&self, ring: &Ring<N>, w: f64, i: usize, n: usize) -> [f32; N] {
+        let (p, [g1, g2]) = (self.phase[i], self.gain[i]);
+        let a = ring.tap(p * w + 2.0, n - 1 - i);
+        let b = ring.tap(half_on(p) * w + 2.0, n - 1 - i);
+        std::array::from_fn(|ch| a[ch] * g1 + b[ch] * g2)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -420,8 +506,8 @@ struct ColourState {
     /// Constants that depend only on `val` and the sample rate, set by `set_colour`. What each
     /// holds depends on the slot; see `colour_params`.
     p: [f64; 6],
-    /// A filter setting, or the ring mod's step.
-    ctl: Ramp,
+    /// A filter setting, the ring mod's step, or a flanger's delay, left and right.
+    ctl: [Ramp; 2],
 }
 
 pub struct RollerRack {
@@ -435,8 +521,7 @@ pub struct RollerRack {
     env_coef: f32,
     fade_samples: f64,
     // Compact ~3.0s stereo history buffer (131,072 samples @ 44.1kHz = 1 MB per track)
-    hist_l: Vec<f32>,
-    hist_r: Vec<f32>,
+    hist: Vec<Frame>,
     hist_mask: usize,
     /// What the current repeating effect keeps, in the same places as in the history buffer. This is
     /// as big again, so that recording never has to stop for it.
@@ -451,16 +536,16 @@ pub struct RollerRack {
     // Colour effects + Decimort PreAmp
     preamp: DecimortPreAmp,
     colour: [ColourState; NUM_COLOUR],
-    flange_ring: [Ring; 2],
-    pitch_ring: [Ring; 2],
-    comb_ring: [Ring; 2],
+    flange_ring: Ring<2>,
+    pitch_ring: Ring<2>,
+    comb_ring: Ring<2>,
     /// The comb's last `CMF`, which waits here for a `CMB` if none is on.
     comb_feedback: u8,
     resonator: Resonator,
     /// The last `RSD`, which waits here for an `RSN` if none is on.
     resonator_shape: u8,
-    jet_ring: [Ring; 2],
-    spread_ring: Ring,
+    jet_ring: Ring<2>,
+    spread_ring: Ring<1>,
     lp_sweep: RollerSvf,
     hp_sweep: RollerSvf,
     band: RollerSvf,
@@ -487,8 +572,7 @@ impl RollerRack {
             comb_glide: 1.0 - (-1.0 / (0.015 * sr)).exp(),
             env_coef: (1.0 - (-1.0 / (0.25 * sr)).exp()) as f32,
             fade_samples: 0.0015 * sr,
-            hist_l: vec![0.0; hist_len],
-            hist_r: vec![0.0; hist_len],
+            hist: vec![[0.0; 2]; hist_len],
             hist_mask: hist_len - 1,
             kept: vec![[0.0; 2]; hist_len],
             current: Reader::default(),
@@ -498,26 +582,15 @@ impl RollerRack {
             switch_fade_len: ((0.003 * sr) as i32).max(1),
             preamp: DecimortPreAmp::new(sample_rate),
             colour: std::array::from_fn(|_| ColourState::default()),
-            flange_ring: [
-                Ring::new((sr * 0.05) as usize),
-                Ring::new((sr * 0.05) as usize),
-            ],
-            pitch_ring: [
-                Ring::new((sr * 0.1) as usize),
-                Ring::new((sr * 0.1) as usize),
-            ],
-            comb_ring: [
-                Ring::new((sr / 20.0) as usize),
-                Ring::new((sr / 20.0) as usize),
-            ],
+            // Each is as long as its effect reaches back, and no longer, as that's less to go round
+            flange_ring: Ring::new((sr * 0.0075) as usize),
+            pitch_ring: Ring::new((sr * 0.05) as usize + BLOCK + 8),
+            comb_ring: Ring::new((sr / 20.0) as usize),
             comb_feedback: 0,
             resonator: Resonator::new(sample_rate),
             resonator_shape: 0,
-            jet_ring: [
-                Ring::new((sr * 0.02) as usize),
-                Ring::new((sr * 0.02) as usize),
-            ],
-            spread_ring: Ring::new((sr * 0.06) as usize),
+            jet_ring: Ring::new((sr * 0.0075) as usize),
+            spread_ring: Ring::new((sr * 0.04) as usize + BLOCK + 8),
             lp_sweep: RollerSvf::default(),
             hp_sweep: RollerSvf::default(),
             band: RollerSvf::default(),
@@ -531,11 +604,12 @@ impl RollerRack {
 
     /// Approximate heap bytes owned by this track's Roller rack (for 512 MB budget verification).
     pub fn mem_bytes(&self) -> usize {
-        (self.hist_l.len() + self.hist_r.len() + 2 * self.kept.len()) * std::mem::size_of::<f32>()
-            + self.flange_ring[0].mem_bytes() * 2
-            + self.pitch_ring[0].mem_bytes() * 2
-            + self.comb_ring[0].mem_bytes() * 2
-            + self.jet_ring[0].mem_bytes() * 2
+        std::mem::size_of_val(&self.hist[..])
+            + std::mem::size_of_val(&self.kept[..])
+            + self.flange_ring.mem_bytes()
+            + self.pitch_ring.mem_bytes()
+            + self.comb_ring.mem_bytes()
+            + self.jet_ring.mem_bytes()
             + self.spread_ring.mem_bytes()
     }
 
@@ -555,14 +629,11 @@ impl RollerRack {
     }
 
     pub fn reset(&mut self) {
-        self.hist_l.fill(0.0);
-        self.hist_r.fill(0.0);
-        for c in 0..2 {
-            self.flange_ring[c].clear();
-            self.pitch_ring[c].clear();
-            self.comb_ring[c].clear();
-            self.jet_ring[c].clear();
-        }
+        self.hist.fill([0.0; 2]);
+        self.flange_ring.clear();
+        self.pitch_ring.clear();
+        self.comb_ring.clear();
+        self.jet_ring.clear();
         self.spread_ring.clear();
         self.lp_sweep.reset();
         self.hp_sweep.reset();
@@ -774,7 +845,7 @@ impl RollerRack {
                     n => (n as f64) - 8.0,
                 };
                 let ratio = 2.0f64.powf(semis / 12.0);
-                let w = (0.05 * sr).clamp(0.005 * sr, self.pitch_ring[0].mask as f64 - 4.0);
+                let w = (0.05 * sr).clamp(0.005 * sr, self.pitch_ring.mask as f64 - (BLOCK + 4) as f64);
                 let mix = if (val & 0x0F) == 0 { 1.0 } else { (lo / 15.0) as f32 };
                 [(1.0 - ratio) / w, w, mix as f64, 0.0, 0.0, 0.0]
             }
@@ -789,7 +860,8 @@ impl RollerRack {
             ColourSlot::Crush => {
                 let bits = 16.0 - (hi / 15.0) * 14.0; // 16..2 bits
                 let rate = 44100.0 * (2000.0f64 / 44100.0).powf(lo / 15.0);
-                [rate / sr, 2.0f32.powf(bits as f32 - 1.0) as f64, 0.0, 0.0, 0.0, 0.0]
+                let q = 2.0f32.powf(bits as f32 - 1.0);
+                [rate / sr, q as f64, (1.0 / q) as f64, 0.0, 0.0, 0.0]
             }
             ColourSlot::Drive => {
                 let gain_db = 20.0 + (hi / 15.0) * 30.0;
@@ -805,7 +877,7 @@ impl RollerRack {
                 let note = val.min(0x7F) as f64;
                 let pitch_hz = 440.0 * 2.0f64.powf((note - 69.0) / 12.0);
                 // The ring is read before this sample goes in, which is one sample of delay already
-                let d = (sr / pitch_hz - 1.0).clamp(1.0, self.comb_ring[0].mask as f64 - 2.0);
+                let d = (sr / pitch_hz - 1.0).clamp(1.0, self.comb_ring.mask as f64 - 2.0);
                 let fb = 0.98 * if self.comb_feedback == 0 { 0xE0 } else { self.comb_feedback } as f64 / 255.0;
                 [d, fb, 0.0, 0.0, 0.0, 0.0]
             }
@@ -851,15 +923,14 @@ impl RollerRack {
         // An idle rack doesn't feed the comb's rings, so they still hold whatever it last played
         if slot == ColourSlot::Comb && self.idle {
             let end = self.now as usize;
-            self.comb_ring[0].fill_from(&self.hist_l, self.hist_mask, end);
-            self.comb_ring[1].fill_from(&self.hist_r, self.hist_mask, end);
+            self.comb_ring.fill_from(&self.hist, self.hist_mask, end);
         }
         let s = &mut self.colour[slot as usize];
         let fresh = s.amount < 1e-3;
         s.active = true;
         s.val = val;
         s.p = params;
-        s.ctl = Ramp::default();
+        s.ctl = Default::default();
         s.start = self.now;
         match slot {
             ColourSlot::Crush => s.phase = 1.0,
@@ -905,7 +976,7 @@ impl RollerRack {
         let end = (r.copied + 8).min(r.keep.1).min(self.now + 1);
         for p in r.copied..end {
             let i = p as usize & self.hist_mask;
-            self.kept[i] = [self.hist_l[i], self.hist_r[i]];
+            self.kept[i] = self.hist[i];
         }
         r.copied = end.max(r.copied);
     }
@@ -1063,64 +1134,41 @@ impl RollerRack {
         r
     }
 
+    /// The sound at `p`, which is kept within the history.
     #[inline(always)]
     fn read_history(&self, kept: Option<(i64, i64)>, p: f64) -> (f32, f32) {
-        let (i, f, last) = self.history_place(kept, p);
-        (self.read_channel(kept, i, f, last, 0), self.read_channel(kept, i, f, last, 1))
+        let (buf, first, last) = match kept {
+            Some((start, end)) => (&self.kept, start, end - 1),
+            None => (&self.hist, self.now - self.hist_mask as i64 + 8, self.now),
+        };
+        let p = p.clamp(first as f64, last as f64);
+        let fl = p.floor();
+        let (i, f) = (fl as i64, (p - fl) as f32);
+        let at = |k: i64| buf[(i + k).clamp(first, last) as usize & self.hist_mask];
+        let around = [at(-1), at(0), at(1), at(2)];
+        let [l, r] = std::array::from_fn(|ch| Self::hermite(f, around.map(|x| x[ch])));
+        (l, r)
     }
 
     /// The left of one place and the right of another.
     #[inline(always)]
     fn read_history_apart(&self, kept: Option<(i64, i64)>, left: f64, right: f64) -> (f32, f32) {
-        let (i, f, last) = self.history_place(kept, left);
-        let l = self.read_channel(kept, i, f, last, 0);
-        let (i, f, last) = self.history_place(kept, right);
-        (l, self.read_channel(kept, i, f, last, 1))
+        (self.read_history(kept, left).0, self.read_history(kept, right).1)
     }
 
-    /// `p` kept within the history, as a sample and how far it is to the next, and the last sample
-    /// there is to read.
+    /// The value `f` of the way from `x0` to `x1`.
     #[inline(always)]
-    fn history_place(&self, kept: Option<(i64, i64)>, p: f64) -> (i64, f32, i64) {
-        let (first, last) = match kept {
-            Some((start, end)) => (start, end - 1),
-            None => (self.now - self.hist_mask as i64 + 8, self.now),
-        };
-        let p = p.clamp(first as f64, last as f64);
-        let fl = p.floor();
-        (fl as i64, (p - fl) as f32, last)
-    }
-
-    /// The value of one side `f` of the way from sample `i` to the next.
-    #[inline(always)]
-    fn read_channel(&self, kept: Option<(i64, i64)>, i: i64, f: f32, last: i64, ch: usize) -> f32 {
-        if let Some((start, _)) = kept {
-            return Self::hermite(f, |k| self.kept[(i + k).clamp(start, last) as usize & self.hist_mask][ch]);
-        }
-        let buf = if ch == 0 { &self.hist_l } else { &self.hist_r };
-        Self::hermite(f, |k| buf[(i + k).min(last) as usize & self.hist_mask])
-    }
-
-    /// The value `f` of the way from sample 0 to sample 1.
-    #[inline(always)]
-    fn hermite(f: f32, at: impl Fn(i64) -> f32) -> f32 {
-        let xm1 = at(-1);
-        let x0 = at(0);
-        let x1 = at(1);
-        let x2 = at(2);
+    fn hermite(f: f32, [xm1, x0, x1, x2]: [f32; 4]) -> f32 {
         let c1 = 0.5 * (x1 - xm1);
         let c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
         let c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
         ((c3 * f + c2) * f + c1) * f + x0
     }
 
-    /// A Hann window, `a` of the way through a grain: the square of a cosine, as a Taylor series
-    /// that is right to the last digit or so of an f32.
+    /// A Hann window, `a` of the way through a grain.
     #[inline(always)]
     fn grain_window(a: f32) -> f32 {
-        let y = PI * (a - 0.5);
-        let y2 = y * y;
-        let c = 1.0 + y2 * (-0.5 + y2 * (1.0 / 24.0 + y2 * (-1.0 / 720.0 + y2 * (1.0 / 40320.0 - y2 / 3628800.0))));
+        let c = swell(a - 0.5);
         c * c
     }
 
@@ -1365,209 +1413,87 @@ impl RollerRack {
         (l * g, rr * g)
     }
 
-    #[inline]
+    /// A flanger: the sound over itself, a delay behind that sweeps to and fro.
+    #[inline(always)]
     fn jet_sweep(
-        ring: &mut [Ring; 2],
-        now: i64,
-        start: i64,
+        ring: &mut Ring<2>,
+        ctl: &mut [Ramp; 2],
+        audio: &[Frame],
+        wet: &mut [Frame],
         sr: f64,
-        spb: f64,
-        cycle_beats: f64,
+        cycles: impl Fn(f64) -> f64,
         depth: f64,
         fb: f32,
-        l: f32,
-        r: f32,
-    ) -> (f32, f32) {
-        let cycles = (now - start) as f64 / (spb * cycle_beats).max(1.0);
+    ) {
         let makeup = (1.0 - fb * fb).max(0.01).sqrt();
-        let inp = [l, r];
-        let mut y = [0.0f32; 2];
-        for ch in 0..2 {
-            // cos(x) is sin(x + a quarter turn)
-            let lfo = 0.5 - 0.5 * sin_turns(cycles + if ch == 1 { 0.04 } else { 0.0 } + 0.25);
-            let d = ((0.0003 + 0.0067 * depth * lfo) * sr).max(1.0);
-            y[ch] = ring[ch].tap(d);
-            ring[ch].push((inp[ch] + fb * y[ch]).clamp(-2.0, 2.0));
+        // cos(x) is sin(x + a quarter turn)
+        let delay = |turns: f64| ((0.0003 + 0.0067 * depth * (0.5 - 0.5 * sin_turns(turns + 0.25))) * sr).max(1.0);
+        for (i, (x, wet)) in audio.iter().zip(wet).enumerate() {
+            let left = ctl[0].next(|n| delay(cycles(i as f64 + n)));
+            let right = ctl[1].next(|n| delay(cycles(i as f64 + n) + 0.04));
+            let y = [ring.tap(left, 0)[0], ring.tap(right, 0)[1]];
+            ring.push(std::array::from_fn(|ch| (x[ch] + fb * y[ch]).clamp(-2.0, 2.0)));
+            *wet = std::array::from_fn(|ch| 0.71 * (x[ch] + makeup * y[ch]));
         }
-        (0.71 * (l + makeup * y[0]), 0.71 * (r + makeup * y[1]))
     }
 
+    /// What an effect that is off does with a block. Some take in the sound anyway, so that turning
+    /// them on is click-free and instant.
     #[inline(always)]
-    fn process_colour(&mut self, slot: ColourSlot, now: i64, l: &mut f32, r: &mut f32, spb: f64, beats: f64) {
-        let idx = slot as usize;
-        let target = if self.colour[idx].active { 1.0 } else { 0.0 };
-        self.colour[idx].amount += (target - self.colour[idx].amount) * self.smooth_coef;
-        if (target - self.colour[idx].amount).abs() < 1e-4 {
-            self.colour[idx].amount = target;
-        }
-        let amt = self.colour[idx].amount;
-
-        // Keep delay-based rings fed while off so engaging is click-free and instant
+    fn listen(&mut self, slot: ColourSlot, audio: &[Frame]) {
         match slot {
-            ColourSlot::SilkFlange if amt <= 0.0 => {
-                self.flange_ring[0].push(*l);
-                self.flange_ring[1].push(*r);
-            }
-            ColourSlot::PitchShift => {
-                self.pitch_ring[0].push(*l);
-                self.pitch_ring[1].push(*r);
-            }
-            ColourSlot::Comb if amt <= 0.0 => {
-                self.comb_ring[0].push(*l);
-                self.comb_ring[1].push(*r);
-            }
-            ColourSlot::JetFlanger if amt <= 0.0 => {
-                self.jet_ring[0].push(*l);
-                self.jet_ring[1].push(*r);
-            }
-            ColourSlot::DetuneSpread => {
-                self.spread_ring.push(0.5 * (*l + *r));
-            }
-            ColourSlot::Drive if amt <= 0.0 => {
+            ColourSlot::SilkFlange => self.flange_ring.push_block(audio),
+            ColourSlot::PitchShift => self.pitch_ring.push_block(audio),
+            ColourSlot::DetuneSpread => self.feed_spread(audio),
+            ColourSlot::Comb => self.comb_ring.push_block(audio),
+            ColourSlot::JetFlanger => self.jet_ring.push_block(audio),
+            ColourSlot::Drive => {
                 let a = self.env_coef;
-                let pwr = *l * *l + *r * *r;
-                let next = self.colour[idx].env_in + a * (pwr - self.colour[idx].env_in);
-                self.colour[idx].env_in = if next.abs() < 1e-20 { 0.0 } else { next };
+                let mut env = self.colour[slot as usize].env_in;
+                for [l, r] in audio {
+                    env += a * (l * l + r * r - env);
+                }
+                self.colour[slot as usize].env_in = if env.abs() < 1e-20 { 0.0 } else { env };
             }
             _ => {}
         }
+    }
 
-        if amt <= 0.0 {
-            return;
+    #[inline(always)]
+    fn feed_spread(&mut self, audio: &[Frame]) {
+        let mut mono = [[0.0f32; 1]; BLOCK];
+        for (m, [l, r]) in mono.iter_mut().zip(audio) {
+            *m = [0.5 * (l + r)];
         }
+        self.spread_ring.push_block(&mono[..audio.len()]);
+    }
 
-        let val = self.colour[idx].val;
+    /// Works out what a block sounds like through one colour effect, fully on. Returns how much of that
+    /// its setting mixes in, up to 1.
+    #[inline(always)]
+    fn render_wet(
+        &mut self,
+        slot: ColourSlot,
+        audio: &[Frame],
+        wet: &mut [Frame],
+        now: i64,
+        spb: f64,
+        beats: &[f64],
+    ) -> f32 {
+        let n = audio.len();
+        let sr = self.sr;
+        let s = &mut self.colour[slot as usize];
+        let val = s.val;
         let lo = (val & 0x0F) as f64;
-        let elapsed = (now - self.colour[idx].start) as f64;
-        let svf_g = |fc: f64| -> f32 { (PI * (fc.clamp(20.0, self.sr * 0.45) / self.sr) as f32).tan() };
-
-        let wl;
-        let wr;
-        let mut mix_knob = 1.0f32;
+        let elapsed = (now - s.start) as f64;
+        let svf_g = |fc: f64| -> f32 { (PI * (fc.clamp(20.0, sr * 0.45) / sr) as f32).tan() };
 
         match slot {
             ColourSlot::SilkFlange => {
+                let per_sample = 1.0 / (spb * 4.0).max(1.0);
                 let depth = (lo / 15.0).max(0.2);
-                let (fl, fr) = Self::jet_sweep(
-                    &mut self.flange_ring,
-                    now,
-                    self.colour[idx].start,
-                    self.sr,
-                    spb,
-                    4.0,
-                    depth,
-                    0.75,
-                    *l,
-                    *r,
-                );
-                wl = fl;
-                wr = fr;
-            }
-            ColourSlot::PitchShift => {
-                let s = &mut self.colour[idx];
-                let [inc, w, mix, ..] = s.p;
-                s.phase += inc;
-                s.phase -= s.phase.floor();
-                let p1 = s.phase;
-                let p2 = half_on(s.phase);
-                let g1 = sin_turns(0.5 * p1) as f32;
-                let g2 = sin_turns(0.5 * p2) as f32;
-                wl = self.pitch_ring[0].tap(p1 * w + 2.0) * g1
-                    + self.pitch_ring[0].tap(p2 * w + 2.0) * g2;
-                wr = self.pitch_ring[1].tap(p1 * w + 2.0) * g1
-                    + self.pitch_ring[1].tap(p2 * w + 2.0) * g2;
-                mix_knob = mix as f32;
-            }
-            ColourSlot::DetuneSpread => {
-                let s = &mut self.colour[idx];
-                let [inc_up, inc_down, w, hi_side, lo_side, _] = s.p;
-                let shifted = |ph: &mut f64, inc: f64, ring: &Ring| -> f32 {
-                    *ph += inc;
-                    *ph -= ph.floor();
-                    let p2 = half_on(*ph);
-                    ring.tap(*ph * w + 2.0) * sin_turns(0.5 * *ph) as f32
-                        + ring.tap(p2 * w + 2.0) * sin_turns(0.5 * p2) as f32
-                };
-                let a = shifted(&mut s.phase, inc_up, &self.spread_ring);
-                let b = shifted(&mut s.phase2, inc_down, &self.spread_ring);
-                let (hi_side, lo_side) = (hi_side as f32, lo_side as f32);
-                wl = 0.75 * *l + 0.65 * (a * hi_side + b * lo_side);
-                wr = 0.75 * *r + 0.65 * (a * lo_side + b * hi_side);
-            }
-            ColourSlot::Crush => {
-                let s = &mut self.colour[idx];
-                s.phase += s.p[0];
-                if s.phase >= 1.0 {
-                    s.phase -= s.phase.floor();
-                    let q = s.p[1] as f32;
-                    s.hold[0] = (*l * q).round() / q;
-                    s.hold[1] = (*r * q).round() / q;
-                }
-                wl = s.hold[0];
-                wr = s.hold[1];
-            }
-            ColourSlot::Drive => {
-                let bias = 0.2f32;
-                let inp = [*l, *r];
-                let mut y = [0.0f32; 2];
-                let a = self.env_coef;
-                let s = &mut self.colour[idx];
-                let [gain, bias_out, hp_r, lp_a, ..] = s.p.map(|x| x as f32);
-                for ch in 0..2 {
-                    let hp = inp[ch] - s.dc_x[ch] + hp_r * s.dc_y[ch];
-                    s.dc_x[ch] = inp[ch];
-                    s.dc_y[ch] = hp;
-                    let clipped = tanh(gain * hp + bias) - bias_out;
-                    s.hold[ch] += lp_a * (clipped - s.hold[ch]);
-                    s.level[ch] += lp_a * (s.hold[ch] - s.level[ch]);
-                    y[ch] = s.level[ch];
-                }
-                s.env_in += a * (*l * *l + *r * *r - s.env_in);
-                s.env_out += a * (y[0] * y[0] + y[1] * y[1] - s.env_out);
-                let makeup = if s.env_out > 1e-12 {
-                    (s.env_in / s.env_out).sqrt().clamp(0.02, 2.0)
-                } else {
-                    0.3
-                };
-                wl = y[0] * makeup;
-                wr = y[1] * makeup;
-            }
-            ColourSlot::RingMod => {
-                let sr = self.sr;
-                let s = &mut self.colour[idx];
-                let [freq, drift_amt, ..] = s.p;
-                // The drift wanders at 0.13 and 0.37 Hz, so its step only needs working out now and then
-                let step = s.ctl.next(|n| {
-                    let ts = (elapsed + n) / sr;
-                    let drift = drift_amt * (sin_turns(0.13 * ts) + 0.5 * sin_turns(0.37 * ts));
-                    freq * 2.0f64.powf(drift) / sr
-                });
-                s.phase += step;
-                s.phase -= s.phase.floor();
-                let m = sin_turns(s.phase) as f32;
-                wl = *l * m;
-                wr = *r * m;
-            }
-            ColourSlot::Comb => {
-                let glide = self.comb_glide;
-                let s = &mut self.colour[idx];
-                s.phase += (s.p[0] - s.phase) * glide;
-                s.phase2 += (s.p[1] - s.phase2) * glide;
-                let (d, fb) = (s.phase, s.phase2 as f32);
-                let makeup = (1.0 - fb * fb).max(0.01).sqrt();
-                let yl = soft_limit(*l + fb * self.comb_ring[0].tap(d));
-                let yr = soft_limit(*r + fb * self.comb_ring[1].tap(d));
-                self.comb_ring[0].push(yl);
-                self.comb_ring[1].push(yr);
-                wl = yl * makeup;
-                wr = yr * makeup;
-            }
-            ColourSlot::Resonator => {
-                let [note, structure, damping, ..] = self.colour[idx].p;
-                let settings = [note as f32, structure as f32, damping as f32];
-                let (rl, rr) = self.resonator.next(0.5 * (*l + *r), settings);
-                wl = soft_limit(*l * RESONATOR_DRY + rl * RESONATOR_WET);
-                wr = soft_limit(*r * RESONATOR_DRY + rr * RESONATOR_WET);
+                let cycles = |i: f64| (elapsed + i) * per_sample;
+                Self::jet_sweep(&mut self.flange_ring, &mut s.ctl, audio, wet, sr, cycles, depth, 0.75);
             }
             ColourSlot::JetFlanger => {
                 let cycle_beats = match val >> 4 {
@@ -1577,123 +1503,238 @@ impl RollerRack {
                     9..=11 => 2.0,
                     _ => 1.0,
                 };
+                let per_sample = 1.0 / (spb * cycle_beats).max(1.0);
                 let fb = ((lo / 15.0) * 0.94).max(0.4) as f32;
-                let (fl, fr) = Self::jet_sweep(
-                    &mut self.jet_ring,
-                    now,
-                    self.colour[idx].start,
-                    self.sr,
-                    spb,
-                    cycle_beats,
-                    1.0,
-                    fb,
-                    *l,
-                    *r,
-                );
-                wl = fl;
-                wr = fr;
+                let cycles = |i: f64| (elapsed + i) * per_sample;
+                Self::jet_sweep(&mut self.jet_ring, &mut s.ctl, audio, wet, sr, cycles, 1.0, fb);
+            }
+            ColourSlot::PitchShift => {
+                let [inc, w, mix, ..] = s.p;
+                let pieces = Pieces::new(&mut s.phase, inc, n);
+                self.pitch_ring.push_block(audio);
+                for (i, wet) in wet.iter_mut().enumerate() {
+                    *wet = pieces.play(&self.pitch_ring, w, i, n);
+                }
+                return mix as f32;
+            }
+            ColourSlot::DetuneSpread => {
+                let [inc_up, inc_down, w, hi_side, lo_side, _] = s.p;
+                let up = Pieces::new(&mut s.phase, inc_up, n);
+                let down = Pieces::new(&mut s.phase2, inc_down, n);
+                self.feed_spread(audio);
+                let (hi_side, lo_side) = (hi_side as f32, lo_side as f32);
+                for (i, (wet, [l, r])) in wet.iter_mut().zip(audio).enumerate() {
+                    let [a] = up.play(&self.spread_ring, w, i, n);
+                    let [b] = down.play(&self.spread_ring, w, i, n);
+                    *wet = [
+                        0.75 * l + 0.65 * (a * hi_side + b * lo_side),
+                        0.75 * r + 0.65 * (a * lo_side + b * hi_side),
+                    ];
+                }
+            }
+            ColourSlot::Crush => {
+                let rate = s.p[0];
+                let (q, one_step) = (s.p[1] as f32, s.p[2] as f32);
+                let (mut phase, mut hold) = (s.phase, s.hold);
+                for (x, wet) in audio.iter().zip(wet) {
+                    phase += rate;
+                    if phase >= 1.0 {
+                        phase -= phase.floor();
+                        hold = x.map(|x| (x * q).round() * one_step);
+                    }
+                    *wet = hold;
+                }
+                (s.phase, s.hold) = (phase, hold);
+            }
+            ColourSlot::Drive => {
+                let bias = 0.2f32;
+                let a = self.env_coef;
+                let [gain, bias_out, hp_r, lp_a, ..] = s.p.map(|x| x as f32);
+                let (mut dc_x, mut dc_y) = (s.dc_x, s.dc_y);
+                for (x, wet) in audio.iter().zip(wet.iter_mut()) {
+                    for ch in 0..2 {
+                        dc_y[ch] = x[ch] - dc_x[ch] + hp_r * dc_y[ch];
+                        dc_x[ch] = x[ch];
+                        wet[ch] = gain * dc_y[ch] + bias;
+                    }
+                }
+                (s.dc_x, s.dc_y) = (dc_x, dc_y);
+                for x in wet.as_flattened_mut() {
+                    *x = tanh(*x) - bias_out;
+                }
+                let (mut hold, mut level) = (s.hold, s.level);
+                let (mut env_in, mut env_out) = (s.env_in, s.env_out);
+                let mut envs = [[0.0f32; 2]; BLOCK];
+                for ((x, wet), envs) in audio.iter().zip(wet.iter_mut()).zip(&mut envs) {
+                    for ch in 0..2 {
+                        hold[ch] += lp_a * (wet[ch] - hold[ch]);
+                        level[ch] += lp_a * (hold[ch] - level[ch]);
+                    }
+                    *wet = level;
+                    env_in += a * (x[0] * x[0] + x[1] * x[1] - env_in);
+                    env_out += a * (level[0] * level[0] + level[1] * level[1] - env_out);
+                    *envs = [env_in, env_out];
+                }
+                (s.hold, s.level, s.env_in, s.env_out) = (hold, level, env_in, env_out);
+                // As loud as it went in
+                for (wet, [env_in, env_out]) in wet.iter_mut().zip(envs) {
+                    let makeup = (env_in / env_out.max(1e-12)).sqrt().clamp(0.02, 2.0);
+                    let makeup = if env_out > 1e-12 { makeup } else { 0.3 };
+                    *wet = wet.map(|x| x * makeup);
+                }
+            }
+            ColourSlot::RingMod => {
+                let [freq, drift_amt, ..] = s.p;
+                let mut phases = [0.0f64; BLOCK];
+                for (i, phase) in phases[..n].iter_mut().enumerate() {
+                    // The drift wanders at 0.13 and 0.37 Hz, so its step only needs working out now and then
+                    let step = s.ctl[0].next(|n| {
+                        let ts = (elapsed + i as f64 + n) / sr;
+                        let drift = drift_amt * (sin_turns(0.13 * ts) + 0.5 * sin_turns(0.37 * ts));
+                        freq * exp2(drift) / sr
+                    });
+                    *phase = turn(&mut s.phase, step);
+                }
+                for ((x, wet), phase) in audio.iter().zip(wet).zip(phases) {
+                    let m = sin_turns_f32(phase);
+                    *wet = x.map(|x| x * m);
+                }
+            }
+            ColourSlot::Comb => {
+                let glide = self.comb_glide;
+                let (to_delay, to_fb) = (s.p[0], s.p[1]);
+                let (mut delay, mut feedback) = (s.phase, s.phase2);
+                let loudness = |fb: f32| (1.0 - fb * fb).max(0.01).sqrt();
+                let mut makeup = loudness(feedback as f32);
+                for (x, wet) in audio.iter().zip(wet) {
+                    delay += (to_delay - delay) * glide;
+                    if feedback != to_fb {
+                        feedback += (to_fb - feedback) * glide;
+                        makeup = loudness(feedback as f32);
+                    }
+                    let fb = feedback as f32;
+                    let late = self.comb_ring.tap(delay, 0);
+                    let y = std::array::from_fn(|ch| soft_limit(x[ch] + fb * late[ch]));
+                    self.comb_ring.push(y);
+                    *wet = y.map(|y| y * makeup);
+                }
+                // A billionth of the way off is as good as there
+                if (to_fb - feedback).abs() < 1e-9 {
+                    feedback = to_fb;
+                }
+                (s.phase, s.phase2) = (delay, feedback);
+            }
+            ColourSlot::Resonator => {
+                let [note, structure, damping, ..] = s.p;
+                let settings = [note as f32, structure as f32, damping as f32];
+                for (&[l, r], wet) in audio.iter().zip(wet) {
+                    let (rl, rr) = self.resonator.next(0.5 * (l + r), settings);
+                    *wet = [
+                        soft_limit(l * RESONATOR_DRY + rl * RESONATOR_WET),
+                        soft_limit(r * RESONATOR_DRY + rr * RESONATOR_WET),
+                    ];
+                }
             }
             ColourSlot::LowpassSweep | ColourSlot::HighpassSweep => {
                 let is_lp = slot == ColourSlot::LowpassSweep;
-                let [sweep_beats, target_fc, end_g, k, ..] = self.colour[idx].p;
-                let sweep = (elapsed / (spb * sweep_beats).max(1.0)).min(1.0);
-                // Once the sweep arrives the cutoff stops moving, so its filter setting is kept
-                let g = if sweep >= 1.0 {
-                    end_g as f32
-                } else {
-                    let span = (spb * sweep_beats).max(1.0);
-                    self.colour[idx].ctl.next(|n| {
+                let [sweep_beats, target_fc, end_g, k, ..] = s.p;
+                let from_fc = if is_lp { 18000.0 } else { 20.0 };
+                let span = (spb * sweep_beats).max(1.0);
+                let mut g = [end_g as f32; BLOCK];
+                for (i, g) in g[..n].iter_mut().enumerate() {
+                    let elapsed = elapsed + i as f64;
+                    // Once the sweep arrives the cutoff stops moving
+                    if elapsed >= span {
+                        break;
+                    }
+                    *g = s.ctl[0].next(|n| {
                         let sweep = ((elapsed + n) / span).min(1.0);
-                        let fc = if is_lp {
-                            18000.0 * (target_fc / 18000.0).powf(sweep)
-                        } else {
-                            20.0 * (target_fc / 20.0).powf(sweep)
-                        };
-                        svf_g(fc) as f64
-                    }) as f32
-                };
-                let k = k as f32;
-                let filt = if is_lp { &mut self.lp_sweep } else { &mut self.hp_sweep };
-                let mode = if is_lp { 0 } else { 2 };
-                wl = filt.process(*l, 0, g, k, mode);
-                wr = filt.process(*r, 1, g, k, mode);
+                        svf_g(from_fc * (target_fc / from_fc).powf(sweep)) as f64
+                    }) as f32;
+                }
+                if is_lp {
+                    self.lp_sweep.run::<LOW_PASS>(audio, &g[..n], k as f32, wet);
+                } else {
+                    self.hp_sweep.run::<HIGH_PASS>(audio, &g[..n], k as f32, wet);
+                }
             }
             ColourSlot::BandWobble => {
-                let [rate_beats, span, k, ..] = self.colour[idx].p;
-                // The song moves on one beat every `spb` samples
-                let g = self.colour[idx].ctl.next(|n| {
-                    let lfo = 0.5 + 0.5 * sin_turns((beats + n / spb) / rate_beats);
-                    svf_g(948.7 * 2.0f64.powf(span * (lfo - 0.5))) as f64
-                }) as f32;
-                let k = k as f32;
-                wl = self.band.process(*l, 0, g, k, 1) * 1.6;
-                wr = self.band.process(*r, 1, g, k, 1) * 1.6;
+                let [rate_beats, span, k, ..] = s.p;
+                let mut g = [0.0f32; BLOCK];
+                for (g, beats) in g.iter_mut().zip(beats) {
+                    // The song moves on one beat every `spb` samples
+                    *g = s.ctl[0].next(|n| {
+                        let lfo = 0.5 + 0.5 * sin_turns((beats + n / spb) / rate_beats);
+                        svf_g(948.7 * exp2(span * (lfo - 0.5))) as f64
+                    }) as f32;
+                }
+                self.band.run::<BAND_PASS>(audio, &g[..n], k as f32, wet);
+                for x in wet.as_flattened_mut() {
+                    *x *= 1.6;
+                }
             }
             ColourSlot::Gate => {
-                let step = match val >> 4 {
-                    0..=3 => 0.5,
-                    4..=7 => 0.25,
-                    8..=11 => 0.125,
-                    _ => 0.0625,
+                let steps_per_beat = match val >> 4 {
+                    0..=3 => 2.0,
+                    4..=7 => 4.0,
+                    8..=11 => 8.0,
+                    _ => 16.0,
                 };
                 let len = 0.9 - (lo / 15.0) * 0.8;
-                let steps = beats / step;
-                let frac = steps - steps.floor();
-                let open = if frac < len { 1.0 } else { 0.0 };
-                let s = &mut self.colour[idx];
-                s.level[0] += (open - s.level[0]) * self.fast_coef;
-                wl = *l * s.level[0];
-                wr = *r * s.level[0];
+                let mut level = s.level[0];
+                for ((x, wet), beats) in audio.iter().zip(wet).zip(beats) {
+                    let steps = beats * steps_per_beat;
+                    let open = if steps - steps.floor() < len { 1.0 } else { 0.0 };
+                    level += (open - level) * self.fast_coef;
+                    *wet = x.map(|x| x * level);
+                }
+                s.level[0] = level;
             }
             ColourSlot::Skip => {
-                let step = match val >> 4 {
+                let steps_per_beat = match val >> 4 {
                     0..=3 => 1.0,
-                    4..=7 => 0.5,
-                    8..=11 => 0.25,
-                    _ => 0.125,
+                    4..=7 => 2.0,
+                    8..=11 => 4.0,
+                    _ => 8.0,
                 };
                 let every = match val & 0x0F {
                     0..=4 => 2i64,
                     5..=9 => 3,
                     _ => 4,
                 };
-                let step_idx = (beats / step).floor() as i64;
-                let drop = step_idx.rem_euclid(every) == every - 1;
-                let want = if drop { 0.0 } else { 1.0 };
-                let s = &mut self.colour[idx];
-                s.level[0] += (want - s.level[0]) * self.fast_coef;
-                wl = *l * s.level[0];
-                wr = *r * s.level[0];
+                let mut level = s.level[0];
+                for ((x, wet), beats) in audio.iter().zip(wet).zip(beats) {
+                    let step = (beats * steps_per_beat).floor() as i64;
+                    let want = if step.rem_euclid(every) == every - 1 { 0.0 } else { 1.0 };
+                    level += (want - level) * self.fast_coef;
+                    *wet = x.map(|x| x * level);
+                }
+                s.level[0] = level;
             }
             ColourSlot::PanChop => {
-                let step = match val >> 4 {
+                let steps_per_beat = match val >> 4 {
                     0..=2 => 1.0,
-                    3..=5 => 0.5,
-                    6..=8 => 0.25,
-                    9..=11 => 0.125,
-                    _ => 0.0625,
+                    3..=5 => 2.0,
+                    6..=8 => 4.0,
+                    9..=11 => 8.0,
+                    _ => 16.0,
                 };
                 let width = if (val & 0x0F) == 0 { 1.0 } else { (lo / 15.0) as f32 };
-                let right = (((beats / step).floor() as i64) & 1) != 0;
-                let hi_side = 0.5 + 0.5 * width;
-                let lo_side = 0.5 - 0.5 * width;
-                let s = &mut self.colour[idx];
-                s.level[0] += ((if right { lo_side } else { hi_side }) - s.level[0]) * self.fast_coef;
-                s.level[1] += ((if right { hi_side } else { lo_side }) - s.level[1]) * self.fast_coef;
-                let m = 0.5 * (*l + *r) * 1.41;
-                wl = m * s.level[0];
-                wr = m * s.level[1];
+                let (hi_side, lo_side) = (0.5 + 0.5 * width, 0.5 - 0.5 * width);
+                let mut level = s.level;
+                for ((&[l, r], wet), beats) in audio.iter().zip(wet).zip(beats) {
+                    let right = ((beats * steps_per_beat).floor() as i64) & 1 != 0;
+                    let want = if right { [lo_side, hi_side] } else { [hi_side, lo_side] };
+                    let m = 0.5 * (l + r) * 1.41;
+                    for ch in 0..2 {
+                        level[ch] += (want[ch] - level[ch]) * self.fast_coef;
+                        wet[ch] = m * level[ch];
+                    }
+                }
+                s.level = level;
             }
         }
-
-        let eff = amt * mix_knob;
-        if eff >= 1.0 {
-            *l = wl;
-            *r = wr;
-        } else {
-            *l += (wl - *l) * eff;
-            *r += (wr - *r) * eff;
-        }
+        1.0
     }
 
     /// Processes one stereo track frame, as `render` does a block.
@@ -1704,7 +1745,7 @@ impl RollerRack {
         [l, r, dl, dr, rl, rr]
     }
 
-    /// Runs a block of a track, in place, through:
+    /// Runs a block of a track, of up to `BLOCK` frames, in place, through:
     /// History buffer -> Time FX -> Decimort PreAmp -> Colour FX Stack -> Throw Sends.
     ///
     /// `beats` is where the song is at each frame. `throws` gets what goes to the delay and reverb on
@@ -1722,17 +1763,13 @@ impl RollerRack {
 
     /// Writes a block into the history.
     fn record(&mut self, audio: &[[f32; 2]]) {
-        for &frame in audio {
-            self.record_frame(frame);
-            self.now += 1;
-        }
+        write_ring(&mut self.hist, self.now as usize & self.hist_mask, audio);
+        self.now += audio.len() as i64;
     }
 
     #[inline(always)]
-    fn record_frame(&mut self, [l, r]: [f32; 2]) {
-        let i = (self.now as usize) & self.hist_mask;
-        self.hist_l[i] = l;
-        self.hist_r[i] = r;
+    fn record_frame(&mut self, frame: Frame) {
+        self.hist[self.now as usize & self.hist_mask] = frame;
     }
 
     #[inline(never)]
@@ -1749,14 +1786,13 @@ impl RollerRack {
 
         // 2. Decimort Pre-Amp
         if !self.preamp.is_idle() {
-            for [l, r] in audio.iter_mut() {
-                (*l, *r) = self.preamp.process_sample(*l, *r);
-            }
+            self.preamp.render(audio);
         }
 
         // 3. Colour stack (in Roller's exact musical order), each over the whole block before the next
+        let mut wet = [[0.0f32; 2]; BLOCK];
         macro_rules! colours {
-            ($($slot:ident)*) => { $(self.render_colour::<{ ColourSlot::$slot as usize }>(ColourSlot::$slot, audio, start, spb, beats);)* };
+            ($($slot:ident)*) => { $(self.render_colour::<{ ColourSlot::$slot as usize }>(ColourSlot::$slot, audio, &mut wet, start, spb, beats);)* };
         }
         colours!(SilkFlange PitchShift DetuneSpread Crush Drive RingMod Comb Resonator JetFlanger
             LowpassSweep HighpassSweep BandWobble Gate Skip PanChop);
@@ -1806,13 +1842,40 @@ impl RollerRack {
     /// Runs a block through one colour effect. There's a copy of this for each, with only that effect
     /// in it, so the choice between them isn't made on every sample.
     #[inline(never)]
-    fn render_colour<const SLOT: usize>(&mut self, slot: ColourSlot, audio: &mut [[f32; 2]], start: i64, spb: f64, beats: &[f64]) {
+    fn render_colour<const SLOT: usize>(
+        &mut self,
+        slot: ColourSlot,
+        audio: &mut [Frame],
+        wet: &mut [Frame; BLOCK],
+        start: i64,
+        spb: f64,
+        beats: &[f64],
+    ) {
         let state = &self.colour[SLOT];
-        if !state.active && state.amount <= 0.0 && !slot.listens() {
+        let target = if state.active { 1.0 } else { 0.0 };
+        if state.amount == target && !state.active {
+            self.listen(slot, audio);
             return;
         }
-        for (i, ([l, r], &beats)) in audio.iter_mut().zip(beats).enumerate() {
-            self.process_colour(slot, start + i as i64, l, r, spb, beats);
+        let wet = &mut wet[..audio.len()];
+        let mix = self.render_wet(slot, audio, wet, start, spb, beats);
+
+        let state = &mut self.colour[SLOT];
+        if state.amount != target {
+            for (x, wet) in audio.iter_mut().zip(wet) {
+                state.amount += (target - state.amount) * self.smooth_coef;
+                if (target - state.amount).abs() < 1e-4 {
+                    state.amount = target;
+                }
+                let amount = state.amount * mix;
+                *x = std::array::from_fn(|ch| x[ch] + (wet[ch] - x[ch]) * amount);
+            }
+        } else if mix >= 1.0 {
+            audio.copy_from_slice(wet);
+        } else {
+            for (x, wet) in audio.iter_mut().zip(wet) {
+                *x = std::array::from_fn(|ch| x[ch] + (wet[ch] - x[ch]) * mix);
+            }
         }
     }
 }
@@ -1830,6 +1893,60 @@ mod tests {
     /// Runs `n` samples of `input` through the rack and returns the left side.
     fn run(rack: &mut RollerRack, n: usize, input: impl Fn(usize) -> f32) -> Vec<f32> {
         (0..n).map(|i| rack.process_sample(input(i), input(i), 120.0, 0.0)[0]).collect()
+    }
+
+    /// The engine cuts its blocks short at every step of the song, so their length mustn't be heard.
+    #[test]
+    fn every_effect_sounds_the_same_in_blocks_of_any_length() {
+        use FxCmd::*;
+        let all = [
+            Stu, Rpt, Rls, Frz, Rnd, Tps, Tpu, Spn, Hlf, Dbl, Aka, Slk, Pre, Cru, Drv, Jet, Cmb, Rng, Det, Shf, Wob,
+            Gat, Pch, Skp, Lps, Hps, Eht, Rvt, Rsn,
+        ];
+        // On at a quarter of a second, off at three quarters
+        let play = |cmd: FxCmd, lengths: &[usize]| -> Vec<[f32; 6]> {
+            let mut rack = RollerRack::new(SR);
+            let (mut out, mut at) = (Vec::new(), 0);
+            let mut lengths = lengths.iter().cycle();
+            while at < SR as usize {
+                let next = [11025, 33075, 44100].into_iter().find(|&x| x > at).unwrap();
+                let n = (*lengths.next().unwrap()).min(next - at);
+                let mut audio: Vec<Frame> = (at..at + n).map(|i| [sine(220.0, i), sine(331.0, i)]).collect();
+                let beats: Vec<f64> = (at..at + n).map(|i| i as f64 * 2.0 / SR as f64).collect();
+                let mut throws = vec![[0.0; 4]; n];
+                rack.render(&mut audio, &mut throws, 120.0, &beats);
+                out.extend(audio.iter().zip(&throws).map(|(a, t)| [a[0], a[1], t[0], t[1], t[2], t[3]]));
+                at += n;
+                match at {
+                    11025 => rack.apply_command(cmd, 0x88, 120.0),
+                    33075 => rack.apply_command(cmd, 0, 120.0),
+                    _ => {}
+                }
+            }
+            out
+        };
+        for cmd in all {
+            let one = play(cmd, &[1]);
+            for lengths in [&[BLOCK][..], &[7, 64, 1, 33]] {
+                let blocks = play(cmd, lengths);
+                assert_eq!(one.len(), blocks.len());
+                let apart = one.iter().flatten().zip(blocks.iter().flatten()).fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+                assert!(apart < 1e-4, "{cmd:?} in blocks of {lengths:?} is {apart} apart");
+            }
+        }
+    }
+
+    #[test]
+    fn a_ring_written_in_blocks_goes_round() {
+        let (mut one, mut blocks) = (Ring::<1>::new(16), Ring::<1>::new(16));
+        let x: Vec<[f32; 1]> = (0..50).map(|i| [i as f32]).collect();
+        for part in x.chunks(7) {
+            part.iter().for_each(|x| one.push(*x));
+            blocks.push_block(part);
+        }
+        assert_eq!((&one.d, one.w), (&blocks.d, blocks.w));
+        assert_eq!(blocks.tap(0.0, 0), [49.0]);
+        assert_eq!(blocks.tap(2.5, 3), [43.5]);
     }
 
     fn peak(x: &[f32]) -> f32 {

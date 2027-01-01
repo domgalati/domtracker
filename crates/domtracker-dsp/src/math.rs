@@ -20,6 +20,17 @@ pub fn sin_turns(t: f64) -> f64 {
                 + x2 * (-1.0 / 5040.0 + x2 * (1.0 / 362880.0 + x2 * (-1.0 / 39916800.0))))))
 }
 
+/// The same to the last digit or so of an f32, which is all a sample can hold. No branches, so a loop
+/// of these runs four at a time on ARM.
+#[inline]
+pub fn sin_turns_f32(t: f64) -> f32 {
+    let r = (t - t.round()) as f32; // -0.5..=0.5
+    let r = if r.abs() > 0.25 { 0.5f32.copysign(r) - r } else { r };
+    let x = std::f32::consts::TAU * r;
+    let x2 = x * x;
+    x * (1.0 + x2 * (-1.0 / 6.0 + x2 * (1.0 / 120.0 + x2 * (-1.0 / 5040.0 + x2 * (1.0 / 362880.0 - x2 / 39916800.0)))))
+}
+
 /// sin(x) for x in radians, by way of `sin_turns`.
 #[inline]
 pub fn sin(x: f32) -> f32 {
@@ -79,6 +90,15 @@ mod tests {
     fn worst(from: f64, to: f64, a: impl Fn(f64) -> f64, b: impl Fn(f64) -> f64) -> f64 {
         const STEPS: usize = 200_000;
         (0..=STEPS).map(|i| from + (to - from) * i as f64 / STEPS as f64).map(|x| (a(x) - b(x)).abs()).fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn sin_turns_f32_is_right_to_an_f32() {
+        for i in -40000..=40000 {
+            let t = i as f64 / 10000.0;
+            let exact = (std::f64::consts::TAU * t).sin();
+            assert!((sin_turns_f32(t) as f64 - exact).abs() < 3e-7, "{t}");
+        }
     }
 
     #[test]
