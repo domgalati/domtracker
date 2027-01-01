@@ -5,7 +5,7 @@ use crate::model::{
     InstrumentKind, Jump, Project, CHAIN_STEPS, EMPTY_U8, FX_COLS, NOTE_OFF, PHRASE_STEPS, SONG_ROWS, TABLE_STEPS,
     TRACK_COUNT,
 };
-use crate::perform::{Bend, LiveFx, Overlay, Request, Sounding, StepPos, TICKS_PER_BAR, TRAIL_LEN};
+use crate::perform::{Bend, FxMove, LiveFx, Overlay, Quantize, Request, Sounding, StepPos, TICKS_PER_BAR, TRAIL_LEN};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlayMode {
@@ -123,6 +123,12 @@ pub enum SeqEvent {
         cmd: FxCmd,
         val: u8,
     },
+    /// The track's next Roller effect repeats what played this many frames ago, as if it had been on
+    /// since then.
+    RollerCatch {
+        track: usize,
+        frames_ago: u64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -141,8 +147,12 @@ pub struct TrackPlayhead {
     pub ticks_for_step: u8,
     /// How PERFORM is bending this track right now, if it is.
     pub bend: Option<Bend>,
-    /// The effect PERFORM is playing over this track right now, if any.
-    pub fx: Option<LiveFx>,
+    /// The effects PERFORM is playing over this track right now, in the order of `FxMove::ALL`.
+    pub fx: [Option<LiveFx>; FxMove::COUNT],
+    /// The bend waiting for its time to start, if one is.
+    pub bend_waiting: Option<Bend>,
+    /// The effects waiting for their time to start, in the order of `FxMove::ALL`.
+    pub fx_waiting: [Option<LiveFx>; FxMove::COUNT],
     /// Where the track would be without the bend. Same as the playhead when it isn't bent.
     pub ghost: StepPos,
     /// Song row whose cell takes over this track on the next bar. An empty cell stops it,
@@ -288,20 +298,70 @@ struct BentTrack {
     sounding: Sounding,
 }
 
+/// The step a pad was pressed for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Aim {
+    /// One that has started, this many steps before the track's latest.
+    Back(usize),
+    /// The one about to start.
+    Next,
+}
+
+/// One effect PERFORM can play over a track.
+#[derive(Debug, Clone, Default)]
+struct FxLayer {
+    request: Request<LiveFx>,
+    on: Option<LiveFx>,
+    /// The tick it started on, for effects that repeat.
+    start: u64,
+    /// When it was last asked for. The latest time effect is the one heard.
+    press: u32,
+    /// The frame that the step it was pressed for started on, for effects that repeat it.
+    caught: Option<u64>,
+    /// Just pressed, and not to wait for the next step.
+    at_once: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 struct PerformTrack {
     bend_request: Request<Bend>,
-    fx_request: Request<LiveFx>,
-    fx: Option<LiveFx>,
-    /// The tick `fx` started on, for effects that repeat.
-    fx_start: u64,
+    /// One for each of `FxMove::ALL`, so any of them can play together.
+    fx: [FxLayer; FxMove::COUNT],
+    /// How many times an effect has been asked for, which orders them by press.
+    presses: u32,
     /// Everything PERFORM has on top of the song's own effects. `sounding` never includes it.
     over: Overlay,
     trail: [StepPos; TRAIL_LEN],
+    /// The frame each step of `trail` started on, or `None` for those from before playback.
+    trail_at: [Option<u64>; TRAIL_LEN],
+    /// The step that a loop waiting to start should end with. Without it, that's the latest one.
+    aim: Option<Aim>,
     sounding: Sounding,
     bent: Option<BentTrack>,
     /// The bend has just ended, so a ringing sample has to jump back to where it would be.
     rejoining: bool,
+}
+
+impl PerformTrack {
+    /// Which step of the trail was playing at a frame, or the first one played if that's later.
+    fn step_at(&self, frame: u64) -> usize {
+        let played = self.trail_at.iter().map_while(|at| *at);
+        let after = played.clone().take_while(|&at| at > frame).count();
+        after.min(played.count().saturating_sub(1))
+    }
+
+    /// The step a press was for, if `frame` was being heard. The last third of a step counts as
+    /// being early for the next one. The latest step lasts `len` frames.
+    fn aim(&self, frame: u64, len: u64) -> Aim {
+        let back = self.step_at(frame);
+        let Some(start) = self.trail_at[back] else { return Aim::Next };
+        let len = if back == 0 { len } else { self.trail_at[back - 1].map_or(len, |next| next - start) };
+        match back {
+            _ if frame.saturating_sub(start) * 3 <= len * 2 => Aim::Back(back),
+            0 => Aim::Next,
+            _ => Aim::Back(back - 1),
+        }
+    }
 }
 
 /// A cell of the song waiting to take over its track, or to stop it.
@@ -317,6 +377,8 @@ pub struct Sequencer {
     pub sample_rate: u32,
     pub bpm: f32,
     sample_accum: f64,
+    /// Frames advanced so far. Only ever compared with itself, so it never starts over.
+    frames: u64,
     tracks: [TrackRuntime; TRACK_COUNT],
     perform: [PerformTrack; TRACK_COUNT],
     launches: [Option<Launch>; TRACK_COUNT],
@@ -334,6 +396,7 @@ impl Sequencer {
             sample_rate,
             bpm: 128.0,
             sample_accum: 0.0,
+            frames: 0,
             tracks: std::array::from_fn(|_| TrackRuntime::default()),
             perform: std::array::from_fn(|_| PerformTrack::default()),
             launches: [None; TRACK_COUNT],
@@ -366,7 +429,10 @@ impl Sequencer {
             b.pos.put(&mut head);
             head.bend = Some(b.bend);
         }
-        head.fx = perf.fx;
+        head.fx = std::array::from_fn(|i| perf.fx[i].on);
+        head.bend_waiting = perf.bend_request.waiting(self.global_tick, head.bend);
+        head.fx_waiting =
+            std::array::from_fn(|i| perf.fx[i].request.waiting(self.global_tick, perf.fx[i].on));
         head.queued = self.launches[track].map(|l| l.song_row);
         head
     }
@@ -382,36 +448,69 @@ impl Sequencer {
         }
     }
 
-    /// Plays an effect over a track from the next step, or with `None` goes back to the song's own
-    /// effects. Works alongside a bend. Ignored if the track isn't playing.
-    pub fn set_fx(&mut self, track: usize, fx: Option<LiveFx>) {
+    fn frames_per_tick(&self) -> f64 {
+        (self.sample_rate as f64) * 60.0 / (self.bpm as f64 * 24.0)
+    }
+
+    /// The step a pad pressed now is for. The sequencer is `ahead` frames ahead of what is heard.
+    fn aim(&self, track: usize, ahead: usize) -> Aim {
+        let len = self.tracks[track].head.ticks_for_step as f64 * self.frames_per_tick();
+        self.perform[track].aim(self.frames.saturating_sub(ahead as u64), len as u64)
+    }
+
+    /// Like `set_bend`, but a bend that isn't playing yet waits for its time to start. Without
+    /// `quantize`, loops end with the step that was being heard, or was just about to be. The
+    /// sequencer is `ahead` frames ahead of that.
+    pub fn start_bend(&mut self, track: usize, bend: Bend, quantize: Quantize, ahead: usize) {
         if self.tracks[track].head.active {
-            self.perform[track].fx_request.set(fx);
+            let aim = (quantize == Quantize::Off).then(|| self.aim(track, ahead));
+            let perf = &mut self.perform[track];
+            perf.aim = aim;
+            perf.bend_request.start(bend, quantize.start_after(self.global_tick));
         }
     }
 
-    /// Leaves the tracks in `mask` bent, or sends them home if they all are already.
-    /// Returns whether they are now bent.
-    pub fn toggle_bend(&mut self, mask: u8, bend: Bend) -> bool {
-        let playing = |s: &Self, t: usize| mask & (1 << t) != 0 && s.tracks[t].head.active;
-        let engage =
-            (0..TRACK_COUNT).any(|t| playing(self, t) && self.perform[t].bend_request.wanted != Some(bend));
-        for t in (0..TRACK_COUNT).filter(|t| mask & (1 << t) != 0) {
-            self.set_bend(t, engage.then_some(bend));
+    /// Plays an effect over a track from the next step along with any others, or takes it off. The
+    /// song's own effects come back underneath. Ignored if the track isn't playing. Returns false if
+    /// as many other tracks as can play the effect already are.
+    pub fn set_fx(&mut self, track: usize, fx: LiveFx, on: bool) -> bool {
+        if self.tracks[track].head.active {
+            let plays = |t: &usize| self.tracks[*t].head.active && self.perform[*t].fx[fx.id as usize].request.is_set();
+            let others = (0..TRACK_COUNT).filter(|&t| t != track).filter(plays).count();
+            if on && others >= fx.info().most_tracks() {
+                return false;
+            }
+            let perf = &mut self.perform[track];
+            let layer = &mut perf.fx[fx.id as usize];
+            layer.request.set(on.then_some(fx));
+            if on {
+                perf.presses += 1;
+                layer.press = perf.presses;
+            }
         }
-        engage
+        true
     }
 
-    /// Leaves an effect on over the tracks in `mask`, or takes it off if they all have it already.
-    /// Returns whether it is now on.
-    pub fn toggle_fx(&mut self, mask: u8, fx: LiveFx) -> bool {
-        let playing = |s: &Self, t: usize| mask & (1 << t) != 0 && s.tracks[t].head.active;
-        let engage = (0..TRACK_COUNT)
-            .any(|t| playing(self, t) && self.perform[t].fx_request.wanted != Some(fx));
-        for t in (0..TRACK_COUNT).filter(|t| mask & (1 << t) != 0) {
-            self.set_fx(t, engage.then_some(fx));
+    /// Like `set_fx`, but an effect that isn't playing yet waits for its time to start. Without
+    /// `quantize` it starts at once, and those that repeat a step repeat the one that was being
+    /// heard, or was just about to be. The sequencer is `ahead` frames ahead of that.
+    pub fn start_fx(&mut self, track: usize, fx: LiveFx, quantize: Quantize, ahead: usize) -> bool {
+        let fits = self.set_fx(track, fx, true);
+        if fits && self.tracks[track].head.active {
+            let aim = self.aim(track, ahead);
+            let perf = &mut self.perform[track];
+            let layer = &mut perf.fx[fx.id as usize];
+            if layer.on.is_none() {
+                let off = quantize == Quantize::Off;
+                (layer.caught, layer.at_once) = match aim {
+                    Aim::Back(back) if off && fx.info().catches() => (perf.trail_at[back], true),
+                    Aim::Next if fx.info().catches() => (None, false),
+                    _ => (None, off),
+                };
+            }
+            layer.request.start(fx, quantize.start_after(self.global_tick));
         }
-        engage
+        fits
     }
 
     /// Ends every bend and live effect together on the next bar.
@@ -419,7 +518,7 @@ impl Sequencer {
         let bar = (self.global_tick / TICKS_PER_BAR + 1) * TICKS_PER_BAR;
         for perf in &mut self.perform {
             perf.bend_request.regroup(bar);
-            perf.fx_request.regroup(bar);
+            perf.fx.iter_mut().for_each(|layer| layer.request.regroup(bar));
         }
     }
 
@@ -602,8 +701,14 @@ impl Sequencer {
         }
         let mut ticks = 0;
         self.sample_accum += frames as f64;
+        self.frames += frames as u64;
+        for t in 0..TRACK_COUNT {
+            if self.perform[t].fx.iter().any(|layer| layer.at_once) {
+                self.advance_fx(t, false, out);
+            }
+        }
         loop {
-            let frames_per_tick = (self.sample_rate as f64) * 60.0 / (self.bpm as f64 * 24.0);
+            let frames_per_tick = self.frames_per_tick();
             if self.sample_accum < frames_per_tick {
                 break;
             }
@@ -625,7 +730,7 @@ impl Sequencer {
                 self.tracks[t].head.tick_in_step = 0;
                 self.advance_step(project, t);
                 self.advance_bend(project, t, out);
-                self.advance_fx(t, out);
+                self.advance_fx(t, true, out);
             }
             self.repeat_fx(t, out);
         }
@@ -638,7 +743,7 @@ impl Sequencer {
         let tr = &self.tracks[t];
         let perf = &mut self.perform[t];
         let current = perf.bent.as_ref().map(|b| b.bend);
-        let mut wanted = perf.bend_request.take(tr.head.active, self.global_tick);
+        let mut wanted = perf.bend_request.take(tr.head.active, self.global_tick, current);
         if let Some(bend) = wanted.filter(|&b| b.starts_on_eighth() && wanted != current) {
             if !tr.head.phrase_row.is_multiple_of(2) {
                 perf.bend_request.postpone(bend);
@@ -646,6 +751,9 @@ impl Sequencer {
             }
         }
         let Some(bend) = wanted else {
+            if !perf.bend_request.is_set() {
+                perf.aim = None;
+            }
             if let Some(b) = perf.bent.take() {
                 b.sounding.with(perf.over).morph_into(&perf.sounding.with(perf.over), t, out);
                 perf.rejoining = true;
@@ -653,16 +761,24 @@ impl Sequencer {
             }
             return;
         };
+        let fresh = perf.bent.is_none();
         let b = perf.bent.get_or_insert_with(|| {
             let mut trail = perf.trail;
-            if bend.starts_on_eighth() {
-                // Repeat the step on the 1/8 note, which is only now starting, not the one before it
+            let len = if let Bend::Loop(n) = bend { n as usize } else { 1 };
+            // Where in the loop it would be by now, had it started right after the step aimed at
+            let mut step = 0;
+            if bend.starts_on_eighth() || (perf.aim == Some(Aim::Next) && bend != Bend::Reverse) {
+                // Repeat the step that is only now starting, not the one before it
                 trail.copy_within(0..TRAIL_LEN - 1, 1);
                 trail[0] = StepPos::of(&tr.head);
+                step = len - 1;
+            } else if let (Some(Aim::Back(back)), Bend::Loop(_) | Bend::Roll(_)) = (perf.aim, bend) {
+                trail.copy_within(back.., 0);
+                step = back;
             }
             BentTrack {
                 bend,
-                step: 0,
+                step,
                 pos: trail[0],
                 jumped: true,
                 trail,
@@ -670,6 +786,7 @@ impl Sequencer {
                 sounding: perf.sounding,
             }
         });
+        perf.aim = None;
         if b.bend != bend {
             b.bend = bend;
             b.step = 0;
@@ -678,7 +795,7 @@ impl Sequencer {
             Bend::Loop(_) | Bend::Roll(_) => {
                 let len = if let Bend::Loop(n) = bend { (n as usize).clamp(1, TRAIL_LEN) } else { 1 };
                 b.pos = b.trail[len - 1 - b.step % len];
-                b.jumped = b.step % len == 0;
+                b.jumped = fresh || b.step % len == 0;
             }
             Bend::Reverse => {
                 b.pos.step_back(self.mode, project, t);
@@ -688,30 +805,61 @@ impl Sequencer {
         b.step += 1;
     }
 
-    /// Starts, changes or ends the effects on top of a track. Runs after its bend is settled.
-    fn advance_fx(&mut self, t: usize, out: &mut Vec<SeqEvent>) {
+    /// Starts, changes or ends the effects on top of a track. Runs on each step after its bend is
+    /// settled, and between steps to start those that were just pressed.
+    fn advance_fx(&mut self, t: usize, on_step: bool, out: &mut Vec<SeqEvent>) {
+        let head = self.tracks[t].head;
         let perf = &mut self.perform[t];
-        let fx = perf.fx_request.take(self.tracks[t].head.active, self.global_tick);
-        if fx != perf.fx {
-            perf.fx = fx;
-            perf.fx_start = self.global_tick;
+        let mut over = Overlay::of_roll(perf.bent.as_ref().and_then(|b| b.bend.stutter()));
+        let mut latest_time = 0;
+        let mut caught = None;
+        for layer in &mut perf.fx {
+            let on = if on_step {
+                layer.request.take(head.active, self.global_tick, layer.on)
+            } else if layer.at_once {
+                // Left for the next step to take too, so that a tap is never too short to hear
+                layer.request.peek()
+            } else {
+                layer.on
+            };
+            layer.at_once = false;
+            if on != layer.on {
+                layer.on = on;
+                layer.start = self.global_tick - u64::from(head.tick_in_step);
+            }
+            let Some(fx) = on else {
+                if !layer.request.is_set() {
+                    layer.caught = None;
+                }
+                continue;
+            };
+            if Sounding::is_time(fx.cmd()) {
+                if layer.press < latest_time {
+                    continue;
+                }
+                latest_time = layer.press;
+                caught = layer.caught.filter(|_| fx.info().catches());
+            }
+            over.add(fx);
         }
-        let roll = perf.bent.as_ref().and_then(|b| b.bend.stutter());
-        let over = [roll, perf.fx.map(|f| (f.cmd, f.val))];
         if over != perf.over {
+            if let Some(at) = caught.filter(|_| over.time() != perf.over.time()) {
+                out.push(SeqEvent::RollerCatch { track: t, frames_ago: self.frames - at });
+            }
             let under = perf.bent.as_ref().map_or(perf.sounding, |b| b.sounding);
             under.with(perf.over).morph_fx(&under.with(over), t, out);
             perf.over = over;
         }
     }
 
-    /// Starts a repeating live effect over when its time is up, in step with the song.
+    /// Starts repeating live effects over when their time is up, in step with the song.
     fn repeat_fx(&self, t: usize, out: &mut Vec<SeqEvent>) {
-        let perf = &self.perform[t];
-        let Some(fx) = perf.fx else { return };
-        let held = self.global_tick - perf.fx_start;
-        if held > 0 && fx.repeat_ticks().is_some_and(|every| held.is_multiple_of(every)) {
-            out.push(SeqEvent::RollerFx { track: t, cmd: fx.cmd, val: fx.val });
+        for layer in &self.perform[t].fx {
+            let Some(fx) = layer.on else { continue };
+            let held = self.global_tick - layer.start;
+            if held > 0 && fx.repeat_ticks().is_some_and(|every| held.is_multiple_of(every)) {
+                out.push(SeqEvent::RollerFx { track: t, cmd: fx.cmd(), val: fx.val() });
+            }
         }
     }
 
@@ -812,6 +960,8 @@ impl Sequencer {
                 let perf = &mut self.perform[t];
                 perf.trail.copy_within(0..TRAIL_LEN - 1, 1);
                 perf.trail[0] = StepPos::of(&self.tracks[t].head);
+                perf.trail_at.copy_within(0..TRAIL_LEN - 1, 1);
+                perf.trail_at[0] = Some(self.frames);
             }
             let Some(mut bent) = self.perform[t].bent.take() else {
                 let from = out.len();

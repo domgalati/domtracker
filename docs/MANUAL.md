@@ -79,6 +79,7 @@ New here? Start with the [README](../README.md), which covers what DomTracker is
   * [A note plays at the wrong pitch](#a-note-plays-at-the-wrong-pitch)
   * [The filter envelope does nothing](#the-filter-envelope-does-nothing)
   * [Tracks drift apart](#tracks-drift-apart)
+  * [Pads catch the wrong step](#pads-catch-the-wrong-step)
   * [The sound crackles](#the-sound-crackles)
   * [I can't find my song](#i-cant-find-my-song)
   * [Something else](#something-else)
@@ -103,11 +104,13 @@ A song holds 255 chains, 255 phrases, 128 instruments, 255 tables and 32 grooves
 | Move cursor | D-Pad / Hat 0 | Arrow keys |
 | **Edit (A)** | A | `Z` or `S` |
 | **Opt (B)** | B | `X` or `A` |
-| **Shift (L1)** | L1 / X | `Shift` or `Q` |
+| **Shift (L1)** | L1, or the left face button | `Shift` or `Q` |
 | **Play (Start)** | Start | `Space` or `Enter` |
-| **Audition (R1)** | R1 / Y | `Ctrl` or `W` |
+| **Audition (R1)** | R1, or the top face button | `Ctrl` or `W` |
 | **Map (Select)** | Select | Hold `Shift`, or `Tab` |
 | Quit | L1 + R1 + Start | `Esc` |
+
+On [`PERFORM`](#perform-independent-playheads-and-live-effects), the left and top face buttons are pads instead. On a keyboard, those are `V` and `C`.
 
 On a Mac, use `W` for Audition: macOS uses `Ctrl` with the arrow keys to switch desktops.
 
@@ -526,37 +529,114 @@ Switching back to SONG interrupts nothing: each track finishes its chain, then p
 
 ### PERFORM: independent playheads and live effects
 <p align="center">
-  <img src="images/perform.png" alt="The PERFORM screen: three tracks looped or reversed, each with an outline where it will come home to">
+  <img src="images/perform.png" alt="The PERFORM screen: eight tracks with badges for the moves playing on each, and below them four pads laid out like the buttons, two of them held">
 </p>
 
 Every track has its own playhead that you can bend while the song plays, and effects you can play over it. The song keeps running silently underneath, so a track always comes home exactly on time, and nothing you do here edits the song.
 
-* **`Up/Down`**: Choose a move: `LOOP` the last few steps, `REVERSE` through the pattern, or an effect.
-* **`Left/Right`**: Change its amount. Nothing plays unless you're holding `Edit`, so you can set a move up first. `LOOP` goes from 8 steps down to 1, then to `1/2` and `1/4` of a step. Each move remembers its amount.
-* **`Audition + Up/Down`**: Choose a track.
-* **Hold `Edit`**: Play the move from the next step; let go to send the track home. `LOOP 1/2`, the 1/32 stutter, waits for the next 1/8 note and repeats the sound that lands there.
-* **While holding `Edit`**: `Left/Right` changes the amount live, so turning `LOOP` down is a roll. `Up/Down` swaps `LOOP` with `REVERSE`, or one effect with another.
-* **`Opt`**: Latch the move so it keeps going hands-free, or release it. After changing the amount of a latched move, press `Opt` to switch to the new one. Pressing `Opt` while holding `Edit` latches what you're playing.
-* **Tap `Audition`**: Add the track to a group, or remove it. Moves are then played on the whole group.
-* **`Shift + Edit`**: Regroup. Every bend and effect ends together on the next bar.
+The four face buttons are pads. **Hold one to play its move straight away, or [later](#start-pads-in-time), and let go to send the track home.** Hold several to stack them. The pads on screen sit where the buttons are.
 
-The effects are the same ones you can [write into a phrase](#effects). `LP SWEEP` repeats only on PERFORM: in a phrase, each `LPS` closes the filter once and leaves it closed.
-
-| Effect | What it does | Amounts and their commands |
+| | With no pad held | While holding a pad |
 | --- | --- | --- |
-| `SHUFFLE` | Play recent slices in a random order | `1/4` `RND C2`, `1/8` `RND 16`, `1/16` `RND 46`, `1/32` `RND 86` |
-| `TAPE STOP` | Slow to a stop over some beats | `1/2BT` `TPS 02`, `1 BT` `TPS 04`, `2 BT` `TPS 08`, `4 BT` `TPS 10` |
-| `FREEZE` | Hold the sound as a cloud of grains | `SMALL` `FRZ 44`, `MID` `FRZ 84`, `LARGE` `FRZ F4` |
-| `GATE` | Chop into pulses | `1/8` `GAT 28`, `1/16` `GAT 48`, `1/32` `GAT 88`, `1/64` `GAT C8` |
-| `CRUSH` | Bitcrush | `LOW` `CRU 64`, `MID` `CRU A8`, `HIGH` `CRU DC` |
-| `LP SWEEP` | Close a lowpass filter over this many beats, then open it and start again | `1/2BT` `LPS C4`, `1 BT` `LPS C7`, `2 BT` `LPS CB`, `4 BT` `LPS CF` |
-| `COMB` | Ring at a note, like a plucked string or a metal tube. Changing the note while it plays slides to it | `C-2` to `C-5` in semitones: `C-2` `CMB 24`, `C-3` `CMB 30`, `C-4` `CMB 3C`, `C-5` `CMB 48` |
-| `ECHO` | Throw the track into the echo; the tail rings on | `LOW` `EHT 60`, `MID` `EHT C0`, `HIGH` `EHT FF` |
-| `REVERB` | Throw the track into the reverb; the tail rings on | `LOW` `RVT 60`, `MID` `RVT C0`, `HIGH` `RVT FF` |
+| **`Left/Right`** | Change bank: six sets of four pads, then six [you lay out yourself](#lay-out-your-own-pads) | Change its main setting, such as the length of `LOOP` or the rate of `GATE` |
+| **`Up/Down`** | Choose a track | Change its second setting, if it has one |
+| **Tap `Audition`** | Add the track to a group, or remove it. Moves are then played on the whole group | Latch everything you're holding, so it keeps going hands-free |
 
-A track can have one bend and one effect at a time: latch `LOOP 4`, then hold `LP SWEEP` over it. Letting go of an effect brings back whatever the phrase had set, and nothing in the phrase, not even `FXO`, can cut a live effect short.
+* **The D-pad shapes the last pad you pressed.** The box at the bottom right names both settings. Each move remembers them.
+* **To set a pad without playing it**, hold `Shift` and press the pad, then use the D-pad while you hold the pad. It plays that way next time. A move that's already latched keeps its old settings until you press its pad again: hold it and tap `Audition` to latch the new ones.
+* **To end a latched move**, tap its pad with the same tracks chosen. Hold the pad instead to change its settings, then tap `Audition` to latch it again.
+* **`Audition` + a pad** latches it, without having to hold it.
+* **`Shift` + tap `Audition`**: Change `QUANTIZE`, which sets when pads start. See [below](#start-pads-in-time).
+* **`Audition + Up`**: Group all eight tracks, or none.
+* **`Audition + Down`**: Regroup. Every bend and effect ends together on the next bar.
+* **`Audition + Left`** and **`Audition + Right`**: Mute or solo the track or group, as on `MIXER`.
 
-The solid block is what you hear; the outline is where the track will come home to. The effect's name and amount appear above the track. The header says `BENT` on every screen while any track has a bend or effect. Loops of odd lengths (`LOOP 3`) drift against the other tracks. Long samples are cut and looped too, even if they were only triggered once.
+#### Catch a hit
+Effects start the moment you press. `LOOP`, `STUTTER` and `PITCH RPT` repeat a step, so they go by the one you pressed for: **press just before a snare or as it sounds, and they repeat the snare, in time with the song.** A press in the last third of a step counts for the next one.
+
+To repeat just the one hit, use `LOOP 1`, or a rate or length of `1/16`. Changing the setting while you hold the pad keeps the same hit. `LOOP 1/2` is different: it repeats the step on the next 1/8 note.
+
+Sound takes a moment to reach your ears, and DomTracker allows for that. If pads keep catching the step before or after the one you wanted, [adjust the delay](#pads-catch-the-wrong-step).
+
+#### Start pads in time
+`QUANTIZE`, at the top left of the pads, sets when a move starts after you press its pad. Hold `Shift` and tap `Audition` to go through the choices:
+
+| `QUANTIZE` | A move starts on |
+| --- | --- |
+| `OFF` | Straight away for effects, and the track's next step for `LOOP` and `REVERSE` |
+| `1/8`, `1/4`, `1/2` | The next 1/8, 1/4 or 1/2 note |
+| `BAR` | The next bar, along with cells launched in LIVE mode |
+
+A pad blinks while it waits. Keep holding it, or latch it. If you let go early, it still plays one step when its time comes; `Audition + Down` calls it off.
+
+With `QUANTIZE` on, `LOOP` repeats the steps before it starts, and `STUTTER` and `PITCH RPT` the step they start on.
+
+Only the start waits. Letting go, ending a latched move and changing a move's settings while it plays all happen on the next step. If you press `REVERSE` during a `LOOP`, or the other way around, the first goes on until the second takes over. DomTracker remembers `QUANTIZE` for every song.
+
+#### Lay out your own pads
+<p align="center">
+  <img src="images/perform-pads.png" alt="The PERFORM screen on bank USER 1, with STUTTER on two pads at different rates, and a move being chosen for a third">
+</p>
+
+Banks 7 to 12, `USER 1` to `USER 6`, start empty. From `MAIN`, press left to reach `USER 6`.
+
+1. Hold an empty pad.
+2. Choose a move: `Left/Right` goes through the banks below, and `Up/Down` through the moves in each.
+3. To set its values too, tap `Audition`, then use the D-pad.
+4. Let go of the pad.
+
+It now plays like any other pad. **Each of these pads has its own settings**, so you can put `STUTTER` on all four at different rates. A new one starts with the values the move has on its own bank.
+
+To change a pad, hold `Shift` and press it. The D-pad then sets its values, and a tap of `Audition` switches to choosing its move. Choose `NONE`, to the left of `MAIN`, to empty it.
+
+A track plays each move one way at a time. With two `STUTTER` pads held, you hear the last one you pressed; let it go and the other comes back. Tapping either ends a latched `STUTTER`.
+
+DomTracker remembers these pads for every song.
+
+#### Banks and moves
+| Bank | `Edit` | `Opt` | Top | Left |
+| --- | --- | --- | --- | --- |
+| `MAIN` | `LOOP` | `FILTER` | `ECHO` | `GATE` |
+| `TAPE` | `TAPE STOP` | `STRETCH` | `REVERB` | `SILK` |
+| `CHOP` | `SHUFFLE` | `STUTTER` | `PAN CHOP` | `SKIP` |
+| `SPACE` | `FREEZE` | `REVERSE` | `DETUNE` | `WOBBLE` |
+| `TUNE` | `RESONATE` | `COMB` | `PITCH` | `PITCH RPT` |
+| `DIRT` | `DRIVE` | `CRUSH` | `RING MOD` | `JET` |
+
+`LOOP` and `REVERSE` bend the playhead, so a track can have one of them at a time. `LOOP` repeats the last few steps, from 8 down to 1, then `1/2` and `1/4` of a step: turn it down while you hold it for a roll. `LOOP 1/2`, the 1/32 stutter, waits for the next 1/8 note and repeats the sound that lands there.
+
+The rest are the same effects you can [write into a phrase](#effects). `FILTER` repeats only on PERFORM: in a phrase, each `LPS` or `HPS` moves the filter once and leaves it there.
+
+| Effect | What it does | `Left/Right` | `Up/Down` | Command |
+| --- | --- | --- | --- | --- |
+| `SHUFFLE` | Play recent slices in a random order | Slice length | How many slices back it reaches | `RND` |
+| `STUTTER` | Repeat the step you [pressed it for](#catch-a-hit), down to a buzz | Rate | How much of each repeat sounds | `STU` |
+| `TAPE STOP` | Slow to a stop, then stay silent | Time | | `TPS` |
+| `FREEZE` | Hold the sound as a cloud of grains | Grain size | Scatter | `FRZ` |
+| `PITCH RPT` | Repeat the step you pressed it for, moving up or down in pitch each time | Semitones each time | Length | `RPT` |
+| `STRETCH` | Stretch time like an old Akai sampler | How far | Grain: higher is buzzier | `AKA` |
+| `SILK` | Smooth stretch with a flanger | How far | Flanger | `SLK` |
+| `DRIVE` | Distortion at an even level | Gain | Tone: higher is darker | `DRV` |
+| `CRUSH` | Bitcrush | Bits lost | Sample rate lost | `CRU` |
+| `FILTER` | Sweep a filter, then start again | Time | `LP` closes a lowpass and `HP` thins the sound out with a highpass. `LP4` and `HP4` go furthest | `LPS`, `HPS` |
+| `WOBBLE` | Bandpass filter that moves with the beat | Rate | Resonance | `WOB` |
+| `COMB` | Ring at a note, like a plucked string or a metal tube. Changing the note slides to it | Note, `C-2` to `C-5` | How long it rings | `CMB`, `CMF` |
+| `RESONATE` | Set Mutable Instruments Rings ringing at a note | Note, `C-2` to `C-5` | How long it rings | `RSN`, `RSD` |
+| `RING MOD` | Metallic ring modulation | Frequency | Drift | `RNG` |
+| `DETUNE` | Spread it wide with two detuned copies | Detune | Width | `DET` |
+| `PITCH` | Shift the pitch without changing the speed | Semitones | Mix | `SHF` |
+| `JET` | Flanger in time with the song | Time for one sweep | Feedback | `JET` |
+| `GATE` | Chop into pulses | Rate | Gap | `GAT` |
+| `PAN CHOP` | Jump between left and right | Rate | Width | `PCH` |
+| `SKIP` | Leave out every 2nd, 3rd or 4th step | Step length | Which to leave out | `SKP` |
+| `ECHO` | Throw the track into the echo; the tail rings on | Send | | `EHT` |
+| `REVERB` | Throw the track into the reverb; the tail rings on | Send | | `RVT` |
+
+Effects stack, on their own or over a bend, with one exception: the first seven, from `SHUFFLE` to `SILK`, all replay what the track just played, so only the last one pressed is heard. Let it go and the one before comes back. You can hold them as long as you like. `FREEZE` plays on six tracks at most, because it works the TrimUI Brick hardest: to freeze another, end one first. `STRETCH` and `SILK` fall further behind the song as they go, and skip ahead by whole beats before they are 3 seconds late. On `COMB` and `RESONATE`, the ring setting `SONG` keeps whatever `CMF` or `RSD` has set.
+
+Letting go of an effect brings back whatever the phrase had set, and nothing in the phrase, not even `FXO`, can cut a live effect short.
+
+On each track, the solid block is what you hear, and the outline is where it will come home to. The badges beside it name what's playing: filled for held, outlined for latched. Latched pads are outlined too. The header says `BENT` on every screen while any track has a bend or effect. Loops of odd lengths (`LOOP 3`) drift against the other tracks. Long samples are cut and looped too, even if they were only triggered once.
 
 ### MIXER: levels, pan, ducking, mutes and shared effects
 <p align="center">
@@ -657,7 +737,7 @@ You can keep working while it exports. Press `Edit` again to cancel. Exporting a
 * Hold `Edit` and press left or right on `FONT` to try all 12.
 * In `THEME VIEW`, hold `Edit` and press left or right on `PRESET` to try the 6 themes.
 * To make your own, choose a colour with `Up/Down` and red, green or blue with `Left/Right`, then change it with `Edit + D-Pad`. The last row puts the preset's colours back.
-* Your theme and font are remembered in `~/.config/domtracker/settings.txt` (or under `$XDG_CONFIG_HOME`), and in `%APPDATA%\domtracker` on Windows.
+* Your theme, font, and `QUANTIZE` and your own pads on PERFORM are remembered in `~/.config/domtracker/settings.txt` (or under `$XDG_CONFIG_HOME`), and in `%APPDATA%\domtracker` on Windows.
 
 ## Effects
 
@@ -797,7 +877,7 @@ These change the tone. You can stack as many as you like.
 | `LPS XY` | Closes a lowpass filter, then leaves it closed. Higher X closes further. Y is how long it takes: `0` 1/16, `7` or `8` about a beat, `B` about 2, `F` a bar |
 | `HPS XY` | The same with a highpass filter, which takes away the bass |
 
-Each step with a `CMB` slides it to that note, and `CMB 00` switches it off. On its value, a big step is an octave, and the panel beside the phrase names the note. The note is always the one you set, whatever the chain transposes. `CMF` lasts until `CMF 00` or `FXO`, and also changes `COMB` on PERFORM.
+Each step with a `CMB` slides it to that note, and `CMB 00` switches it off. On its value, a big step is an octave, and the panel beside the phrase names the note. The note is always the one you set, whatever the chain transposes. `CMF` lasts until `CMF 00` or `FXO`, and also changes `COMB` on PERFORM while its ring is set to `SONG`.
 
 `RSN` and `RSD` work the same way. The comb filter buzzes like a string or a tube, and the resonator sounds more like a bell or a bowl.
 
@@ -942,7 +1022,7 @@ Then put `FXO 00` on step `0` of the phrase that follows, or the track stays tha
 * **`SLC`:** the instrument has no slices, or the sample has already finished and the step has no note.
 
 ### An effect won't stop
-`GLITCH`, `COLOR` and `MOVE` effects stay on until you switch them off, even in the next phrase. Put `FXO 00` where they should end. If the header says `BENT`, it's a move on `PERFORM`: press `Shift + Edit` there to end them all.
+`GLITCH`, `COLOR` and `MOVE` effects stay on until you switch them off, even in the next phrase. Put `FXO 00` where they should end. If the header says `BENT`, it's a move on `PERFORM`: press `Audition + Down` there to end them all.
 
 ### A note plays at the wrong pitch
 * **A table is still running** from an earlier instrument. Put `TBL FF` on the step.
@@ -958,6 +1038,9 @@ Turn `CUTOFF` down. The envelope adds to it, so a filter that's already open has
 * One of them uses `HOP`, so its phrases are shorter.
 * The song columns are different lengths, so they loop at different times.
 * A track has an odd-length `LOOP` on `PERFORM`.
+
+### Pads catch the wrong step
+DomTracker allows 25 ms for the sound to get from the app to your ears, on top of its own buffers. Bluetooth and some sound cards take longer. Set `DOMTRACKER_AUDIO_DELAY` to another number of milliseconds, in the same way as the audio buffer [below](#the-sound-crackles): raise it if pads catch the step after the one you heard, and lower it if they catch the one before. Try `60`, or `200` for Bluetooth.
 
 ### The sound crackles
 `TIME STATS` on `PROJECT` shows the audio load. If it gets near 100%, the device can't keep up: switch off some `GLITCH`, `COLOR` or `MOVE` effects, or use fewer tracks at once.
@@ -998,4 +1081,4 @@ domtracker --sample break.wav      Load a WAV into instrument 03
 domtracker --render out.wav 30     Render 30 seconds to a WAV without opening a window. 120 at most
 domtracker --version               Show the version
 ```
-`DOMTRACKER_WIDTH` and `DOMTRACKER_HEIGHT` set the window size. `DOMTRACKER_AUDIO_BUF` sets the audio buffer in samples, 256 to 4096: raise it if you hear crackling.
+`DOMTRACKER_WIDTH` and `DOMTRACKER_HEIGHT` set the window size. `DOMTRACKER_AUDIO_BUF` sets the audio buffer in samples, 256 to 4096: raise it if you hear crackling. `DOMTRACKER_AUDIO_DELAY` sets how many milliseconds the sound takes to come out after that, for [pads that catch the wrong step](#pads-catch-the-wrong-step).

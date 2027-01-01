@@ -8,7 +8,7 @@
 
 <p align="center">
   <img src="docs/images/phrase.png" width="48%" alt="A phrase that jumps around the slices of a drum break">
-  <img src="docs/images/perform.png" width="48%" alt="The PERFORM screen, with three tracks looped or reversed and outlines showing where they will come home to">
+  <img src="docs/images/perform.png" width="48%" alt="The PERFORM screen: eight tracks with badges for the moves playing on each, and below them four pads laid out like the buttons, two of them held">
 </p>
 
 > **This is a beta, and DomTracker is a working title.** It's ready to make music with, but save often and keep copies of songs you care about.
@@ -19,7 +19,7 @@ If you've used a Dirtywave M8, LSDJ or Renoise, you'll feel at home. If you have
 ## What it can do
 
 ### Play your song like an instrument
-Every track has its own playhead, and on the **PERFORM** screen you can grab it. Hold a button to loop the last few steps, tighten that into a roll, run the pattern backwards or tape-stop the whole band. Let go, and the track drops back in exactly where it would have been. Nothing you do there changes the song.
+Every track has its own playhead, and on the **PERFORM** screen you can grab it. The four face buttons are pads: hold one to loop the last few steps, tighten that into a roll, run the pattern backwards or tape-stop the whole band, and hold several to stack them. There are 24 moves, and the D-pad shapes them as they play. Let go, and the track drops back in exactly where it would have been. Nothing you do there changes the song.
 
 **LIVE** mode turns your song into a grid of clips. Launch one part or a whole row, and it comes in on the next bar.
 

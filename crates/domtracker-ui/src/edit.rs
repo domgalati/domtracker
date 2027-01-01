@@ -342,7 +342,7 @@ impl UiState {
             }
             Button::Opt if self.held.edit => self.copy_selection(project, true),
             Button::Edit if self.held.opt && !self.held.shift => self.copy_selection(project, true),
-            Button::Opt | Button::Edit | Button::Alt | Button::Shift | Button::Select => {}
+            Button::Opt | Button::Edit | Button::Alt | Button::Shift | Button::Select | Button::PadLeft | Button::PadTop => {}
         }
         true
     }
@@ -751,7 +751,7 @@ impl UiState {
     pub fn allows_repeat(&self) -> bool {
         self.confirm.is_none()
             && self.game.is_none()
-            && (!(self.held.shift || self.held.select) || self.sample_browser.open)
+            && (!(self.held.shift || self.held.select) || self.sample_browser.open || self.perform.is_setting())
     }
 }
 

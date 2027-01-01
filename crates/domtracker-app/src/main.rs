@@ -3,17 +3,20 @@
 // No console window beside the tracker when it's opened from Explorer
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod alsa;
 mod console;
+mod dev;
 mod load;
 mod sdl2_dyn;
 mod session;
+mod timing;
 
 use std::collections::HashSet;
 use std::env;
 use std::ffi::{c_int, c_void, CStr, CString};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use domtracker_core::fx::{FxCmd, FxSlot};
 use domtracker_core::import::{self, convert::Report};
@@ -25,16 +28,20 @@ use domtracker_core::model::{BeatSyncMode, InstrumentKind, Jump, ModDest, OscWav
 use domtracker_core::perform::{Bend, FxMove};
 use domtracker_core::sequencer::PlayMode;
 use domtracker_dsp::engine::AudioEngine;
+use domtracker_ui::dev::DevStats;
 use domtracker_ui::edit::DpadRepeat;
 use domtracker_ui::framebuffer::{Framebuffer, FB_H, FB_W};
 use domtracker_ui::lab::{LabRow, LabState};
 use domtracker_ui::state::{Button, InstPage, ProjectSubView, RenderMode, Screen, UiAction, UiState};
 
+use crate::dev::DevMonitor;
 use crate::load::{LoadMeter, PeakHold};
 use crate::sdl2_dyn::*;
 use crate::session::{Autosave, ExportJob, SettingsFile, AUTOSAVE_FILE};
+use crate::timing::{frames_ahead, Pacer, DEVICE_DELAY};
 
 const SAMPLE_RATE: u32 = 44100;
+const INPUT_POLL_MS: u32 = 3;
 const DEFAULT_PROJECT_FILE: &str = "domtracker.dtr";
 /// How often the log gets a line about audio load while the app runs.
 const LOAD_LOG_SECS: u64 = 10;
@@ -44,6 +51,18 @@ static AUDIO_LOAD: LoadMeter = LoadMeter::new();
 struct SharedState {
     project: Project,
     engine: AudioEngine,
+    /// When the last buffer of sound was asked for, and its frames.
+    last_buffer: (Instant, usize),
+    /// How long sound takes to come out after that.
+    device_delay: Duration,
+}
+
+impl SharedState {
+    /// How many frames the sequencer is ahead of what can be heard.
+    fn frames_ahead(&self) -> usize {
+        let (at, frames) = self.last_buffer;
+        frames_ahead(frames, at.elapsed(), self.device_delay, SAMPLE_RATE)
+    }
 }
 
 unsafe extern "C" fn audio_callback(userdata: *mut c_void, stream: *mut u8, len: c_int) {
@@ -66,13 +85,16 @@ unsafe extern "C" fn audio_callback(userdata: *mut c_void, stream: *mut u8, len:
 
     let shared = &*(userdata as *const Mutex<SharedState>);
     let floats = std::slice::from_raw_parts_mut(stream as *mut f32, (len as usize) / 4);
-    if let Ok(mut guard) = shared.lock() {
-        let SharedState { project, engine } = &mut *guard;
+    let guard = shared.lock();
+    let locked = Instant::now();
+    if let Ok(mut guard) = guard {
+        guard.last_buffer = (started, floats.len() / 2);
+        let SharedState { project, engine, .. } = &mut *guard;
         engine.render(project, floats);
     } else {
         floats.fill(0.0);
     }
-    AUDIO_LOAD.record(started, floats.len() / 2, SAMPLE_RATE);
+    AUDIO_LOAD.record(started, locked, floats.len() / 2, SAMPLE_RATE);
 }
 
 fn map_scancode(sc: i32) -> Option<Button> {
@@ -87,6 +109,8 @@ fn map_scancode(sc: i32) -> Option<Button> {
         SCANCODE_SPACE | SCANCODE_RETURN => Some(Button::Play),
         SCANCODE_LCTRL | SCANCODE_RCTRL | SCANCODE_W => Some(Button::Alt),
         SCANCODE_TAB => Some(Button::Select),
+        SCANCODE_C => Some(Button::PadTop),
+        SCANCODE_V => Some(Button::PadLeft),
         _ => None,
     }
 }
@@ -99,9 +123,12 @@ fn map_controller_button(btn: u8) -> Option<Button> {
         CTRL_DPAD_RIGHT => Some(Button::Right),
         CTRL_A => Some(Button::Edit),
         CTRL_B => Some(Button::Opt),
-        CTRL_LEFTSHOULDER | CTRL_X => Some(Button::Shift),
+        CTRL_LEFTSHOULDER => Some(Button::Shift),
+        // SDL names these by where they are on an Xbox pad, whatever is printed on them
+        CTRL_X => Some(Button::PadLeft),
+        CTRL_Y => Some(Button::PadTop),
         CTRL_START => Some(Button::Play),
-        CTRL_RIGHTSHOULDER | CTRL_Y => Some(Button::Alt),
+        CTRL_RIGHTSHOULDER => Some(Button::Alt),
         CTRL_BACK => Some(Button::Select),
         _ => None,
     }
@@ -129,8 +156,10 @@ fn map_raw_joy_button(btn: u8) -> Option<Button> {
         // Also support standard 0=A, 1=B, 4=L1, 5=R1, 7=START on generic USB pads via SDL_GameController
         5 => Some(Button::Edit),
         4 => Some(Button::Opt),
-        8 | 6 => Some(Button::Shift),
-        9 | 7 => Some(Button::Alt),
+        6 => Some(Button::PadLeft),
+        7 => Some(Button::PadTop),
+        8 => Some(Button::Shift),
+        9 => Some(Button::Alt),
         12 => Some(Button::Select),
         13 => Some(Button::Play),
         _ => None,
@@ -212,7 +241,7 @@ fn apply_ui_action(
         UiAction::None => {}
         UiAction::TogglePlaySong { start_row } => {
             let mut g = shared.lock().unwrap();
-            let SharedState { project, engine } = &mut *g;
+            let SharedState { project, engine, .. } = &mut *g;
             if engine.sequencer.mode == PlayMode::Stopped && ui.live {
                 engine.launch(project, start_row, 0xFF);
             } else if engine.sequencer.mode == PlayMode::Stopped {
@@ -224,7 +253,7 @@ fn apply_ui_action(
         UiAction::LaunchOrStop { row, mask } => {
             let was_playing = {
                 let mut g = shared.lock().unwrap();
-                let SharedState { project, engine } = &mut *g;
+                let SharedState { project, engine, .. } = &mut *g;
                 engine.sequencer.toggle_stop(project, row, mask)
             };
             if !was_playing {
@@ -234,7 +263,7 @@ fn apply_ui_action(
         }
         UiAction::Launch { row, mask } => {
             let mut g = shared.lock().unwrap();
-            let SharedState { project, engine } = &mut *g;
+            let SharedState { project, engine, .. } = &mut *g;
             let playing = engine.sequencer.mode != PlayMode::Stopped;
             let has_clip = (0..TRACK_COUNT)
                 .any(|t| mask & (1 << t) != 0 && project.song[row][t] != EMPTY_U8);
@@ -247,12 +276,12 @@ fn apply_ui_action(
         UiAction::SetLive(live) => shared.lock().unwrap().engine.sequencer.set_live(live),
         UiAction::StopAll => {
             let mut g = shared.lock().unwrap();
-            let SharedState { project, engine } = &mut *g;
+            let SharedState { project, engine, .. } = &mut *g;
             engine.stop(project);
         }
         UiAction::TogglePlayPhrase { track, phrase } => {
             let mut g = shared.lock().unwrap();
-            let SharedState { project, engine } = &mut *g;
+            let SharedState { project, engine, .. } = &mut *g;
             if engine.sequencer.mode == PlayMode::Stopped {
                 engine.start_phrase(project, track, phrase);
             } else {
@@ -266,7 +295,7 @@ fn apply_ui_action(
             jump,
         } => {
             let mut g = shared.lock().unwrap();
-            let SharedState { project, engine } = &mut *g;
+            let SharedState { project, engine, .. } = &mut *g;
             engine.audition_note(project, track, instrument, note, jump);
         }
         UiAction::PreviewWav { path } => match load_wav(&path) {
@@ -281,14 +310,13 @@ fn apply_ui_action(
             g.engine.stop_preview();
         }
         UiAction::Bend { .. }
-        | UiAction::LiveFx { .. }
-        | UiAction::ToggleBend { .. }
-        | UiAction::ToggleFx { .. } => {
+        | UiAction::LiveFx { .. } => {
             let mut g = shared.lock().unwrap();
+            let ahead = g.frames_ahead();
             let seq = &mut g.engine.sequencer;
             if seq.mode == PlayMode::Stopped {
                 let release =
-                    matches!(action, UiAction::Bend { bend: None, .. } | UiAction::LiveFx { fx: None, .. });
+                    matches!(action, UiAction::Bend { bend: None, .. } | UiAction::LiveFx { on: false, .. });
                 if !release {
                     ui.set_status("PRESS {P} FIRST, THEN PLAY A MOVE");
                 }
@@ -296,10 +324,20 @@ fn apply_ui_action(
             }
             let tracks = |mask: u8| (0..TRACK_COUNT).filter(move |t| mask & (1 << t) != 0);
             match action {
-                UiAction::Bend { mask, bend } => tracks(mask).for_each(|t| seq.set_bend(t, bend)),
-                UiAction::LiveFx { mask, fx } => tracks(mask).for_each(|t| seq.set_fx(t, fx)),
-                UiAction::ToggleBend { mask, bend } => _ = seq.toggle_bend(mask, bend),
-                UiAction::ToggleFx { mask, fx } => _ = seq.toggle_fx(mask, fx),
+                UiAction::Bend { mask, bend, start } => tracks(mask).for_each(|t| match (bend, start) {
+                    (Some(bend), Some(quantize)) => seq.start_bend(t, bend, quantize, ahead),
+                    _ => seq.set_bend(t, bend),
+                }),
+                UiAction::LiveFx { mask, fx, on, start } => {
+                    let mut set = |t| match start {
+                        Some(quantize) => seq.start_fx(t, fx, quantize, ahead),
+                        None => seq.set_fx(t, fx, on),
+                    };
+                    if tracks(mask).filter(|&t| !set(t)).count() > 0 {
+                        let info = fx.info();
+                        ui.set_status(&format!("{} PLAYS ON {} TRACKS AT MOST", info.name, info.most_tracks()));
+                    }
+                }
                 _ => {}
             }
         }
@@ -336,7 +374,7 @@ fn apply_ui_action(
                     let mut g = shared.lock().unwrap();
                     g.project = updated;
                     g.engine.stop_preview();
-                    let SharedState { project, engine } = &mut *g;
+                    let SharedState { project, engine, .. } = &mut *g;
                     engine.audition_note(project, ui.song_track, instrument, 60, None);
                 }
                 ui.set_status(format!("LOADED {} -> I{:02X}", sname, instrument));
@@ -404,7 +442,7 @@ fn apply_ui_action(
             let fresh = ui_project.clone();
             {
                 let mut g = shared.lock().unwrap();
-                let SharedState { project, engine } = &mut *g;
+                let SharedState { project, engine, .. } = &mut *g;
                 engine.stop(project);
                 *project = fresh;
                 engine.sequencer.bpm = project.bpm;
@@ -515,6 +553,7 @@ fn dispatch_button(
     export: &mut Option<ExportJob>,
     running: &mut bool,
 ) {
+    let btn = ui.resolve_button(btn, down);
     // Run UI state & any directory browsing completely OUTSIDE the real-time audio mutex!
     let mut action = ui.set_button(btn, down, ui_project);
     // Sync cheap Arc-shared project snapshot to audio thread only on key press/release
@@ -527,7 +566,7 @@ fn dispatch_button(
         }
         g.project = snap;
         if !down && matches!(btn, Button::Edit | Button::Alt) {
-            let SharedState { project, engine } = &mut *g;
+            let SharedState { project, engine, .. } = &mut *g;
             engine.release_audition(project);
         }
         if g.engine.sequencer.mode != PlayMode::Stopped && ui.is_edit_preview(btn, &action) {
@@ -560,6 +599,13 @@ fn audio_buffer_frames() -> u16 {
         .and_then(|s| s.parse::<u16>().ok())
         .unwrap_or(1024)
         .clamp(256, 4096)
+}
+
+fn device_delay() -> Duration {
+    env::var("DOMTRACKER_AUDIO_DELAY")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .map_or(DEVICE_DELAY, |ms| Duration::from_millis(ms.min(500)))
 }
 
 fn write_ppm(path: &std::path::Path, pixels: &[u8], w: usize, h: usize) -> std::io::Result<()> {
@@ -895,6 +941,33 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
         u.tick_frame(200);
     })?;
     shot("perform_idle", &|u, _| u.screen = Screen::Perform)?;
+    // A bank of the user's own: STUTTER twice, set differently, and a move being chosen for a third pad
+    let own_pads = |u: &mut UiState, p: &mut Project| {
+        u.screen = Screen::Perform;
+        u.perform.bank = domtracker_ui::perform::BANK_COUNT - domtracker_ui::perform::USER_BANKS;
+        for (pad, faster) in [(Button::Edit, 0), (Button::Opt, 2)] {
+            u.set_button(pad, true, p);
+            for b in [Button::Right, Button::Right, Button::Right, Button::Down, Button::Alt] {
+                tap(u, p, &[b]);
+            }
+            for _ in 0..faster {
+                tap(u, p, &[Button::Right]);
+            }
+            u.set_button(pad, false, p);
+        }
+    };
+    shot("perform_own", &own_pads)?;
+    shot("perform_pick", &|u, p| {
+        own_pads(u, p);
+        u.set_button(Button::PadTop, true, p);
+        for b in [Button::Right, Button::Right, Button::Down, Button::Down] {
+            tap(u, p, &[b]);
+        }
+    })?;
+    shot("perform_pick_none", &|u, p| {
+        own_pads(u, p);
+        u.set_button(Button::PadLeft, true, p);
+    })?;
     shot("confirm", &|u, p| {
         (u.screen, u.project_row, u.dirty) = (Screen::Project, 7, true);
         tap(u, p, &[Button::Edit]);
@@ -914,7 +987,7 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
     })?;
     shot("message", &|u, _| {
         u.screen = Screen::Perform;
-        u.set_status("LATCHED - {O}:RELEASE  {S}+{E}:REGROUP ALL");
+        u.set_status("LATCHED - TAP THE PAD TO END IT");
     })?;
     shot("message_short", &|u, p| {
         (u.screen, u.phrase_id) = (Screen::Phrase, 5);
@@ -936,31 +1009,80 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
         u.render_cfg.progress = Some(0.43);
     })?;
 
-    // PERFORM with tracks bent away from their ghosts
+    // PERFORM: LOOP and GATE held on two tracks, with others latched
     let mut live = AudioEngine::new(SAMPLE_RATE);
     live.start_song(project, 0);
     let step = (SAMPLE_RATE as f32 * 15.0 / project.bpm) as usize;
     live.render(project, &mut vec![0.0; step * 6 * 2]);
-    live.sequencer.set_bend(0, Some(Bend::Loop(3)));
-    live.sequencer.set_bend(2, Some(Bend::Loop(1)));
+    let mut ui_prf = UiState { screen: Screen::Perform, status_ttl: 0, pad_hints: true, ..Default::default() };
+    ui_prf.perform.group = 0b101;
+    let fx = |cmd, amount| {
+        let id = FxMove::index_of(cmd);
+        FxMove::live(id, amount, FxMove::ALL[id].shape_default)
+    };
+    live.sequencer.set_fx(1, fx(FxCmd::Rvt, 1), true);
     live.sequencer.set_bend(3, Some(Bend::Reverse));
+    for (cmd, amount) in [(FxCmd::Frz, 1), (FxCmd::Cru, 0), (FxCmd::Eht, 1)] {
+        live.sequencer.set_fx(3, fx(cmd, amount), true);
+    }
+    let mut copy = project.clone();
+    for btn in [Button::Edit, Button::Left, Button::PadLeft] {
+        match ui_prf.set_button(btn, true, &mut copy) {
+            UiAction::Bend { mask, bend, .. } => (0..TRACK_COUNT).filter(|t| mask & (1 << t) != 0).for_each(|t| live.sequencer.set_bend(t, bend)),
+            UiAction::LiveFx { mask, fx, on, .. } => (0..TRACK_COUNT).filter(|t| mask & (1 << t) != 0).for_each(|t| _ = live.sequencer.set_fx(t, fx, on)),
+            _ => {}
+        }
+    }
     live.render(project, &mut vec![0.0; step * 5 * 2]);
-    let mut ui_prf = UiState { screen: Screen::Perform, status_ttl: 0, ..Default::default() };
-    ui_prf.song_track = 3;
-    ui_prf.perform.group = 0b1101;
+    for (name, pad) in [("perform", true), ("perform_keys", false)] {
+        ui_prf.pad_hints = pad;
+        ui_prf.render(&mut fb, project, live.sequencer.mode, &live.playheads(), &live.track_peaks, &live.scope);
+        write_ppm(&dir.join(format!("{name}.ppm")), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
+    }
+    // Every bank, with the group let go
     ui_prf.pad_hints = true;
+    for btn in [Button::Edit, Button::PadLeft] {
+        ui_prf.set_button(btn, false, &mut copy);
+    }
+    for btn in [Button::Shift, Button::Opt] {
+        ui_prf.set_button(btn, true, &mut copy);
+    }
     ui_prf.render(&mut fb, project, live.sequencer.mode, &live.playheads(), &live.track_peaks, &live.scope);
-    write_ppm(&dir.join("perform.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
-    ui_prf.pad_hints = false;
+    write_ppm(&dir.join("perform_set.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
+    for btn in [Button::Opt, Button::Shift] {
+        ui_prf.set_button(btn, false, &mut copy);
+    }
+    // The developer overlay, with made-up numbers
+    for btn in [Button::Shift, Button::Alt, Button::Play] {
+        ui_prf.set_button(btn, true, &mut copy);
+    }
+    for btn in [Button::Play, Button::Alt, Button::Shift] {
+        ui_prf.set_button(btn, false, &mut copy);
+    }
+    ui_prf.status_ttl = 0;
+    ui_prf.sys_stats.dev = Some(DevStats {
+        history: (0..344).map(|i| 0.55 + 0.3 * (i as f32 * 0.07).sin() + if i % 90 == 89 { 0.5 } else { 0.0 }).collect(),
+        avg: 0.62,
+        peak: 1.24,
+        max: 1.63,
+        late: 12,
+        dropouts: Some(3),
+        buffer_ms: 23.2,
+        gap_ms: 31.4,
+        lock_ms: 0.3,
+        frame_ms: 17.2,
+        cpu_mhz: Some(1416),
+        temp_c: Some(62),
+        tracks: std::array::from_fn(|t| if t < 4 { [0.04 + 0.01 * t as f32, 0.02 * t as f32] } else { [0.01, 0.0] }),
+    });
     ui_prf.render(&mut fb, project, live.sequencer.mode, &live.playheads(), &live.track_peaks, &live.scope);
-    write_ppm(&dir.join("perform_keys.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
-    // An effect held, with one effect alone and one stacked on a bend
-    live.sequencer.set_fx(1, Some(FxMove::ALL[5].at(2)));
-    live.sequencer.set_fx(3, Some(FxMove::ALL[0].at(2)));
-    live.render(project, &mut vec![0.0; step * 2 * 2]);
-    (ui_prf.perform.move_idx, ui_prf.perform.held) = (2, 0b1000);
-    ui_prf.render(&mut fb, project, live.sequencer.mode, &live.playheads(), &live.track_peaks, &live.scope);
-    write_ppm(&dir.join("perform_fx.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
+    write_ppm(&dir.join("perform_dev.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
+    ui_prf.dev_overlay = false;
+    for bank in 0..domtracker_ui::perform::BANK_COUNT {
+        ui_prf.perform.bank = bank;
+        ui_prf.render(&mut fb, project, live.sequencer.mode, &live.playheads(), &live.track_peaks, &live.scope);
+        write_ppm(&dir.join(format!("perform_bank{}.ppm", bank + 1)), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
+    }
 
     // SONG in LIVE mode: tracks on different rows, some about to change
     let mut jam = project.clone();
@@ -1237,6 +1359,8 @@ fn main() {
     let shared = Arc::new(Mutex::new(SharedState {
         project,
         engine: AudioEngine::new(SAMPLE_RATE),
+        last_buffer: (Instant::now(), 0),
+        device_delay: device_delay(),
     }));
 
     let audio_buf_samples = audio_buffer_frames();
@@ -1250,6 +1374,8 @@ fn main() {
         userdata: Arc::as_ptr(&shared) as *mut c_void,
         ..Default::default()
     };
+    let driver = sdl.audio_driver();
+    alsa::listen(&driver);
     let mut obtained = SDL_AudioSpec::default();
     let audio_dev = unsafe {
         (sdl.open_audio_device)(std::ptr::null(), 0, &desired, &mut obtained, 0)
@@ -1261,7 +1387,7 @@ fn main() {
         );
     } else {
         eprintln!(
-            "[audio] {} Hz, {}-frame buffers ({:.1} ms)",
+            "[audio] {driver}, {} Hz, {}-frame buffers ({:.1} ms)",
             obtained.freq,
             obtained.samples,
             obtained.samples as f32 * 1000.0 / obtained.freq.max(1) as f32
@@ -1294,83 +1420,97 @@ fn main() {
     let mut ev = SDL_Event::default();
     let mut running = true;
     let mut prev_hat: u8 = 0;
+    let mut pacer = Pacer::default();
+    let mut shown_at = Instant::now();
+    let mut draw_at = shown_at;
     let mut frame_count: u32 = 0;
     let mut load_peak = PeakHold::new();
+    let mut dev: Option<DevMonitor> = None;
+    let mut logged_dropouts = 0;
     let mut last_load_log = Instant::now();
     let mut logged_totals = AUDIO_LOAD.totals();
 
     while running {
-        while unsafe { (sdl.poll_event)(&mut ev) } != 0 {
-            match ev.event_type() {
-                SDL_QUIT => running = false,
-                SDL_KEYDOWN | SDL_KEYUP => {
-                    let down = ev.event_type() == SDL_KEYDOWN;
-                    let sc = ev.key_scancode();
-                    if down && sc == SCANCODE_ESCAPE {
-                        let action = ui.escape();
-                        apply_ui_action(
-                            action, &mut ui_project, &shared, &mut project_path, &mut ui,
-                            &mut export, &mut running,
-                        );
-                        continue;
+        // A pad has to be on time, so the wait between frames is spent checking the buttons
+        loop {
+            while unsafe { (sdl.poll_event)(&mut ev) } != 0 {
+                match ev.event_type() {
+                    SDL_QUIT => running = false,
+                    SDL_KEYDOWN | SDL_KEYUP => {
+                        let down = ev.event_type() == SDL_KEYDOWN;
+                        let sc = ev.key_scancode();
+                        if down && sc == SCANCODE_ESCAPE {
+                            let action = ui.escape();
+                            apply_ui_action(
+                                action, &mut ui_project, &shared, &mut project_path, &mut ui,
+                                &mut export, &mut running,
+                            );
+                            continue;
+                        }
+                        // Allow key repeat on D-pad movement, suppress repeat on toggles/modifiers
+                        let is_repeat = ev.key_repeat() != 0;
+                        if let Some(btn) = map_scancode(sc) {
+                            let allow_repeat = matches!(
+                                btn,
+                                Button::Up | Button::Down | Button::Left | Button::Right
+                            );
+                            ui.pad_hints = false;
+                            if !is_repeat || (allow_repeat && ui.allows_repeat()) {
+                                dispatch_button(btn, down, &mut ui, &mut ui_project, &shared, &mut project_path, &mut export, &mut running);
+                            }
+                        }
                     }
-                    // Allow key repeat on D-pad movement, suppress repeat on toggles/modifiers
-                    let is_repeat = ev.key_repeat() != 0;
-                    if let Some(btn) = map_scancode(sc) {
-                        let allow_repeat = matches!(
-                            btn,
-                            Button::Up | Button::Down | Button::Left | Button::Right
-                        );
-                        ui.pad_hints = false;
-                        if !is_repeat || (allow_repeat && ui.allows_repeat()) {
+                    SDL_CONTROLLERBUTTONDOWN | SDL_CONTROLLERBUTTONUP => {
+                        let down = ev.event_type() == SDL_CONTROLLERBUTTONDOWN;
+                        let raw = ev.joy_button();
+                        let swapped = swapped_ab_ids.contains(&ev.joy_which());
+                        ui.xbox_pad = !swapped;
+                        let raw = if swapped { swap_ab(raw) } else { raw };
+                        if let Some(btn) = map_controller_button(raw) {
+                            ui.pad_hints = true;
+                            repeat.on_button(btn, down, now_ms(session_start));
                             dispatch_button(btn, down, &mut ui, &mut ui_project, &shared, &mut project_path, &mut export, &mut running);
                         }
                     }
-                }
-                SDL_CONTROLLERBUTTONDOWN | SDL_CONTROLLERBUTTONUP => {
-                    let down = ev.event_type() == SDL_CONTROLLERBUTTONDOWN;
-                    let raw = ev.joy_button();
-                    let raw = if swapped_ab_ids.contains(&ev.joy_which()) { swap_ab(raw) } else { raw };
-                    if let Some(btn) = map_controller_button(raw) {
-                        ui.pad_hints = true;
-                        repeat.on_button(btn, down, now_ms(session_start));
-                        dispatch_button(btn, down, &mut ui, &mut ui_project, &shared, &mut project_path, &mut export, &mut running);
-                    }
-                }
-                SDL_JOYBUTTONDOWN | SDL_JOYBUTTONUP => {
-                    // Only handle raw joystick events if not already mapped via SDL_GameController
-                    if !controller_ids.contains(&ev.joy_which()) {
-                        let down = ev.event_type() == SDL_JOYBUTTONDOWN;
-                        if let Some(btn) = map_raw_joy_button(ev.joy_button()) {
-                            ui.pad_hints = true;
-                        repeat.on_button(btn, down, now_ms(session_start));
-                        dispatch_button(btn, down, &mut ui, &mut ui_project, &shared, &mut project_path, &mut export, &mut running);
-                        }
-                    }
-                }
-                SDL_JOYHATMOTION => {
-                    if !controller_ids.contains(&ev.joy_which()) {
-                        let (_hat, val) = ev.joy_hat();
-                        let dirs = [
-                            (SDL_HAT_UP, Button::Up),
-                            (SDL_HAT_DOWN, Button::Down),
-                            (SDL_HAT_LEFT, Button::Left),
-                            (SDL_HAT_RIGHT, Button::Right),
-                        ];
-                        for (bit, btn) in dirs {
-                            let was = (prev_hat & bit) != 0;
-                            let now = (val & bit) != 0;
-                            if was != now {
+                    SDL_JOYBUTTONDOWN | SDL_JOYBUTTONUP => {
+                        // Only handle raw joystick events if not already mapped via SDL_GameController
+                        if !controller_ids.contains(&ev.joy_which()) {
+                            let down = ev.event_type() == SDL_JOYBUTTONDOWN;
+                            if let Some(btn) = map_raw_joy_button(ev.joy_button()) {
                                 ui.pad_hints = true;
-                                repeat.on_button(btn, now, now_ms(session_start));
-                                dispatch_button(btn, now, &mut ui, &mut ui_project, &shared, &mut project_path, &mut export, &mut running);
+                            repeat.on_button(btn, down, now_ms(session_start));
+                            dispatch_button(btn, down, &mut ui, &mut ui_project, &shared, &mut project_path, &mut export, &mut running);
                             }
                         }
-                        prev_hat = val;
                     }
+                    SDL_JOYHATMOTION => {
+                        if !controller_ids.contains(&ev.joy_which()) {
+                            let (_hat, val) = ev.joy_hat();
+                            let dirs = [
+                                (SDL_HAT_UP, Button::Up),
+                                (SDL_HAT_DOWN, Button::Down),
+                                (SDL_HAT_LEFT, Button::Left),
+                                (SDL_HAT_RIGHT, Button::Right),
+                            ];
+                            for (bit, btn) in dirs {
+                                let was = (prev_hat & bit) != 0;
+                                let now = (val & bit) != 0;
+                                if was != now {
+                                    ui.pad_hints = true;
+                                    repeat.on_button(btn, now, now_ms(session_start));
+                                    dispatch_button(btn, now, &mut ui, &mut ui_project, &shared, &mut project_path, &mut export, &mut running);
+                                }
+                            }
+                            prev_hat = val;
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
+            if !running || Instant::now() >= draw_at {
+                break;
+            }
+            unsafe { (sdl.delay)(INPUT_POLL_MS) };
         }
 
         if let Some(btn) = repeat.poll(now_ms(session_start)) {
@@ -1379,6 +1519,7 @@ fn main() {
             }
         }
 
+        let frame_ms = last_frame.elapsed().as_secs_f32() * 1000.0;
         let dt_ms = last_frame.elapsed().as_millis().min(100) as u32;
         last_frame = Instant::now();
         let action = ui.tick_frame(dt_ms);
@@ -1395,14 +1536,18 @@ fn main() {
         settings.save_if_changed(&ui);
 
         ui.sys_stats.session_secs = session_start.elapsed().as_secs();
-        if let Some((avg, peak)) = AUDIO_LOAD.take_recent() {
+        let recent = AUDIO_LOAD.take_recent();
+        if let Some((avg, peak)) = recent {
             ui.sys_stats.audio_load = Some((avg, load_peak.update(peak)));
             ui.sys_stats.audio_overruns = AUDIO_LOAD.totals().overruns;
         }
         if last_load_log.elapsed().as_secs() >= LOAD_LOG_SECS {
             let now = AUDIO_LOAD.totals();
             if now.callbacks > logged_totals.callbacks {
-                eprintln!("[load] last {}s: {}", LOAD_LOG_SECS, now.since(&logged_totals).summary());
+                let dropouts = alsa::dropouts().unwrap_or(0);
+                let new = dropouts - logged_dropouts;
+                eprintln!("[load] last {}s: {}, {new} dropouts", LOAD_LOG_SECS, now.since(&logged_totals).summary());
+                logged_dropouts = dropouts;
             }
             logged_totals = now;
             last_load_log = Instant::now();
@@ -1414,9 +1559,17 @@ fn main() {
             last_bat_poll = Instant::now();
         }
 
+        if ui.dev_overlay != dev.is_some() {
+            dev = ui.dev_overlay.then(|| DevMonitor::new(&AUDIO_LOAD));
+        }
+
         // Take a ~1-microsecond telemetry snapshot, then render the entire UI completely unlocked!
         let (play_mode, heads, peaks, ducked, scope) = {
-            let g = shared.lock().unwrap();
+            let mut g = shared.lock().unwrap();
+            g.engine.profile(ui.dev_overlay);
+            if let Some(dev) = &mut dev {
+                dev.read_engine(&mut g.engine);
+            }
             (
                 g.engine.sequencer.mode,
                 g.engine.playheads(),
@@ -1426,6 +1579,7 @@ fn main() {
             )
         };
         ui.ducked = ducked;
+        ui.sys_stats.dev = dev.as_mut().zip(recent).map(|(d, recent)| d.update(&AUDIO_LOAD, recent, frame_ms, &heads));
         ui.render(&mut fb, &ui_project, play_mode, &heads, &peaks, &scope);
 
         unsafe {
@@ -1438,8 +1592,12 @@ fn main() {
             (sdl.set_render_draw_color)(renderer, 0, 0, 0, 255);
             (sdl.render_clear)(renderer);
             (sdl.render_copy)(renderer, texture, std::ptr::null(), std::ptr::null());
+            let showing = Instant::now();
             (sdl.render_present)(renderer);
-            (sdl.delay)(16);
+            let ms = |d: Duration| d.as_secs_f32() * 1000.0;
+            pacer.shown(ms(showing.elapsed()), ms(shown_at.elapsed()));
+            shown_at = Instant::now();
+            draw_at = shown_at + Duration::from_secs_f32(pacer.wait() / 1000.0);
         }
 
         frame_count += 1;
@@ -1463,7 +1621,7 @@ fn main() {
     unsafe {
         if audio_dev != 0 {
             (sdl.close_audio_device)(audio_dev);
-            eprintln!("[load] whole session: {}", AUDIO_LOAD.totals().summary());
+            eprintln!("[load] whole session: {}, {} dropouts", AUDIO_LOAD.totals().summary(), alsa::dropouts().unwrap_or(0));
         }
         for gc in opened_controllers {
             (sdl.game_controller_close)(gc);

@@ -9,7 +9,7 @@ use domtracker_core::model::{
     Instrument, InstrumentKind, Jump, Project, CHAIN_STEPS, EMPTY_U8, INSTRUMENT_COUNT, NOTE_OFF, PHRASE_STEPS, PhraseRow,
     TABLE_STEPS, TRACK_COUNT,
 };
-use domtracker_core::perform::{Bend, LiveFx};
+use domtracker_core::perform::{Bend, LiveFx, Quantize};
 use domtracker_core::fx::OscParam;
 use domtracker_core::model::{Osc, OscWave};
 use domtracker_dsp::chip::chip_params;
@@ -39,6 +39,8 @@ pub enum Button {
     Play,  // M8 PLAY  / Start
     Alt,   // R1 (Clone / Audition / Quick action)
     Select, // Hold for the screen map
+    PadLeft, // The face buttons besides Edit and Opt, by position. See `resolve_button`
+    PadTop,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -236,6 +238,8 @@ pub struct SystemStats {
     pub audio_load: Option<(f32, f32)>,
     /// Buffers that took longer than they last, each a likely click.
     pub audio_overruns: u64,
+    /// For the developer overlay, while it's open.
+    pub dev: Option<crate::dev::DevStats>,
 }
 
 impl Default for SystemStats {
@@ -247,6 +251,7 @@ impl Default for SystemStats {
             roller_ram_kb: 0,
             audio_load: None,
             audio_overruns: 0,
+            dev: None,
         }
     }
 }
@@ -268,14 +273,11 @@ pub enum UiAction {
     PreviewWav { path: PathBuf },
     LoadWav { instrument: u8, path: PathBuf },
     StopPreview,
-    /// Bend the tracks in `mask`, or with no `bend` send them home.
-    Bend { mask: u8, bend: Option<Bend> },
-    /// Leave tracks bent hands-free, or send them home if they already are.
-    ToggleBend { mask: u8, bend: Bend },
-    /// Play an effect over the tracks in `mask`, or with no `fx` take it off.
-    LiveFx { mask: u8, fx: Option<LiveFx> },
-    /// Leave an effect on hands-free, or take it off if it already is.
-    ToggleFx { mask: u8, fx: LiveFx },
+    /// Bend the tracks in `mask`, or with no `bend` send them home. `start` is when a pad that was
+    /// just pressed comes in; without it, this changes or ends what was pressed before.
+    Bend { mask: u8, bend: Option<Bend>, start: Option<Quantize> },
+    /// Play an effect over the tracks in `mask`, along with any others, or take it off.
+    LiveFx { mask: u8, fx: LiveFx, on: bool, start: Option<Quantize> },
     /// End every bend and live effect on the next bar.
     Regroup,
     SaveProject,
@@ -347,6 +349,10 @@ pub struct UiState {
     pub ducked: [f32; TRACK_COUNT],
     // Perform view (see perform.rs); its track cursor is `song_track`
     pub perform: PerformState,
+    /// Whether PadLeft and PadTop were standing in for Shift and Alt when they were last pressed.
+    pub pad_is_other: [bool; 2],
+    /// The gamepad has A at the bottom and B on the right, unlike the Brick.
+    pub xbox_pad: bool,
     // Lab view (see lab.rs); it shows `inst_id`
     pub lab: LabState,
     /// For drawing the last sample shown.
@@ -358,6 +364,8 @@ pub struct UiState {
     pub theme_editor: ThemeEditorState,
     pub render_cfg: RenderSettings,
     pub sys_stats: SystemStats,
+    /// Shows audio load in detail on PERFORM.
+    pub dev_overlay: bool,
     // Last-used values for LSDJ/M8 instant tap-to-insert
     pub last_chain: u8,
     pub last_phrase: u8,
@@ -561,6 +569,8 @@ impl Default for UiState {
             mixer_row: 0,
             ducked: [0.0; TRACK_COUNT],
             perform: PerformState::default(),
+            pad_is_other: [false; 2],
+            xbox_pad: false,
             lab: LabState::default(),
             peaks: Default::default(),
             project_row: 0,
@@ -569,6 +579,7 @@ impl Default for UiState {
             theme_editor: ThemeEditorState::default(),
             render_cfg: RenderSettings::default(),
             sys_stats: SystemStats::default(),
+            dev_overlay: false,
             last_chain: 0,
             last_phrase: 0,
             last_note: 60,
@@ -714,6 +725,7 @@ impl UiState {
             Button::Play => self.held.play = down,
             Button::Alt => self.held.alt = down,
             Button::Select => self.held.select = down,
+            Button::PadLeft | Button::PadTop => {}
         }
         if self.confirm.is_none() {
             if let Some(game) = &mut self.game {
@@ -731,8 +743,10 @@ impl UiState {
         } else if !down {
             self.perform_alt_release();
         }
-        if btn == Button::Edit && !down && self.perform.held != 0 {
-            return self.perform_release();
+        if !down {
+            if let Some(action) = self.perform_release(btn) {
+                return action;
+            }
         }
         if self.confirm.is_some() {
             return self.confirm_button(btn, down);
@@ -748,7 +762,7 @@ impl UiState {
             return UiAction::None;
         }
         if down && self.screen == Screen::Perform {
-            if let Some(action) = self.perform_press(btn) {
+            if let Some(action) = self.perform_press(btn, project) {
                 return action;
             }
         }

@@ -265,6 +265,11 @@ struct Reader {
     chunk_src: f64,
     lp: [f32; 2],
     seed: u32,
+    /// The stretch of history a repeating effect goes on using, from the first sample to past the
+    /// last. It's copied out of the history buffer before that comes round and overwrites it.
+    keep: (i64, i64),
+    /// How far the copy has got.
+    copied: i64,
 }
 
 impl Default for Reader {
@@ -290,11 +295,19 @@ impl Default for Reader {
             chunk_src: 0.0,
             lp: [0.0; 2],
             seed: 1,
+            keep: (0, 0),
+            copied: 0,
         }
     }
 }
 
 impl Reader {
+    /// The kept stretch, once all of it is copied.
+    #[inline]
+    fn kept(&self) -> Option<(i64, i64)> {
+        (self.keep.1 > self.keep.0 && self.copied >= self.keep.1).then_some(self.keep)
+    }
+
     #[inline]
     fn rnd(&mut self) -> f32 {
         self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -396,11 +409,16 @@ pub struct RollerRack {
     hist_l: Vec<f32>,
     hist_r: Vec<f32>,
     hist_mask: usize,
+    /// What the current repeating effect keeps, in the same places as in the history buffer. This is
+    /// as big again, so that recording never has to stop for it.
+    kept: Vec<[f32; 2]>,
     // Time effect switching with 3ms crossfade
     current: Reader,
     previous: Reader,
     switch_fade_left: i32,
     switch_fade_len: i32,
+    /// How many samples back the next time effect starts replaying from.
+    catch: i64,
     // Colour effects + Decimort PreAmp
     preamp: DecimortPreAmp,
     colour: [ColourState; NUM_COLOUR],
@@ -443,9 +461,11 @@ impl RollerRack {
             hist_l: vec![0.0; hist_len],
             hist_r: vec![0.0; hist_len],
             hist_mask: hist_len - 1,
+            kept: vec![[0.0; 2]; hist_len],
             current: Reader::default(),
             previous: Reader::default(),
             switch_fade_left: 0,
+            catch: 0,
             switch_fade_len: ((0.003 * sr) as i32).max(1),
             preamp: DecimortPreAmp::new(sample_rate),
             colour: std::array::from_fn(|_| ColourState::default()),
@@ -482,7 +502,7 @@ impl RollerRack {
 
     /// Approximate heap bytes owned by this track's Roller rack (for 512 MB budget verification).
     pub fn mem_bytes(&self) -> usize {
-        (self.hist_l.len() + self.hist_r.len()) * std::mem::size_of::<f32>()
+        (self.hist_l.len() + self.hist_r.len() + 2 * self.kept.len()) * std::mem::size_of::<f32>()
             + self.flange_ring[0].mem_bytes() * 2
             + self.pitch_ring[0].mem_bytes() * 2
             + self.comb_ring[0].mem_bytes() * 2
@@ -563,6 +583,12 @@ impl RollerRack {
     }
 
     /// Applies a latched Roller tracker command (`val == 0` disables that effect; `FXO` clears all).
+    /// The next effect repeats what played this long ago, in time with it, if it's one that repeats
+    /// and that is still in the history. An effect already repeating it goes on with its own copy.
+    pub fn catch(&mut self, frames_ago: u64) {
+        self.catch = frames_ago.min(i64::MAX as u64) as i64;
+    }
+
     pub fn apply_command(&mut self, cmd: FxCmd, val: u8, bpm: f32) {
         self.apply(cmd, val, bpm);
         self.idle = self.is_completely_idle();
@@ -570,6 +596,7 @@ impl RollerRack {
 
     fn apply(&mut self, cmd: FxCmd, val: u8, bpm: f32) {
         let spb = self.sr * 60.0 / (bpm.max(40.0) as f64);
+        let catch = std::mem::take(&mut self.catch);
 
         if cmd == FxCmd::Fxo {
             self.clear_all();
@@ -643,7 +670,21 @@ impl RollerRack {
                     self.colour[ColourSlot::SilkFlange as usize].active = false;
                 }
             } else {
-                let reader = self.make_reader(kind, val, spb);
+                let from = self.now - catch;
+                let mut reader = self.make_reader(kind, val, spb, from);
+                if catch > 0 {
+                    let c = &self.current;
+                    if c.kind == kind && c.w0 == from && c.kept().is_some() && reader.keep.1 <= c.keep.1 {
+                        (reader.keep, reader.copied) = (c.keep, c.copied);
+                        (reader.t, reader.seg_t) = (catch as f64, catch as f64 % reader.len);
+                    } else if catch as f64 > self.history_room() {
+                        reader = self.make_reader(kind, val, spb, self.now);
+                    } else {
+                        (reader.t, reader.seg_t) = (catch as f64, catch as f64 % reader.len);
+                        // Changing it starts the pitch over
+                        reader.k = if c.kind == kind { 0 } else { (catch as f64 / reader.len) as i32 };
+                    }
+                }
                 self.switch_to(reader);
                 // Silk also engages its companion tempo-synced Jet Flanger
                 if kind == TimeEffect::Silk {
@@ -820,12 +861,35 @@ impl RollerRack {
         self.switch_fade_left = self.switch_fade_len;
     }
 
-    fn make_reader(&self, kind: TimeEffect, val: u8, spb: f64) -> Reader {
+    /// The longest stretch of history an effect can count on, leaving time to start copying it.
+    fn history_room(&self) -> f64 {
+        self.hist_mask as f64 - 1024.0
+    }
+
+    /// Copies what the current effect keeps, as it comes in. It waits for the last effect to finish
+    /// fading out, as that may still be playing its own.
+    #[inline]
+    fn keep_history(&mut self) {
+        let r = &mut self.current;
+        if r.copied >= r.keep.1 || self.switch_fade_left > 0 {
+            return;
+        }
+        // Faster than the recording that is on its way to overwrite it
+        let end = (r.copied + 8).min(r.keep.1).min(self.now + 1);
+        for p in r.copied..end {
+            let i = p as usize & self.hist_mask;
+            self.kept[i] = [self.hist_l[i], self.hist_r[i]];
+        }
+        r.copied = end.max(r.copied);
+    }
+
+    /// `from` is the sample that repeating effects repeat from.
+    fn make_reader(&self, kind: TimeEffect, val: u8, spb: f64, from: i64) -> Reader {
         let hi = (val >> 4) as f64;
         let lo = (val & 0x0F) as f64;
         let mut r = Reader {
             kind,
-            w0: self.now,
+            w0: from,
             t: 0.0,
             pos: self.now as f64,
             seed: ((self.now as u64).wrapping_mul(2654435761) as u32) | 1,
@@ -871,7 +935,9 @@ impl RollerRack {
                 };
                 r.param = hi - 8.0; // semitones per repeat, down or up
                 r.len = spb * beats;
-                r.param2 = 24.0; // max +/- 24 semitones
+                // At most 2 octaves. Going up reads further, so a long piece stops sooner
+                let most = 12.0 * (self.history_room() / r.len).log2();
+                r.param2 = if r.param > 0.0 { most.floor().clamp(0.0, 24.0) } else { 24.0 };
             }
             TimeEffect::RollSlower => {
                 r.param = 1.05 + (hi / 15.0) * 0.95; // decel factor
@@ -897,7 +963,7 @@ impl RollerRack {
                     _ => 1.0,
                 };
                 r.len = spb * step_beats;
-                let max_steps = ((self.hist_mask as f64 - 16.0) / r.len.max(16.0)).floor().max(1.0);
+                let max_steps = (self.history_room() / r.len.max(16.0)).floor().max(1.0);
                 let wanted = (2.0 + lo).min(max_steps);
                 r.param2 = wanted;
             }
@@ -937,12 +1003,14 @@ impl RollerRack {
                 let cycle_ms = 120.0 * (5.0f64 / 120.0).powf(hi / 15.0);
                 let stretch = 1.0 - (lo / 15.0) * 0.9; // 1.0 -> 0.1 (lo=8 => ~0.52)
                 r.len = self.sr * cycle_ms * 0.001;
+                r.pos = 0.0; // how far it has skipped ahead
                 r.param = stretch;
                 r.param2 = cycle_ms;
             }
             TimeEffect::Silk => {
                 let stretch = 1.0 - (hi / 15.0) * 0.85;
                 r.len = self.sr * 0.080; // 80 ms classic silk cycle
+                r.pos = 0.0;
                 r.param = stretch;
                 r.param2 = 80.0;
             }
@@ -950,34 +1018,84 @@ impl RollerRack {
         }
 
         r.len = r.len.round().max(16.0);
+
+        // How far before and after now it will go on reading
+        let (before, after) = match kind {
+            TimeEffect::Stutter => (self.fade_samples, r.len),
+            TimeEffect::RepeatPitch => (0.0, r.len * 2.0f64.powf(if r.param > 0.0 { r.param2 / 12.0 } else { 0.0 })),
+            TimeEffect::RollSlower => (0.0, r.param2),
+            TimeEffect::Freeze => (r.len * (1.0 + 1.5 * r.param), 0.0),
+            TimeEffect::Randomize => (r.len * r.param2, 0.0),
+            TimeEffect::DoubleLoop => (r.len, 0.0),
+            _ => return r,
+        };
+        // The ends are padded for the interpolation
+        let start = from - before.min(self.history_room()) as i64 - 4;
+        let end = (from + after as i64 + 5).min(start + self.history_room() as i64);
+        r.keep = (start.max(0), end);
+        r.copied = r.keep.0;
         r
     }
 
-    #[inline]
-    fn read_history(&self, mut p: f64) -> (f32, f32) {
-        let min_p = (self.now - self.hist_mask as i64 + 8) as f64;
-        let max_p = self.now as f64;
-        p = p.clamp(min_p, max_p);
-        let fl = p.floor();
-        let i = fl as i64;
-        let f = (p - fl) as f32;
+    #[inline(always)]
+    fn read_history(&self, kept: Option<(i64, i64)>, p: f64) -> (f32, f32) {
+        let (i, f, last) = self.history_place(kept, p);
+        (self.read_channel(kept, i, f, last, 0), self.read_channel(kept, i, f, last, 1))
+    }
 
-        let hermite = |buf: &[f32]| -> f32 {
-            let at = |k: i64| -> f32 {
-                let idx = (k.min(self.now) as usize) & self.hist_mask;
-                buf[idx]
-            };
-            let xm1 = at(i - 1);
-            let x0 = at(i);
-            let x1 = at(i + 1);
-            let x2 = at(i + 2);
-            let c1 = 0.5 * (x1 - xm1);
-            let c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
-            let c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
-            ((c3 * f + c2) * f + c1) * f + x0
+    /// The left of one place and the right of another.
+    #[inline(always)]
+    fn read_history_apart(&self, kept: Option<(i64, i64)>, left: f64, right: f64) -> (f32, f32) {
+        let (i, f, last) = self.history_place(kept, left);
+        let l = self.read_channel(kept, i, f, last, 0);
+        let (i, f, last) = self.history_place(kept, right);
+        (l, self.read_channel(kept, i, f, last, 1))
+    }
+
+    /// `p` kept within the history, as a sample and how far it is to the next, and the last sample
+    /// there is to read.
+    #[inline(always)]
+    fn history_place(&self, kept: Option<(i64, i64)>, p: f64) -> (i64, f32, i64) {
+        let (first, last) = match kept {
+            Some((start, end)) => (start, end - 1),
+            None => (self.now - self.hist_mask as i64 + 8, self.now),
         };
+        let p = p.clamp(first as f64, last as f64);
+        let fl = p.floor();
+        (fl as i64, (p - fl) as f32, last)
+    }
 
-        (hermite(&self.hist_l), hermite(&self.hist_r))
+    /// The value of one side `f` of the way from sample `i` to the next.
+    #[inline(always)]
+    fn read_channel(&self, kept: Option<(i64, i64)>, i: i64, f: f32, last: i64, ch: usize) -> f32 {
+        if let Some((start, _)) = kept {
+            return Self::hermite(f, |k| self.kept[(i + k).clamp(start, last) as usize & self.hist_mask][ch]);
+        }
+        let buf = if ch == 0 { &self.hist_l } else { &self.hist_r };
+        Self::hermite(f, |k| buf[(i + k).min(last) as usize & self.hist_mask])
+    }
+
+    /// The value `f` of the way from sample 0 to sample 1.
+    #[inline(always)]
+    fn hermite(f: f32, at: impl Fn(i64) -> f32) -> f32 {
+        let xm1 = at(-1);
+        let x0 = at(0);
+        let x1 = at(1);
+        let x2 = at(2);
+        let c1 = 0.5 * (x1 - xm1);
+        let c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
+        let c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
+        ((c3 * f + c2) * f + c1) * f + x0
+    }
+
+    /// A Hann window, `a` of the way through a grain: the square of a cosine, as a Taylor series
+    /// that is right to the last digit or so of an f32.
+    #[inline(always)]
+    fn grain_window(a: f32) -> f32 {
+        let y = PI * (a - 0.5);
+        let y2 = y * y;
+        let c = 1.0 + y2 * (-0.5 + y2 * (1.0 / 24.0 + y2 * (-1.0 / 720.0 + y2 * (1.0 / 40320.0 - y2 / 3628800.0))));
+        c * c
     }
 
     #[inline]
@@ -1022,9 +1140,9 @@ impl RollerRack {
                 let n = (t / r.len).floor();
                 let ph = t - n * r.len;
                 if gate >= 0.999 {
-                    let (mut ol, mut or) = self.read_history(w0 + ph);
+                    let (mut ol, mut or) = self.read_history(r.kept(), w0 + ph);
                     if xfade >= 1.0 && ph > r.len - xfade {
-                        let (bl, br) = self.read_history(w0 + ph - r.len);
+                        let (bl, br) = self.read_history(r.kept(), w0 + ph - r.len);
                         let f = ((ph - (r.len - xfade)) / xfade) as f32;
                         ol += (bl - ol) * f;
                         or += (br - or) * f;
@@ -1034,7 +1152,7 @@ impl RollerRack {
                 } else {
                     let len = r.len * gate;
                     if ph < len {
-                        let (ol, or) = self.read_history(w0 + ph);
+                        let (ol, or) = self.read_history(r.kept(), w0 + ph);
                         l = ol;
                         rr = or;
                         g = Self::trap_over(ph, len, xfade.max(1.0));
@@ -1045,7 +1163,7 @@ impl RollerRack {
                 }
             }
             TimeEffect::RollSlower => {
-                let (ol, or) = self.read_history(w0 + r.seg_t);
+                let (ol, or) = self.read_history(r.kept(), w0 + r.seg_t);
                 l = ol;
                 rr = or;
                 g = Self::trap_over(r.seg_t, r.len, xfade);
@@ -1058,7 +1176,7 @@ impl RollerRack {
             TimeEffect::RepeatPitch => {
                 let semis = (r.k as f64 * r.param).clamp(-r.param2, r.param2);
                 let sp = 2.0f64.powf(semis / 12.0);
-                let (ol, or) = self.read_history(w0 + r.seg_t * sp);
+                let (ol, or) = self.read_history(r.kept(), w0 + r.seg_t * sp);
                 l = ol;
                 rr = or;
                 g = Self::trap_over(r.seg_t, r.len, xfade);
@@ -1086,21 +1204,23 @@ impl RollerRack {
                 }
                 l = 0.0;
                 rr = 0.0;
+                let per_sample = 1.0 / r.len;
                 for s in 0..2 {
                     if r.grain_age[s] >= r.len {
                         continue;
                     }
-                    let a = r.grain_age[s] / r.len;
+                    let a = r.grain_age[s] * per_sample;
                     let w = if r.k == 1 && a < 0.5 {
                         1.0
                     } else {
-                        (0.5 - 0.5 * (TWO_PI * a).cos()) as f32
+                        Self::grain_window(a as f32)
                     };
-                    let (gl, mut gr) = self.read_history(r.grain_pos[s] + r.grain_age[s]);
-                    if (r.grain_pos_r[s] - r.grain_pos[s]).abs() > 0.5 {
-                        let (_, gr2) = self.read_history(r.grain_pos_r[s] + r.grain_age[s]);
-                        gr = gr2;
-                    }
+                    let (left, right) = (r.grain_pos[s] + r.grain_age[s], r.grain_pos_r[s] + r.grain_age[s]);
+                    let (gl, gr) = if (right - left).abs() > 0.5 {
+                        self.read_history_apart(r.kept(), left, right)
+                    } else {
+                        self.read_history(r.kept(), left)
+                    };
                     l += gl * w;
                     rr += gr * w;
                     r.grain_age[s] += 1.0;
@@ -1116,7 +1236,7 @@ impl RollerRack {
                     }
                     r.k += 1;
                 }
-                let (ol, or) = self.read_history(r.chunk_src + r.seg_t);
+                let (ol, or) = self.read_history(r.kept(), r.chunk_src + r.seg_t);
                 l = ol;
                 rr = or;
                 g = Self::trap_over(r.seg_t, r.len, xfade);
@@ -1127,7 +1247,7 @@ impl RollerRack {
             }
             TimeEffect::DoubleLoop => {
                 let ph = (r.param * t) % r.len;
-                let (ol, or) = self.read_history(w0 - r.len + ph);
+                let (ol, or) = self.read_history(r.kept(), w0 - r.len + ph);
                 l = ol;
                 rr = or;
                 g = Self::trap_over(ph, r.len, xfade.max(1.0));
@@ -1146,7 +1266,7 @@ impl RollerRack {
                     g = (t / (0.25 * r.len)).min(1.0) as f32;
                     s
                 };
-                let (mut ol, mut or) = self.read_history(r.pos);
+                let (mut ol, mut or) = self.read_history(r.kept(), r.pos);
                 r.pos += sp;
                 if r.param2 > 0.001 {
                     apply_lp(&mut r.lp, &mut ol, &mut or, 20000.0 * sp.max(0.01).powf(2.0 * r.param2));
@@ -1156,7 +1276,7 @@ impl RollerRack {
             }
             TimeEffect::SpinBack => {
                 let sp = -r.param * (t / (0.08 * spb)).min(1.0);
-                let (mut ol, mut or) = self.read_history(r.pos);
+                let (mut ol, mut or) = self.read_history(r.kept(), r.pos);
                 r.pos += sp;
                 let left = (1.0 - t / r.len).max(0.0);
                 g = left as f32;
@@ -1172,7 +1292,7 @@ impl RollerRack {
                     r.seg_t = t * speed;
                     r.k = 1;
                 }
-                let (mut ol, mut or) = self.read_history(w0 + r.seg_t);
+                let (mut ol, mut or) = self.read_history(r.kept(), w0 + r.seg_t);
                 r.seg_t += speed;
                 if r.param2 < 19000.0 {
                     apply_lp(&mut r.lp, &mut ol, &mut or, r.param2);
@@ -1185,14 +1305,29 @@ impl RollerRack {
                 if r.k == 0 || r.cycle_count >= r.len {
                     r.prev_start = r.cycle_start;
                     r.prev_len = r.len;
-                    r.cycle_start = w0 + t * stretch;
+                    // It falls further behind all the time. Before the history runs out, it skips
+                    // ahead by a whole number of beats, so it comes back in time with the song
+                    let beats = (self.history_room() - r.len) / spb;
+                    let skip = spb * 2.0f64.powf(beats.max(1.0).log2().floor());
+                    if t * (1.0 - stretch) - r.pos >= skip {
+                        r.pos += skip;
+                    }
+                    r.cycle_start = w0 + t * stretch + r.pos;
                     r.cycle_count = 0.0;
                     r.len = (self.sr * r.param2 * 0.001).round().max(16.0);
                     r.k += 1;
                 }
-                let (ol, or) = self.read_history(r.cycle_start + r.cycle_count);
-                l = ol;
-                rr = or;
+                (l, rr) = self.read_history(r.kept(), r.cycle_start + r.cycle_count);
+                // The piece before plays on for a moment under the start of this one, so the join
+                // doesn't click
+                let fade = (r.len * 0.25).min(self.sr * 0.010);
+                if r.k > 1 && r.cycle_count < fade {
+                    let f = (r.cycle_count / fade) as f32;
+                    let f = f * f * (3.0 - 2.0 * f);
+                    let (pl, pr) = self.read_history(r.kept(), r.prev_start + r.prev_len + r.cycle_count);
+                    l = pl + (l - pl) * f;
+                    rr = pr + (rr - pr) * f;
+                }
                 r.cycle_count += 1.0;
             }
             TimeEffect::None => {
@@ -1586,6 +1721,8 @@ impl RollerRack {
             (in_l, in_r)
         };
 
+        self.keep_history();
+
         // 2. Decimort Pre-Amp
         let (pl, pr) = self.preamp.process_sample(l, r);
         l = pl;
@@ -1659,6 +1796,98 @@ mod tests {
 
     fn biggest_step(x: &[f32]) -> f32 {
         x.windows(2).fold(0.0, |m, w| m.max((w[1] - w[0]).abs()))
+    }
+
+    /// Plays 12 s of a track whose level says what time it is, with `cmd` on from 3 s. Returns the
+    /// second of the song each sample was taken from.
+    fn heard_from(cmd: FxCmd, val: u8, then: Option<FxCmd>) -> Vec<f32> {
+        let mut rack = RollerRack::new(44100);
+        (0..12 * 44100)
+            .map(|i| {
+                if i == 3 * 44100 {
+                    rack.apply_command(cmd, val, 120.0);
+                }
+                if let (Some(next), 485_100) = (then, i) {
+                    rack.apply_command(next, 0x80, 120.0); // at 11 s
+                }
+                let x = i as f32 / 44100.0 / 40.0;
+                rack.process_sample(x, x, 120.0, i as f64 / 22050.0)[0] * 40.0
+            })
+            .collect()
+    }
+
+    #[test]
+    fn repeating_effects_hold_on_to_their_piece_however_long_they_last() {
+        use FxCmd::{Dbl, Frz, Rls, Rnd, Rpt, Stu};
+        for (cmd, val) in [(Stu, 0x3F), (Stu, 0x38), (Rpt, 0xA3), (Rpt, 0xF0), (Rpt, 0x69), (Rls, 0x74),
+            (Frz, 0xFF), (Rnd, 0x46), (Rnd, 0xCF), (Dbl, 0x01)]
+        {
+            let heard = heard_from(cmd, val, Some(Frz));
+            let late = &heard[8 * 44100..11 * 44100];
+            let (latest, loudest) = (peak(late), late.iter().filter(|&&x| x > 0.5).count());
+            assert!((1.0..4.05).contains(&latest), "{cmd:?} {val:02X} plays what came at {latest} s");
+            assert!(loudest > late.len() / 3, "{cmd:?} {val:02X} fell silent");
+            // Another effect started now finds what has just been played, not the old piece
+            let next = peak(&heard[505_000..]);
+            assert!((10.5..11.1).contains(&next), "after {cmd:?} {val:02X}: {next} s");
+        }
+    }
+
+    /// Each 1/16 of the input is its own level, so the output says which one is playing.
+    #[test]
+    fn a_caught_step_is_repeated_even_after_changing_the_rate_much_later() {
+        const SR: usize = 44100;
+        let step = SR / 8; // 120 BPM
+        let level = |i: usize| (1 + (i / step) % 7) as f32 * 0.1;
+        for cmd in [FxCmd::Stu, FxCmd::Rpt] {
+            let (sixteenth, shorter) = if cmd == FxCmd::Stu { (0x30, 0x40) } else { (0x83, 0x86) };
+            let mut rack = RollerRack::new(SR as u32);
+            let mut at = 0;
+            let mut run = |rack: &mut RollerRack, n: usize| -> Vec<f32> {
+                let out = (at..at + n).map(|i| rack.process_sample(level(i), level(i), 120.0, 0.0)[0]).collect();
+                at += n;
+                out
+            };
+            let middle = |x: &[f32]| x.chunks(step / 2).map(|half| half[half.len() / 2]).collect::<Vec<_>>();
+            run(&mut rack, step * 6);
+            rack.catch(step as u64 * 2); // the fifth step, of level 0.5
+            rack.apply_command(cmd, sixteenth, 120.0);
+            let out = run(&mut rack, step * 40); // longer than the history lasts
+            assert!(middle(&out).iter().all(|x| (x - 0.5).abs() < 0.01), "{cmd:?}: {:?}", middle(&out));
+            rack.catch(step as u64 * 42);
+            rack.apply_command(cmd, shorter, 120.0);
+            let out = run(&mut rack, step * 4);
+            assert!(out.chunks(step / 2).all(|half| (half[half.len() / 2] - 0.5).abs() < 0.01), "{cmd:?} changed");
+        }
+    }
+
+    #[test]
+    fn stretches_join_their_pieces_without_clicks() {
+        // A low sine hardly bends from one sample to the next, and a cut does
+        let bend = |x: &[f32]| x.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).abs()).fold(0.0f32, f32::max);
+        for (cmd, vals) in [(FxCmd::Aka, [0x01u8, 0x77, 0x97, 0xF7]), (FxCmd::Slk, [0x10, 0x50, 0x93, 0xF0])] {
+            for val in vals {
+                let mut rack = RollerRack::new(SR);
+                run(&mut rack, 44100, |i| sine(110.0, i));
+                rack.apply_command(cmd, val, 120.0);
+                let out = run(&mut rack, 5 * 44100, |i| sine(110.0, i + 44100));
+                assert!(bend(&out[1000..]) < 0.004, "{cmd:?} {val:02X} clicks: {}", bend(&out[1000..]));
+            }
+        }
+    }
+
+    #[test]
+    fn stretches_skip_ahead_by_whole_beats_and_never_run_out() {
+        for val in [0x97, 0x0F, 0xF1] {
+            let heard = heard_from(FxCmd::Aka, val, None);
+            let behind: Vec<f32> = heard.iter().enumerate().map(|(i, x)| i as f32 / 44100.0 - x).collect();
+            let on = &behind[3 * 44100..];
+            assert!(peak(on) < 2.2, "{val:02X} falls {} s behind", peak(on));
+            // Later on it's still stretching, rather than playing at a fixed distance
+            let late = &on[6 * 44100..];
+            let least = late.iter().fold(9.0f32, |m, &x| m.min(x));
+            assert!(peak(late) - least > 0.05, "{val:02X}");
+        }
     }
 
     #[test]

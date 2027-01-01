@@ -227,9 +227,11 @@ mod tests {
         assert_eq!(FxCmd::Cmb.step_val(60, true, true), 72);
         assert_eq!(FxCmd::Cmb.step_val(0x7F, true, false), 0x7F);
         assert_eq!(FxCmd::Cut.step_val(0x20, false, true), 0x10);
-        let comb = super::perform::FxMove::ALL.iter().find(|m| m.cmd == FxCmd::Cmb).unwrap();
-        for &(name, val) in comb.amounts {
-            assert_eq!(FxCmd::Cmb.note_name(val).as_deref(), Some(name));
+        use super::perform::FxMove;
+        for cmd in [FxCmd::Cmb, FxCmd::Rsn] {
+            for &(name, val) in FxMove::ALL[FxMove::index_of(cmd)].amounts {
+                assert_eq!(cmd.note_name(val).as_deref(), Some(name));
+            }
         }
     }
 
@@ -290,7 +292,7 @@ mod tests {
     }
 
     use super::model::TRACK_COUNT;
-    use super::perform::{Bend, FxMove, LiveFx, StepPos};
+    use super::perform::{Bend, FxMove, LiveFx, Quantize, StepPos};
 
     const FRAMES_PER_TICK: usize = 1000;
 
@@ -400,16 +402,43 @@ mod tests {
             .collect()
     }
 
+    /// An effect on PERFORM as it starts out, apart from its amount.
+    fn live_at(cmd: FxCmd, amount: usize) -> LiveFx {
+        let id = FxMove::index_of(cmd);
+        FxMove::live(id, amount, FxMove::ALL[id].shape_default)
+    }
+
     fn live(cmd: FxCmd) -> LiveFx {
-        let fx = FxMove::ALL.iter().find(|f| f.cmd == cmd).unwrap();
-        fx.at(fx.default)
+        live_at(cmd, FxMove::ALL[FxMove::index_of(cmd)].default)
+    }
+
+    fn live_now(seq: &Sequencer, track: usize) -> Vec<LiveFx> {
+        seq.playhead(track).fx.into_iter().flatten().collect()
+    }
+
+    #[test]
+    fn live_effects_have_valid_settings_and_never_send_off() {
+        for (id, m) in FxMove::ALL.iter().enumerate() {
+            assert!(m.default < m.amounts.len() && m.shape_default <= m.shapes.len().saturating_sub(1), "{}", m.name);
+            assert_eq!(m.shape_name.is_empty(), m.shapes.is_empty(), "{}", m.name);
+            assert_eq!(FxMove::index_of(m.cmd), id, "{} is listed twice", m.name);
+            for (amount, &(_, a)) in m.amounts.iter().enumerate() {
+                for shape in 0..m.shapes.len().max(1) {
+                    let val = FxMove::live(id, amount, shape).val();
+                    assert!(val != 0, "{}", m.name);
+                    if let (Some(s), None) = (m.shapes.get(shape), m.shape_cmd) {
+                        assert_eq!(a & s.1, 0, "{}: its settings share a digit", m.name);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
     fn live_effects_leave_no_trace_with_or_without_a_bend() {
-        let all = FxMove::ALL.iter().flat_map(|m| (0..m.amounts.len()).map(|i| m.at(i)));
-        for fx in all {
-            for bend in [None, Some(Bend::Loop(3))] {
+        for (id, m) in FxMove::ALL.iter().enumerate() {
+            for (amount, bend) in (0..m.amounts.len()).flat_map(|i| [(i, None), (i, Some(Bend::Loop(3)))]) {
+                let fx = FxMove::live(id, amount, amount % m.shapes.len().max(1));
                 let (p, mut plain) = perform_song();
                 let (_, mut played) = perform_song();
                 for seq in [&mut plain, &mut played] {
@@ -418,47 +447,127 @@ mod tests {
                 }
                 for t in 0..TRACK_COUNT {
                     played.set_bend(t, bend);
-                    played.set_fx(t, Some(fx));
+                    played.set_fx(t, fx, true);
                 }
                 let ev = run_steps(&mut played, &p, 1);
-                assert!(ev.contains(&SeqEvent::RollerFx { track: 0, cmd: fx.cmd, val: fx.val }));
-                assert_eq!((played.playhead(0).bend, played.playhead(0).fx), (bend, Some(fx)));
+                assert!(ev.contains(&SeqEvent::RollerFx { track: 0, cmd: fx.cmd(), val: fx.val() }));
+                assert_eq!((played.playhead(0).bend, live_now(&played, 0)), (bend, vec![fx]));
                 run_steps(&mut played, &p, 14);
                 run_steps(&mut plain, &p, 15);
                 for t in 0..TRACK_COUNT {
                     played.set_bend(t, None);
-                    played.set_fx(t, None);
+                    played.set_fx(t, fx, false);
                 }
                 run_steps(&mut plain, &p, 1);
                 let ev = run_steps(&mut played, &p, 1);
-                assert!(ev.contains(&SeqEvent::RollerFx { track: 0, cmd: fx.cmd, val: 0 }));
+                assert!(ev.contains(&SeqEvent::RollerFx { track: 0, cmd: fx.cmd(), val: 0 }));
                 assert_eq!(run_steps(&mut plain, &p, 64), run_steps(&mut played, &p, 64), "{fx:?}");
             }
         }
     }
 
     #[test]
-    fn a_live_lowpass_sweep_restarts_at_its_own_length_until_released() {
-        let sweep = FxMove::ALL.iter().find(|f| f.cmd == FxCmd::Lps).unwrap();
-        for (amount, steps) in [2, 4, 8, 16].into_iter().enumerate() {
+    fn freeze_plays_on_six_tracks_at_most() {
+        let (mut p, mut seq) = perform_song();
+        for t in 0..TRACK_COUNT {
+            p.song[0][t] = 0;
+        }
+        seq.start_song(&p, 0, &mut Vec::new());
+        let freeze = |amount| FxMove::live(FxMove::index_of(FxCmd::Frz), amount, 0);
+        let frozen = |seq: &Sequencer| (0..TRACK_COUNT).filter(|&t| seq.playhead(t).fx[freeze(0).id as usize].is_some()).collect::<Vec<_>>();
+        let taken: Vec<bool> = (0..TRACK_COUNT).map(|t| seq.set_fx(t, freeze(1), true)).collect();
+        assert_eq!(taken, [true, true, true, true, true, true, false, false]);
+        run_steps(&mut seq, &p, 2);
+        assert_eq!(frozen(&seq), [0, 1, 2, 3, 4, 5]);
+        assert!(seq.set_fx(5, freeze(2), true), "one that's playing can still change");
+        assert!(seq.set_fx(7, freeze(1), false), "letting go is never refused");
+        assert!(seq.set_fx(2, freeze(1), false) && seq.set_fx(7, freeze(1), true), "its place is free at once");
+        run_steps(&mut seq, &p, 2);
+        assert_eq!(frozen(&seq), [0, 1, 3, 4, 5, 7]);
+        let gate = FxMove::live(FxMove::index_of(FxCmd::Gat), 1, 0);
+        assert!((0..TRACK_COUNT).all(|t| seq.set_fx(t, gate, true)), "the others have no limit");
+    }
+
+    #[test]
+    fn live_effects_stack_and_each_ends_on_its_own() {
+        let (mut p, mut seq) = perform_song();
+        // Nothing of the song's own to come back to
+        p.phrases.iter_mut().flat_map(|ph| &mut ph.rows).for_each(|r| r.fx = Default::default());
+        seq.start_song(&p, 0, &mut Vec::new());
+        let [gate, echo] = [FxCmd::Gat, FxCmd::Eht].map(live);
+        seq.set_fx(0, gate, true);
+        seq.set_fx(0, echo, true);
+        assert_eq!(roller(&mut seq, &p, 1), [(FxCmd::Gat, 0x48), (FxCmd::Eht, 0xC0)]);
+        assert_eq!(live_now(&seq, 0), [gate, echo]);
+        seq.set_fx(0, gate, false);
+        assert_eq!(roller(&mut seq, &p, 1), [(FxCmd::Gat, 0)]);
+        assert_eq!(live_now(&seq, 0), [echo]);
+
+        // Only one time effect is heard: the last pressed, whichever is listed first. The other
+        // comes back when it ends.
+        for (first, second) in [(FxCmd::Tps, FxCmd::Frz), (FxCmd::Frz, FxCmd::Tps)] {
+            let [a, b] = [first, second].map(live);
+            seq.set_fx(0, a, true);
+            assert!(roller(&mut seq, &p, 1).contains(&(a.cmd(), a.val())));
+            seq.set_fx(0, b, true);
+            assert!(roller(&mut seq, &p, 1).contains(&(b.cmd(), b.val())));
+            seq.set_fx(0, b, false);
+            assert!(roller(&mut seq, &p, 1).contains(&(a.cmd(), a.val())));
+            seq.set_fx(0, a, false);
+            assert!(roller(&mut seq, &p, 1).contains(&(a.cmd(), 0)));
+        }
+    }
+
+    #[test]
+    fn a_comb_played_live_brings_its_own_ring() {
+        let (p, mut seq) = perform_song();
+        seq.start_song(&p, 0, &mut Vec::new());
+        let id = FxMove::index_of(FxCmd::Cmb);
+        let long = FxMove::ALL[id].shapes.len() - 1;
+        seq.set_fx(0, FxMove::live(id, 12, long), true);
+        assert_eq!(roller(&mut seq, &p, 1), [(FxCmd::Cmb, 0x30), (FxCmd::Cmf, 0xFF)]);
+        seq.set_fx(0, FxMove::live(id, 12, 0), true);
+        assert_eq!(roller(&mut seq, &p, 1), [(FxCmd::Cmf, 0)], "back to the song's");
+    }
+
+    #[test]
+    fn live_filter_sweeps_restart_at_their_own_length_until_released() {
+        for (cmd, shape, amount, steps) in [(FxCmd::Lps, 1), (FxCmd::Hps, 6)]
+            .into_iter()
+            .flat_map(|(cmd, shape)| [2, 4, 8, 16].into_iter().enumerate().map(move |(i, n)| (cmd, shape, i, n)))
+        {
             for bend in [None, Some(Bend::Loop(3))] {
                 let (p, mut seq) = perform_song();
                 seq.start_song(&p, 0, &mut Vec::new());
-                let fx = sweep.at(amount);
+                let fx = FxMove::live(FxMove::index_of(FxCmd::Lps), amount, shape);
                 seq.set_bend(0, bend);
-                seq.set_fx(0, Some(fx));
+                seq.set_fx(0, fx, true);
                 let starts: Vec<usize> = (0..33)
-                    .filter(|_| roller(&mut seq, &p, 1).contains(&(FxCmd::Lps, fx.val)))
+                    .filter(|_| roller(&mut seq, &p, 1).contains(&(cmd, fx.val())))
                     .collect();
                 let expected: Vec<usize> = (0..33).step_by(steps).collect();
-                assert_eq!(starts, expected, "{} {bend:?}", fx.amount);
+                assert_eq!(starts, expected, "{} {bend:?}", fx.amount());
 
-                seq.set_fx(0, None);
+                seq.set_fx(0, fx, false);
                 let after = roller(&mut seq, &p, 33);
-                let sweeps: Vec<_> = after.iter().filter(|e| e.0 == FxCmd::Lps).collect();
-                assert_eq!(sweeps, [&(FxCmd::Lps, 0)], "{} {bend:?}", fx.amount);
+                let sweeps: Vec<_> = after.iter().filter(|e| e.0 == cmd).collect();
+                assert_eq!(sweeps, [&(cmd, 0)], "{} {bend:?}", fx.amount());
             }
         }
+    }
+
+    #[test]
+    fn the_live_filter_swaps_lowpass_for_highpass_as_it_is_shaped() {
+        let (p, mut seq) = perform_song();
+        seq.start_song(&p, 0, &mut Vec::new());
+        let id = FxMove::index_of(FxCmd::Lps);
+        let sent = |seq: &mut Sequencer, shape| {
+            seq.set_fx(0, FxMove::live(id, 2, shape), true);
+            roller(seq, &p, 1)
+        };
+        assert_eq!(sent(&mut seq, 3), [(FxCmd::Lps, 0x6B)]);
+        assert_eq!(sent(&mut seq, 4), [(FxCmd::Lps, 0), (FxCmd::Hps, 0x3B)]);
+        assert_eq!(sent(&mut seq, 3), [(FxCmd::Lps, 0x6B), (FxCmd::Hps, 0)]);
     }
 
     #[test]
@@ -467,9 +576,9 @@ mod tests {
         let (p, mut seq) = perform_song();
         seq.start_song(&p, 0, &mut Vec::new());
         run_steps(&mut seq, &p, 5);
-        seq.set_fx(0, Some(live(FxCmd::Cru)));
+        seq.set_fx(0, live(FxCmd::Cru), true);
         assert_eq!(roller(&mut seq, &p, 1), [(FxCmd::Cru, 0xA8)]);
-        seq.set_fx(0, None);
+        seq.set_fx(0, live(FxCmd::Cru), false);
         assert_eq!(roller(&mut seq, &p, 1), [(FxCmd::Cru, 0x66), (FxCmd::Fxo, 0)]);
     }
 
@@ -479,13 +588,14 @@ mod tests {
         seq.start_song(&p, 0, &mut Vec::new());
         run_steps(&mut seq, &p, 3);
         // A phrase's STU would replace a tape stop, but its CRU can play alongside
-        seq.set_fx(0, Some(live(FxCmd::Tps)));
+        seq.set_fx(0, live(FxCmd::Tps), true);
         assert_eq!(roller(&mut seq, &p, 1), [(FxCmd::Tps, 0x04)]);
         assert_eq!(roller(&mut seq, &p, 2), [(FxCmd::Cru, 0x66)]);
         // FXO clears the phrase's effects only
         assert_eq!(roller(&mut seq, &p, 1), [(FxCmd::Cru, 0)]);
-        // Changing effect live switches the old one off
-        seq.set_fx(0, Some(live(FxCmd::Gat)));
+        // Swapping one effect for another
+        seq.set_fx(0, live(FxCmd::Tps), false);
+        seq.set_fx(0, live(FxCmd::Gat), true);
         assert_eq!(roller(&mut seq, &p, 1), [(FxCmd::Tps, 0), (FxCmd::Gat, 0x48)]);
     }
 
@@ -503,9 +613,9 @@ mod tests {
         seq.set_bend(0, Some(Bend::Roll(4)));
         assert_eq!(roller(&mut seq, &p, 1)[0], (FxCmd::Stu, 0x50));
         // A live time effect takes over from the roll, and gives it back
-        seq.set_fx(0, Some(live(FxCmd::Tps)));
+        seq.set_fx(0, live(FxCmd::Tps), true);
         assert_eq!(roller(&mut seq, &p, 1)[0], (FxCmd::Tps, 0x04));
-        seq.set_fx(0, None);
+        seq.set_fx(0, live(FxCmd::Tps), false);
         assert_eq!(roller(&mut seq, &p, 1)[0], (FxCmd::Stu, 0x50));
         // Home is past the FXO on row 7, so everything goes off
         seq.set_bend(0, None);
@@ -557,29 +667,31 @@ mod tests {
         let (p, mut seq) = perform_song();
         let gate = live(FxCmd::Gat);
         seq.start_song(&p, 0, &mut Vec::new());
-        seq.set_fx(0, Some(gate));
-        seq.set_fx(0, None);
+        seq.set_fx(0, gate, true);
+        seq.set_fx(0, gate, false);
         assert_eq!(roller(&mut seq, &p, 1), [(FxCmd::Gat, 0x48)]);
         assert_eq!(roller(&mut seq, &p, 1), [(FxCmd::Gat, 0)]);
 
-        assert!(seq.toggle_fx(0b11, gate));
+        let all = [gate, live(FxCmd::Eht)];
+        for (t, fx) in [(0, all[0]), (0, all[1]), (1, all[0]), (1, all[1])] {
+            seq.set_fx(t, fx, true);
+        }
         run_steps(&mut seq, &p, 8);
         seq.regroup();
         run_steps(&mut seq, &p, 5); // row 15
-        assert_eq!((seq.playhead(0).fx, seq.playhead(1).fx), (Some(gate), Some(gate)));
+        assert_eq!([live_now(&seq, 0), live_now(&seq, 1)], [all, all]);
         run_steps(&mut seq, &p, 1);
-        assert_eq!((seq.playhead(0).fx, seq.playhead(1).fx), (None, None));
+        assert_eq!([live_now(&seq, 0), live_now(&seq, 1)], [[], []]);
 
-        assert!(seq.toggle_fx(1, gate));
-        assert!(!seq.toggle_fx(1, gate));
-        seq.toggle_fx(1, gate);
+        seq.set_fx(0, gate, true);
         run_steps(&mut seq, &p, 1);
         seq.set_live(true);
         seq.launch(&p, 0, 1);
         let ev = roller(&mut seq, &p, 15);
-        assert_eq!((ev.last(), seq.playhead(0).fx), (Some(&(FxCmd::Gat, 0)), None));
+        assert_eq!((ev.last(), live_now(&seq, 0)), (Some(&(FxCmd::Gat, 0)), vec![]));
         seq.stop(&mut Vec::new());
-        assert!(!seq.toggle_fx(1, gate), "nothing is playing");
+        seq.set_fx(0, gate, true);
+        assert_eq!(live_now(&seq, 0), [], "nothing is playing");
     }
 
     #[test]
@@ -587,7 +699,7 @@ mod tests {
         let (p, mut seq) = perform_song();
         seq.start_song(&p, 0, &mut Vec::new());
         run_steps(&mut seq, &p, 5);
-        assert!(seq.toggle_bend(0b11, Bend::Loop(3)));
+        (0..2).for_each(|t| seq.set_bend(t, Some(Bend::Loop(3))));
         run_steps(&mut seq, &p, 4);
         seq.regroup();
         run_steps(&mut seq, &p, 6); // row 15, the last step of the bar
@@ -607,13 +719,157 @@ mod tests {
         seq.set_bend(0, Some(Bend::Loop(1)));
         seq.set_bend(0, None);
         assert_eq!(rows(&mut seq, &p, 0, 2), [6, 8]);
-        // Latching twice returns home, and stopping forgets every bend
-        assert!(seq.toggle_bend(1, Bend::Reverse));
-        assert!(!seq.toggle_bend(1, Bend::Reverse));
-        seq.toggle_bend(1, Bend::Reverse);
+        // Stopping forgets every bend
+        seq.set_bend(0, Some(Bend::Reverse));
         seq.stop(&mut Vec::new());
         assert_eq!(seq.playhead(0).bend, None);
-        assert!(!seq.toggle_bend(1, Bend::Reverse), "nothing is playing");
+    }
+
+    #[test]
+    fn moves_wait_for_the_quantize_to_start_but_not_to_change_or_end() {
+        let gate = |amount| FxMove::live(FxMove::index_of(FxCmd::Gat), amount, 0);
+        let g = gate(0).id as usize;
+        // Pressed on row 5, the first step each one starts on
+        for (quantize, starts) in Quantize::ALL.into_iter().zip([6, 6, 8, 8, 16]) {
+            let (p, mut seq) = perform_song();
+            seq.start_song(&p, 0, &mut Vec::new());
+            run_steps(&mut seq, &p, 5);
+            seq.start_bend(0, Bend::Loop(2), quantize, 0);
+            assert!(seq.start_fx(0, gate(0), quantize, 0));
+            for step in 6..starts {
+                run_steps(&mut seq, &p, 1);
+                let h = seq.playhead(0);
+                assert_eq!((h.bend, h.fx[g]), (None, None), "{quantize:?} on step {step}");
+                assert_eq!((h.bend_waiting, h.fx_waiting[g].is_some()), (Some(Bend::Loop(2)), true));
+            }
+            // Changed while it waits, it still waits
+            seq.set_bend(0, Some(Bend::Loop(3)));
+            run_steps(&mut seq, &p, 1);
+            let h = seq.playhead(0);
+            assert_eq!((h.bend, h.fx[g]), (Some(Bend::Loop(3)), Some(gate(0))), "{quantize:?}");
+            assert_eq!((h.bend_waiting, h.fx_waiting[g].is_some()), (None, false));
+            // Once it plays, changing it is immediate, even by pressing it again. So is letting go
+            seq.start_bend(0, Bend::Loop(1), quantize, 0);
+            seq.start_fx(0, gate(1), quantize, 0);
+            run_steps(&mut seq, &p, 1);
+            let h = seq.playhead(0);
+            assert_eq!((h.bend, h.fx[g]), (Some(Bend::Loop(1)), Some(gate(1))), "{quantize:?}");
+            seq.set_bend(0, None);
+            seq.set_fx(0, gate(1), false);
+            run_steps(&mut seq, &p, 1);
+            let h = seq.playhead(0);
+            assert_eq!((h.bend, h.fx[g]), (None, None), "{quantize:?}");
+        }
+    }
+
+    /// Plays up to `row` and then part of it, in pieces as short as the engine's.
+    fn play_into(seq: &mut Sequencer, p: &Project, row: usize, frames: usize) {
+        for _ in 0..(row * 6 * FRAMES_PER_TICK + frames) / 50 {
+            seq.advance_frames(p, 50, &mut Vec::new());
+        }
+    }
+
+    #[test]
+    fn loops_end_with_the_step_they_were_pressed_for_and_keep_time() {
+        const STEP: usize = 6 * FRAMES_PER_TICK;
+        // Pressed a tenth into row 8, with the sequencer this far ahead of what is heard.
+        // LOOP 3 then plays as if it had started right after the last of its steps
+        for (ahead, heard) in [
+            (0, [6, 7, 8, 6]),               // on row 8
+            (STEP * 3 / 10, [6, 7, 8, 6]),   // late in row 7, so early for row 8
+            (STEP * 6 / 10, [6, 7, 5, 6]),   // halfway through row 7
+            (STEP * 16 / 10, [6, 4, 5, 6]),  // halfway through row 6
+        ] {
+            let (p, mut seq) = perform_song();
+            seq.start_song(&p, 0, &mut Vec::new());
+            play_into(&mut seq, &p, 8, STEP / 10);
+            seq.start_bend(0, Bend::Loop(3), Quantize::Off, ahead);
+            assert_eq!(rows(&mut seq, &p, 0, 4), heard, "{ahead}");
+            seq.set_bend(0, None);
+            assert_eq!(rows(&mut seq, &p, 0, 1), [13], "home is where it would have been");
+        }
+        // Pressed just before row 9, which plays and then repeats
+        for (bend, heard) in [(Bend::Loop(1), [9, 9, 9]), (Bend::Loop(2), [9, 8, 9]), (Bend::Roll(4), [9, 9, 9])] {
+            let (p, mut seq) = perform_song();
+            seq.start_song(&p, 0, &mut Vec::new());
+            play_into(&mut seq, &p, 8, STEP * 9 / 10);
+            seq.start_bend(0, bend, Quantize::Off, 0);
+            assert_eq!(rows(&mut seq, &p, 0, 3), heard, "{bend:?}");
+        }
+    }
+
+    #[test]
+    fn effects_start_at_once_and_a_tap_lasts_through_the_next_step() {
+        const STEP: usize = 6 * FRAMES_PER_TICK;
+        let fx = |cmd| FxMove::live(FxMove::index_of(cmd), 1, 1);
+        // Halfway into row 8. A repeat catches the start of it
+        for (cmd, catches) in [(FxCmd::Gat, None), (FxCmd::Stu, Some(STEP as u64 / 2 + 50))] {
+            let (p, mut seq) = perform_song();
+            seq.start_song(&p, 0, &mut Vec::new());
+            play_into(&mut seq, &p, 8, STEP / 2);
+            seq.start_fx(0, fx(cmd), Quantize::Off, 0);
+            seq.set_fx(0, fx(cmd), false);
+            let mut ev = Vec::new();
+            seq.advance_frames(&p, 50, &mut ev);
+            assert!(ev.contains(&SeqEvent::RollerFx { track: 0, cmd, val: fx(cmd).val() }), "{ev:?}");
+            let caught = ev.iter().find_map(|e| match e {
+                SeqEvent::RollerCatch { track: 0, frames_ago } => Some(*frames_ago),
+                _ => None,
+            });
+            assert_eq!(caught, catches);
+            let on = |seq: &Sequencer| seq.playhead(0).fx[fx(cmd).id as usize].is_some();
+            run_steps(&mut seq, &p, 1);
+            assert!(on(&seq));
+            run_steps(&mut seq, &p, 1);
+            assert!(!on(&seq));
+        }
+        // Just before a step, a repeat waits for it
+        let (p, mut seq) = perform_song();
+        seq.start_song(&p, 0, &mut Vec::new());
+        play_into(&mut seq, &p, 8, STEP * 9 / 10);
+        seq.start_fx(0, fx(FxCmd::Stu), Quantize::Off, 0);
+        assert!(roller(&mut seq, &p, 0).is_empty());
+        seq.advance_frames(&p, 50, &mut Vec::new());
+        assert!(seq.playhead(0).fx[fx(FxCmd::Stu).id as usize].is_none());
+        assert!(roller(&mut seq, &p, 1).iter().any(|e| e.0 == FxCmd::Stu));
+    }
+
+    #[test]
+    fn a_quantized_tap_plays_one_step_and_regroup_calls_it_off() {
+        for regroup in [false, true] {
+            let (p, mut seq) = perform_song();
+            seq.start_song(&p, 0, &mut Vec::new());
+            run_steps(&mut seq, &p, 6);
+            seq.start_bend(0, Bend::Reverse, Quantize::Bar, 0);
+            seq.set_bend(0, None);
+            if regroup {
+                seq.regroup();
+            }
+            run_steps(&mut seq, &p, 9);
+            assert_eq!(seq.playhead(0).bend, None);
+            run_steps(&mut seq, &p, 1);
+            assert_eq!(seq.playhead(0).bend, (!regroup).then_some(Bend::Reverse));
+            run_steps(&mut seq, &p, 1);
+            assert_eq!(seq.playhead(0).bend, None);
+        }
+    }
+
+    #[test]
+    fn a_bend_goes_on_until_a_quantized_one_takes_over() {
+        let (p, mut seq) = perform_song();
+        seq.start_song(&p, 0, &mut Vec::new());
+        run_steps(&mut seq, &p, 5);
+        seq.set_bend(0, Some(Bend::Loop(2)));
+        run_steps(&mut seq, &p, 1);
+        seq.start_bend(0, Bend::Reverse, Quantize::Bar, 0);
+        run_steps(&mut seq, &p, 9); // the last step of the bar
+        assert_eq!(seq.playhead(0).bend, Some(Bend::Loop(2)));
+        run_steps(&mut seq, &p, 1);
+        assert_eq!(seq.playhead(0).bend, Some(Bend::Reverse));
+        // With REVERSE let go, a LOOP that's still held is back at once
+        seq.set_bend(0, Some(Bend::Loop(2)));
+        run_steps(&mut seq, &p, 1);
+        assert_eq!(seq.playhead(0).bend, Some(Bend::Loop(2)));
     }
 
     #[test]

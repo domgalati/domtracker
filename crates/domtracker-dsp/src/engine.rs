@@ -2,6 +2,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use domtracker_core::io::write_wav_stereo_i16;
 use domtracker_core::model::{Jump, Project, SampleBuffer, EMPTY_U8, TRACK_COUNT};
@@ -33,6 +34,24 @@ pub struct AudioEngine {
     pub track_peaks: [f32; TRACK_COUNT],
     pub scope: [f32; SCOPE_LEN],
     scope_pos: usize,
+    profile: Profile,
+}
+
+/// Times one frame in `EVERY`, so that measuring costs next to nothing.
+#[derive(Default)]
+struct Profile {
+    on: bool,
+    /// Moves on each block, so the timed frames aren't always the same ones of a synth's own blocks.
+    offset: usize,
+    timed: u64,
+    /// What reading the clock takes, which is part of every time below.
+    clock_ns: u64,
+    /// Each track's synth, then its effects.
+    ns: [[u64; 2]; TRACK_COUNT],
+}
+
+impl Profile {
+    const EVERY: usize = 16;
 }
 
 /// Long enough to avoid a click, short enough to feel instant.
@@ -140,12 +159,48 @@ impl AudioEngine {
             track_peaks: [0.0; TRACK_COUNT],
             scope: [0.0; SCOPE_LEN],
             scope_pos: 0,
+            profile: Profile::default(),
         }
     }
 
     /// Total heap bytes used across all 8 per-track Roller FX racks.
     pub fn roller_mem_bytes(&self) -> usize {
         self.roller.iter().map(|r| r.mem_bytes()).sum()
+    }
+
+    /// Starts or stops measuring what each track costs.
+    pub fn profile(&mut self, on: bool) {
+        if on != self.profile.on {
+            self.profile = Profile { on, ..Profile::default() };
+        }
+    }
+
+    /// The share of real time each track has taken since the last call: its synth, then its effects.
+    pub fn take_track_loads(&mut self) -> [[f32; 2]; TRACK_COUNT] {
+        let Profile { on, offset, .. } = self.profile;
+        let p = std::mem::replace(&mut self.profile, Profile { on, offset, ..Profile::default() });
+        let frame_ns = 1e9 / self.sample_rate as f32;
+        p.ns.map(|track| track.map(|ns| ns.saturating_sub(p.clock_ns) as f32 / p.timed.max(1) as f32 / frame_ns))
+    }
+
+    /// Plays one frame of every track, as `render` does, and times each.
+    #[inline(never)]
+    fn timed_tracks(&mut self, project: &Project, bpm: f32, avg_ticks: f32, gains: &[f32; TRACK_COUNT]) -> [[f32; 6]; TRACK_COUNT] {
+        let p = &mut self.profile;
+        p.timed += 1;
+        let mut last = Instant::now();
+        let mut lap = || {
+            let now = Instant::now();
+            (now - std::mem::replace(&mut last, now)).as_nanos() as u64
+        };
+        p.clock_ns += lap();
+        std::array::from_fn(|t| {
+            let [l, r] = self.voices[t].next_frame(project, bpm, avg_ticks, gains[t]);
+            p.ns[t][0] += lap();
+            let out = self.roller[t].process_sample(l, r, bpm, self.beat_pos);
+            p.ns[t][1] += lap();
+            out
+        })
     }
 
     pub fn playheads(&self) -> [TrackPlayhead; TRACK_COUNT] {
@@ -315,6 +370,7 @@ impl AudioEngine {
                 SeqEvent::RollerFx { track, cmd, val } => {
                     self.roller[track].apply_command(cmd, val, bpm);
                 }
+                SeqEvent::RollerCatch { track, frames_ago } => self.roller[track].catch(frames_ago),
             }
         }
     }
@@ -363,6 +419,7 @@ impl AudioEngine {
             // Only events change these, so once a block is enough
             let sends: [[f32; 3]; TRACK_COUNT] = std::array::from_fn(|t| self.voices[t].sends(project));
 
+            self.profile.offset = (self.profile.offset + 5) % Profile::EVERY;
             for i in 0..chunk {
                 let mut dry_l = 0.0f32;
                 let mut dry_r = 0.0f32;
@@ -373,10 +430,14 @@ impl AudioEngine {
                 let mut rvb_l = 0.0f32;
                 let mut rvb_r = 0.0f32;
 
-                let mut tracks: [[f32; 6]; TRACK_COUNT] = std::array::from_fn(|t| {
-                    let [l, r] = self.voices[t].next_frame(project, bpm, avg_ticks, gains[t]);
-                    self.roller[t].process_sample(l, r, bpm, self.beat_pos)
-                });
+                let mut tracks: [[f32; 6]; TRACK_COUNT] = if self.profile.on && i % Profile::EVERY == self.profile.offset {
+                    self.timed_tracks(project, bpm, avg_ticks, &gains)
+                } else {
+                    std::array::from_fn(|t| {
+                        let [l, r] = self.voices[t].next_frame(project, bpm, avg_ticks, gains[t]);
+                        self.roller[t].process_sample(l, r, bpm, self.beat_pos)
+                    })
+                };
                 // Before the mutes, so a muted track still ducks others. Stems are made by soloing
                 // each track, and would lose their ducking otherwise.
                 if ducking {

@@ -8,14 +8,23 @@
 - Every oscillator setting of `ANALOG` has a command, for chords and FM that change from note to note: `LV1` to `LV3` for the levels, `TN1` to `TN3` and `FN1` to `FN3` for the tuning, `WV2` and `WV3` for the waves, and `FM1` and `FM2`. `SHP` already sets the first wave. Older versions ignore them.
 - The effect picker has a page for the step's instrument, with its settings in the order `INST` has them, and one more for the `ANALOG` oscillators. They replace `SOUND` and `MIX`, and what slides is together in `SLIDES`.
 - `HRM` sets `HARMONIC` from a phrase or table, so one instrument can play a chord progression. Older versions ignore it.
+- PERFORM has 13 more effects: `STUTTER`, `PITCH RPT`, `STRETCH`, `SILK`, `DRIVE`, `WOBBLE`, `RESONATE`, `RING MOD`, `DETUNE`, `PITCH`, `JET`, `PAN CHOP` and `SKIP`. `LP SWEEP` is now `FILTER`, which sweeps a highpass filter too. Effects now stack on a track, except those that replay what it just played.
+- PERFORM has `QUANTIZE`, which makes pads wait for the next 1/8, 1/4 or 1/2 note, or the next bar, before they start. Hold `Shift` and tap `Audition` to change it. A pad blinks while it waits. Letting go still ends a move on the next step.
+- PERFORM has six empty banks, `USER 1` to `USER 6`, for laying out your own pads. Hold an empty pad and choose its move with the D-pad. Each pad has its own settings, so a bank can have the same effect at four different rates. To change a pad, hold `Shift` and press it, then tap `Audition`. They're kept for every song.
 
 ### Controls
+- PERFORM is played on four pads: `A`, `B`, `X` and `Y`, or `Z`, `X`, `C` and `V` on a keyboard. Hold one to play it, or several to stack them, and shape the last one with the D-pad: most effects have two settings. With nothing held, the D-pad picks the track and the bank. Hold `Shift` as you press a pad to change its settings without playing it. `Audition` latches what you're holding, and tapping the pad ends it. `Audition` with the D-pad groups every track, regroups, mutes or solos. Each track shows everything playing on it.
 - Hold `Edit` on `SHAPE`, `MODEL`, `WAVE` or `CHANNEL` on `INST` to choose from a menu. It puts the 61 `MACROSYN` models in ten groups. For each shape it shows the synthesis method, the range of each control, and a waveform, spectrum and level measured at `C-3` with the instrument's settings. `Opt` cancels. The D-pad now moves around the menu, rather than stepping by 1 or 8.
 - The box on the right of `INST` names what `TIMBRE`, `COLOR` and `HARMONIC` do to the current model. It also shows all four controls of `RINGS`, the FM depths of `ANALOG`, and the controls of each `CHIPTUNE` channel. `CUTOFF` no longer takes up room there.
 - `SPEECH` shows the name of the word and its bank, or of the speech method below the words, on `INST`, and beside `CLR` and `HRM` in phrases and tables.
 - `Edit + D-pad` skips values that sound the same. On controls that choose from a list, such as FM patches, chords, wavetables, words and pulse duties, each press reaches the next choice. It works on `INST`, in phrases and tables, and on selected blocks, and goes by the last `SHP` and `HRM` since the note started. `SHP`, `WV2` and `WV3` stop at the last shape, and `TN1` to `FN3` at the end of their range.
 
 ### Fixed
+- Effects on PERFORM start the moment you press the pad, not on the next step. Press `LOOP`, `STUTTER` or `PITCH RPT` just before a hit or as it sounds, and they repeat that hit, in time. They used to miss it, because the sequencer runs slightly ahead of what you hear. If your sound takes longer to come out, set `DOMTRACKER_AUDIO_DELAY`.
+- Buttons respond sooner: they are checked every few milliseconds instead of once a frame.
+- `STRETCH` and `SILK` no longer click, on PERFORM or as `AKA` and `SLK` in phrases. Each piece of sound now fades into the next.
+- `FREEZE` is less likely to make the sound drop out on the TrimUI Brick. It takes less work, and PERFORM plays it on six tracks at most.
+- `STU`, `RPT`, `RLS`, `FRZ`, `RND` and `DBL` go on repeating the same piece for as long as they're on, in phrases and on PERFORM. After about 3 seconds they used to stop, and play the track 3 seconds late. `AKA` and `SLK` now skip ahead by whole beats instead of doing the same.
 - Exporting while a song plays no longer shares one random number generator with it, for `MACROSYN` and `RINGS`.
 
 ## 0.9.0-beta.8

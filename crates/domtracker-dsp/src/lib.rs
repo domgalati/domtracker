@@ -86,13 +86,40 @@ mod tests {
     }
 
     #[test]
+    fn measuring_tracks_changes_no_sound_and_finds_the_busy_one() {
+        use domtracker_core::model::InstrumentKind;
+        use domtracker_core::perform::FxMove;
+        let mut p = domtracker_core::io::create_demo_project(44100);
+        // MACROSYN's sample rate is shared by every engine, and other tests change it
+        for inst in p.instruments.iter_mut().filter(|i| i.kind == InstrumentKind::Macrosynth) {
+            inst.set_kind(InstrumentKind::Analog);
+        }
+        let play = |measure: bool| {
+            let mut engine = AudioEngine::new(44100);
+            engine.profile(measure);
+            engine.start_song(&p, 0);
+            for cmd in [FxCmd::Shf, FxCmd::Drv, FxCmd::Det, FxCmd::Rsn] {
+                engine.sequencer.set_fx(0, FxMove::live(FxMove::index_of(cmd), 1, 1), true);
+            }
+            let mut out = vec![0.0f32; 44100 * 2];
+            engine.render(&p, &mut out);
+            (out, engine.take_track_loads())
+        };
+        let ((plain, off), (measured, on)) = (play(false), play(true));
+        assert_eq!(off, [[0.0; 2]; 8]);
+        assert!(plain == measured);
+        let most = (0..8).max_by(|&a, &b| on[a][1].total_cmp(&on[b][1]));
+        assert_eq!(most, Some(0), "{on:?}");
+    }
+
+    #[test]
     fn roller_ram_budget_fits_512mb_handhelds_easily() {
         let engine = AudioEngine::new(44100);
         let bytes = engine.roller_mem_bytes();
-        // Must stay under 12 MB total for all 8 tracks combined!
+        // Two 3 s buffers a track: what was played, and what a repeating effect holds on to
         assert!(
-            bytes < 12 * 1024 * 1024,
-            "Roller racks used {} bytes (limit 12 MB)",
+            bytes < 20 * 1024 * 1024,
+            "Roller racks used {} bytes (limit 20 MB)",
             bytes
         );
     }
@@ -307,15 +334,63 @@ mod tests {
         engine.render(&p, &mut buf);
         assert!(peak(&buf) > 0.01);
 
-        let stop = FxMove::ALL.iter().find(|f| f.cmd == FxCmd::Tps).unwrap().at(1);
-        engine.sequencer.set_fx(3, Some(stop));
+        let stop = FxMove::live(FxMove::index_of(FxCmd::Tps), 1, 0);
+        engine.sequencer.set_fx(3, stop, true);
         engine.render(&p, &mut buf); // it takes a beat to stop
         engine.render(&p, &mut buf);
         assert!(peak(&buf) < 1e-3, "still sounding: {}", peak(&buf));
 
-        engine.sequencer.set_fx(3, None);
+        engine.sequencer.set_fx(3, stop, false);
         engine.render(&p, &mut buf);
         assert!(peak(&buf) > 0.01, "did not come back");
+    }
+
+    /// One short hit on row 4, and pads pressed just before it, during it and a little after.
+    #[test]
+    fn a_pad_pressed_before_or_during_a_hit_repeats_it_in_time() {
+        use domtracker_core::fx::FxSlot;
+        use domtracker_core::model::{InstrumentKind, Project};
+        use domtracker_core::perform::{Bend, FxMove, Quantize};
+        let mut p = Project::default();
+        p.bpm = 120.0;
+        p.instruments[0].kind = InstrumentKind::Wavsynth;
+        let row = &mut p.phrases[0].rows[4];
+        (row.note, row.instrument, row.velocity) = (60, 0, 0xFF);
+        row.fx[0] = FxSlot::new(FxCmd::Kil, 0x02);
+        let step = 44100 / 8;
+        // What the press was aimed at is heard this long after the sequencer gets there
+        let ahead = step / 2;
+        // How loud the first and last thirds of rows 6 to 9 are, for a press heard at `tenths` of a step
+        let after = |pad: Option<FxCmd>, tenths: usize| -> Vec<[f32; 2]> {
+            let mut engine = AudioEngine::new(44100);
+            engine.start_phrase(&p, 0, 0);
+            let pressed = step * tenths / 10 + ahead;
+            engine.render(&p, &mut vec![0.0; pressed * 2]);
+            match pad {
+                Some(cmd) => {
+                    let m = FxMove::index_of(cmd);
+                    let fx = FxMove::live(m, FxMove::ALL[m].default, FxMove::ALL[m].shape_default);
+                    assert!(engine.sequencer.start_fx(0, fx, Quantize::Off, ahead));
+                }
+                None => engine.sequencer.start_bend(0, Bend::Loop(1), Quantize::Off, ahead),
+            }
+            engine.render(&p, &mut vec![0.0; (step * 6 - pressed) * 2]);
+            let mut buf = vec![0.0; step * 4 * 2];
+            engine.render(&p, &mut buf);
+            let peak = |s: &[f32]| s.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+            // Notes start with a block of 64 frames, so the next one can be that early
+            buf.chunks(step * 2).map(|s| [peak(&s[..step * 2 / 3]), peak(&s[step * 4 / 3..(step - 80) * 2])]).collect()
+        };
+        for pad in [None, Some(FxCmd::Stu), Some(FxCmd::Rpt)] {
+            for tenths in [38, 41, 45] {
+                let heard = after(pad, tenths);
+                assert!(heard.iter().all(|[hit, rest]| *hit > 0.05 && *rest < 0.02), "{pad:?} at {tenths}: {heard:?}");
+            }
+            for tenths in [33, 52] {
+                let heard = after(pad, tenths);
+                assert!(heard.iter().all(|[hit, _]| *hit < 0.02), "{pad:?} at {tenths} is another step: {heard:?}");
+            }
+        }
     }
 
     /// Every shared effect hears the track after its Roller effects, so a stopped track goes quiet
@@ -332,14 +407,14 @@ mod tests {
             p.mixer.delay_feedback = 0x20;
             let mut engine = AudioEngine::new(44100);
             engine.start_phrase(&p, 3, 4);
-            let stop = FxMove::ALL.iter().find(|f| f.cmd == FxCmd::Tps).unwrap().at(1);
-            engine.sequencer.set_fx(3, Some(stop));
+            let stop = FxMove::live(FxMove::index_of(FxCmd::Tps), 1, 0);
+            engine.sequencer.set_fx(3, stop, true);
             engine.render(&p, &mut vec![0.0f32; 44100 * 2 * 8]);
             let mut buf = vec![0.0f32; 44100 * 2];
             engine.render(&p, &mut buf);
             assert!(peak(&buf) < 1e-3, "send {send} still hears the track: {}", peak(&buf));
 
-            engine.sequencer.set_fx(3, None);
+            engine.sequencer.set_fx(3, stop, false);
             engine.render(&p, &mut buf);
             assert!(peak(&buf) > 0.01, "send {send}: did not come back");
         }

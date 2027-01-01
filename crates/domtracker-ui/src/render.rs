@@ -228,7 +228,7 @@ impl UiState {
         fb.clear(t.bg);
 
         // 1. Full-width Header Bar (y = 0..20) with Background Waveform
-        let any_bent = playheads.iter().any(|h| h.bend.is_some() || h.fx.is_some());
+        let any_bent = playheads.iter().any(|h| h.bend.is_some() || h.fx.iter().any(Option::is_some));
         self.render_header(fb, project, play_mode, any_bent, scope, &t);
 
         // 2. Main Split Workspace (y = 21..224)
@@ -445,10 +445,7 @@ impl UiState {
                 }
                 "←→:INST  {O}+←→:+-16  {E}+{D}:EDIT".to_string()
             }
-            Screen::Perform if self.perform.held != 0 => {
-                "↑↓:MOVE  ←→:AMOUNT  {O}:LATCH".to_string()
-            }
-            Screen::Perform => "↑↓:MOVE  ←→:AMOUNT  HOLD {E}:PLAY IT".to_string(),
+            Screen::Perform => self.perform.idle_help().to_string(),
             Screen::Mixer if self.mixer_col >= TRACK_COUNT => "↑↓:MOVE  ←:TRACKS  {E}+{D}:CHANGE".to_string(),
             Screen::Mixer => {
                 let what = ["LEVEL", "PAN (80=C)", "DUCK BY", "AMOUNT"][self.mixer_row];

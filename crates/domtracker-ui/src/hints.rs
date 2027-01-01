@@ -59,6 +59,11 @@ impl UiState {
             return Some(("", format!("{move_by}  {{A}}:HEAR  RELEASE {{E}}:OK  {{O}}:CANCEL")));
         }
         let h = self.held;
+        if self.screen == Screen::Perform && (!h.shift || self.perform.is_setting()) && !self.map_open() {
+            if let Some(help) = self.perform.held_help() {
+                return Some(("", help));
+            }
+        }
         // In the order that presses are handled
         let (buttons, help) = if self.map_open() {
             // Keyboards have a key just for the map, besides Shift
@@ -120,7 +125,7 @@ impl UiState {
                 let phrase = project.chains[self.chain_id as usize].rows[self.chain_row].phrase;
                 (phrase != EMPTY_U8).then_some("{E}:CLONE")
             }
-            Screen::Perform => Some("{E}:REGROUP ALL"),
+            Screen::Perform => Some("PAD:SET  {A}:QUANTIZE"),
             Screen::Lab if self.lab.row == LabRow::Offset => Some("{E}:CUT HERE"),
             Screen::Lab if self.lab.row.on_second_page() => None,
             Screen::Lab => self.lab_sliced(project).then_some("{E}:SPLIT"),
@@ -132,7 +137,9 @@ impl UiState {
             Screen::Song | Screen::Chain | Screen::Phrase | Screen::Table => Some("{O}:BLOCK"),
             _ => None,
         };
-        join(&[Some(dirs), edit.map(Into::into), opt.map(Into::into), some(play)])
+        // No room for it beside the pads
+        let play = (self.screen != Screen::Perform).then(|| play.to_string());
+        join(&[Some(dirs), edit.map(Into::into), opt.map(Into::into), play])
     }
 
     fn alt_help(&self, project: &Project) -> Option<String> {
@@ -140,7 +147,7 @@ impl UiState {
             return None;
         }
         if self.screen == Screen::Perform {
-            return join(&[some("↑↓:TRACK"), self.perform.alt_tap.then(|| "RELEASE:GROUP".into())]);
+            return some("↑:ALL  ↓:REGROUP  ←:MUTE  →:SOLO  TAP:GROUP");
         }
         let stop = self.live && self.screen == Screen::Song && self.selection.is_none();
         let paste = self.can_paste(project).then(|| "{O}:PASTE".into());
@@ -176,9 +183,7 @@ impl UiState {
             Screen::Groove => Some("{D}:+-1 TICK"),
             Screen::Mixer => Some(if self.mixer_col == 10 || (self.mixer_col < TRACK_COUNT && self.mixer_row == 2) { "{D}:+-1" } else { BY_16 }),
             Screen::Project => self.project_edit_help(),
-            Screen::Perform => {
-                (self.perform.held != 0).then_some("↑↓:MOVE  ←→:AMOUNT  {O}:LATCH")
-            }
+            Screen::Perform => None,
             Screen::Lab => match self.lab.row {
                 LabRow::Offset | LabRow::Detect => Some(BY_16),
                 LabRow::Slices => Some(BY_8),
