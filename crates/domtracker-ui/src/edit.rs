@@ -378,7 +378,7 @@ impl UiState {
                         // The ones that choose a sound go to the next one
                         if fx_control(cmd).is_some() || cmd == FxCmd::Shp || cmd.osc_param().is_some() {
                             let inst = self.fx_instrument(project, r);
-                            next = Cell::FxVal(step_fx(FxSlot::new(cmd, val), inst, sign > 0, coarse));
+                            next = Cell::FxVal(step_fx(FxSlot::new(cmd, val), inst.as_ref(), sign > 0, coarse));
                         }
                     }
                 }

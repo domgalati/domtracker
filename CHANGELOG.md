@@ -11,7 +11,9 @@
 
 ### Controls
 - Hold `Edit` on `SHAPE`, `MODEL`, `WAVE` or `CHANNEL` on `INST` to choose from a menu. It puts the 61 `MACROSYN` models in ten groups. For each shape it shows the synthesis method, the range of each control, and a waveform, spectrum and level measured at `C-3` with the instrument's settings. `Opt` cancels. The D-pad now moves around the menu, rather than stepping by 1 or 8.
-- `Edit + D-pad` skips values that sound the same. On controls that choose from a list, such as FM patches, chords, wavetables, words and pulse duties, each press reaches the next choice. It works on `INST`, in phrases and tables, and on selected blocks. `SHP`, `WV2` and `WV3` stop at the last shape, and `TN1` to `FN3` at the end of their range.
+- The box on the right of `INST` names what `TIMBRE`, `COLOR` and `HARMONIC` do to the current model. It also shows all four controls of `RINGS`, the FM depths of `ANALOG`, and the controls of each `CHIPTUNE` channel. `CUTOFF` no longer takes up room there.
+- `SPEECH` shows the name of the word and its bank, or of the speech method below the words, on `INST`, and beside `CLR` and `HRM` in phrases and tables.
+- `Edit + D-pad` skips values that sound the same. On controls that choose from a list, such as FM patches, chords, wavetables, words and pulse duties, each press reaches the next choice. It works on `INST`, in phrases and tables, and on selected blocks, and goes by the last `SHP` and `HRM` since the note started. `SHP`, `WV2` and `WV3` stop at the last shape, and `TN1` to `FN3` at the end of their range.
 
 ### Fixed
 - Exporting while a song plays no longer shares one random number generator with it, for `MACROSYN` and `RINGS`.

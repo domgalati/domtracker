@@ -719,7 +719,7 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
             (inst.shape, inst.name) = (shape, "BELL".into());
         })?;
     }
-    for (name, shape, harmonic) in [("inst_plaits", 0x31, 0x00), ("inst_plaits_speech", 0x36, 0xC0)] {
+    for (name, shape, harmonic) in [("inst_plaits", 0x31, 0x00), ("inst_plaits_speech", 0x36, 0xB2), ("inst_plaits_phoneme", 0x36, 0x20)] {
         shot(name, &|u, p| {
             (u.screen, u.inst_row) = (Screen::Instrument, 4);
             let inst = &mut p.instruments[0];

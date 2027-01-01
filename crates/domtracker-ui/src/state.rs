@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use domtracker_core::fx::{FxCategory, FxCmd, FxSlot};
 use domtracker_core::import::is_module_name;
 use domtracker_core::model::{
-    Instrument, InstrumentKind, Jump, Project, CHAIN_STEPS, EMPTY_U8, INSTRUMENT_COUNT, NOTE_OFF, PHRASE_STEPS,
+    Instrument, InstrumentKind, Jump, Project, CHAIN_STEPS, EMPTY_U8, INSTRUMENT_COUNT, NOTE_OFF, PHRASE_STEPS, PhraseRow,
     TABLE_STEPS, TRACK_COUNT,
 };
 use domtracker_core::perform::{Bend, LiveFx};
@@ -14,6 +14,7 @@ use domtracker_core::fx::OscParam;
 use domtracker_core::model::{Osc, OscWave};
 use domtracker_dsp::chip::chip_params;
 use domtracker_dsp::choices::{self, Control};
+use mutable_sys::plaits::speech_bank;
 
 use crate::edit::{Clipboard, Confirm, History, Selection};
 use crate::font::FontId;
@@ -609,6 +610,19 @@ pub(crate) fn fx_control(cmd: FxCmd) -> Option<Control> {
     }
 }
 
+/// An instrument with the shape and harmonic that effects give it.
+fn with_fx<'a>(inst: &Instrument, fx: impl Iterator<Item = &'a FxSlot>) -> Instrument {
+    let mut inst = inst.clone();
+    for slot in fx {
+        match slot.cmd {
+            FxCmd::Shp if inst.kind != InstrumentKind::Analog => inst.shape = slot.val,
+            FxCmd::Hrm => inst.harmonic = slot.val,
+            _ => {}
+        }
+    }
+    inst
+}
+
 /// An effect's value turned up or down, past any that would sound the same on `inst`.
 pub(crate) fn step_fx(fx: FxSlot, inst: Option<&Instrument>, up: bool, coarse: bool) -> u8 {
     let plain = |v: u8| fx.cmd.step_val(v, up, coarse);
@@ -783,19 +797,32 @@ impl UiState {
             && matches!(action, UiAction::Audition { .. })
     }
 
-    /// The instrument that the effects on a step work on: the phrase's, or what uses the table, if
-    /// that's all the same sound.
-    pub(crate) fn fx_instrument<'a>(&self, project: &'a Project, row: usize) -> Option<&'a Instrument> {
+    /// The instrument that the effects on a step work on, with the shape and harmonic that it has by
+    /// then. That's the phrase's, or what uses the table, if that's all the same sound.
+    pub(crate) fn fx_instrument(&self, project: &Project, row: usize) -> Option<Instrument> {
         if self.screen != Screen::Table {
             let id = self.resolve_phrase_instrument(project, self.phrase_id, row)?;
-            return Some(&project.instruments[id as usize]);
+            let rows = &project.phrases[self.phrase_id as usize].rows[..=row];
+            // A new note goes back to the instrument's own. One that slides or stops doesn't
+            let starts = |r: &PhraseRow| {
+                r.note != EMPTY_U8 && r.note != NOTE_OFF && r.fx.iter().all(|f| f.cmd != FxCmd::Prt)
+            };
+            let note = rows.iter().rposition(starts).unwrap_or(0);
+            return Some(with_fx(&project.instruments[id as usize], rows[note..].iter().flat_map(|r| &r.fx)));
         }
+        let rows = &project.tables[self.table_id as usize].rows[..=row];
         let mut users = project
             .instruments
             .iter()
-            .filter(|i| i.kind != InstrumentKind::None && i.default_table == self.table_id);
+            .filter(|i| i.kind != InstrumentKind::None && i.default_table == self.table_id)
+            .map(|i| with_fx(i, rows.iter().flat_map(|r| &r.fx)));
         let first = users.next()?;
-        users.all(|i| (i.kind, i.shape) == (first.kind, first.shape)).then_some(first)
+        // SPEECH has other words for each bank
+        let bank = |i: &Instrument| {
+            (i.kind == InstrumentKind::Macrosynth && i.shape == 0x36).then(|| speech_bank(i.harmonic))
+        };
+        let same = |i: Instrument| (i.kind, i.shape, bank(&i)) == (first.kind, first.shape, bank(&first));
+        users.all(same).then_some(first)
     }
 
     pub(crate) fn resolve_phrase_instrument(
@@ -1775,7 +1802,7 @@ impl UiState {
                 }
             }
             Screen::Phrase => {
-                let inst = self.fx_instrument(project, self.phrase_row).cloned();
+                let inst = self.fx_instrument(project, self.phrase_row);
                 let row = &mut project.phrases[self.phrase_id as usize].rows[self.phrase_row];
                 match self.phrase_col {
                     0 => {
@@ -1918,7 +1945,7 @@ impl UiState {
                 };
             }
             Screen::Table => {
-                let inst = self.fx_instrument(project, self.table_row).cloned();
+                let inst = self.fx_instrument(project, self.table_row);
                 let row = &mut project.tables[self.table_id as usize].rows[self.table_row];
                 match self.table_col {
                     0 => {

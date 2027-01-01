@@ -83,10 +83,10 @@ fn each_step_sounds_different_and_skips_only_repeats() {
                     for (i, pair) in heard.windows(2).enumerate() {
                         assert!(close || pair[0] != pair[1], "{name}: {:02X} and {:02X} match", up[i], up[i + 1]);
                     }
-                    // The chords and intervals with a slide between them pass over it
-                    let slides = inst.kind == InstrumentKind::Macrosynth && matches!(inst.shape, 0x09..=0x0C | 0x28);
+                    // A slide between two chords ends 1/128 of a semitone away
+                    let slides = inst.kind == InstrumentKind::Macrosynth && inst.shape == 0x28;
                     for (&(from, to), heard) in runs(inst, *control).unwrap().iter().zip(&heard) {
-                        for v in [from, to] {
+                        for v in from..=to {
                             assert!(slides || &render(&with(inst, *control, v)) == heard, "{name}: {v:02X} differs");
                         }
                     }

@@ -7,6 +7,8 @@ use domtracker_dsp::chip::{chip_params, CHIP_SHAPES};
 use domtracker_dsp::rings::RINGS_MODELS;
 use domtracker_dsp::voice::Voice;
 use domtracker_dsp::wavsynth::WAVSYNTH_SHAPES;
+use domtracker_dsp::choices::Control;
+use mutable_sys::plaits::{speech_bank, speech_method, speech_word, speech_words};
 use mutable_sys::{plaits_model, MACRO_NAMES};
 
 use crate::framebuffer::{Framebuffer, Theme, FB_W};
@@ -131,6 +133,91 @@ fn spec(kind: InstrumentKind, shape: u8) -> Spec {
     Spec { method, controls: all }
 }
 
+/// What each control does, in few enough letters for the box on INST. Empty is no effect.
+fn short(inst: &Instrument) -> &'static [&'static str] {
+    let shape = inst.shape;
+    match inst.kind {
+        InstrumentKind::Macrosynth => match shape {
+            0x00 => &["NOTCH WIDTH", "NOTCH DEPTH"],
+            0x01 => &["WAVEFORM", "OVERDRIVE"],
+            0x02 => &["PULSE WIDTH", "SAW > SQUARE"],
+            0x03 => &["FOLD GAIN", "SINE > TRIANGLE"],
+            0x04 => &["HARMONIC COUNT", "OSC 2 DETUNE"],
+            0x05 => &["PULSE WIDTH", "SUB -2 > -1 OCT"],
+            0x06 => &["SAW PHASE", "SUB -2 > -1 OCT"],
+            0x07 | 0x08 => &["OSC 2 PITCH", "OSC 1 > OSC 2"],
+            0x09..=0x0C => &["OSC 2 PITCH", "OSC 3 PITCH"],
+            0x0D => &["SINE 2 PITCH", "SINE 3 PITCH"],
+            0x0E => &["DETUNE", "HIGHPASS CUTOFF"],
+            0x0F => &["COMB PITCH", "COMB FEEDBACK"],
+            0x10 => &["SAMPLE RATE", "BIT MASK"],
+            0x11..=0x14 => &["CUTOFF", "WAVEFORM"],
+            0x15 => &["FORMANT 1 PITCH", "FORMANT 2 PITCH"],
+            0x16 => &["VOWEL", "FORMANT SHIFT"],
+            0x17 => &["VOWEL", "VOICE TYPE"],
+            0x18 => &["PEAK 1 HARMONIC", "PEAK 2 LEVEL"],
+            0x19..=0x1B => &["FM INDEX", "FM RATIO"],
+            0x1C => &["DECAY TIME", "BURST LENGTH"],
+            0x1D => &["BOW FRICTION", "BOW POSITION"],
+            0x1E => &["BREATH NOISE", "LOWPASS CUTOFF"],
+            0x1F => &["BREATH NOISE", "JET DELAY"],
+            0x20 => &["DECAY TIME", "PARTIAL SPREAD"],
+            0x21 => &["DECAY TIME", "NOISE LOWPASS"],
+            0x22 => &["DECAY TIME", "LOWPASS CUTOFF"],
+            0x23 => &["FILTER CUTOFF", "SQUARES > NOISE"],
+            0x24 => &["RESONATOR 1 > 2", "NOISE, 80+ DECAY"],
+            0x25 => &["TABLE POSITION", "TABLE"],
+            0x26 => &["GRID ROW", "GRID COLUMN"],
+            0x27 => &["LINE POSITION", "INTERPOLATION"],
+            0x28 => &["WAVE", "CHORD"],
+            0x29 => &["RESONANCE", "LP > BP > HP"],
+            0x2A => &["RESONANCE", "RESONATOR 2 PITCH"],
+            0x2B => &["REPEAT RATE", "LEVEL COUNT"],
+            0x2C => &["GRAIN LENGTH", "RANDOM PITCH"],
+            0x2D => &["IMPULSE RATE", "RANDOM PITCH"],
+            0x2E => &["SYMBOL RATE", "DATA BYTE"],
+            0x2F => &["DOT LENGTH", "NOISE, DISTORTION"],
+            0x30..=0x32 => &["MODULATOR LEVEL", "ENVELOPE TIME", "PATCH"],
+            0x33 => &["INVERSION", "ORGAN > WAVETABLE", "CHORD"],
+            0x34 => &["LOWPASS, ENSEMBLE", "OCTAVE MIX", "CHORD"],
+            0x35 => &["INVERSION", "SYNC RATIO", "CHORD"],
+            0x36 if speech_bank(inst.harmonic).is_some() => &["FORMANT SHIFT", "WORD", "WORD BANK"],
+            0x36 => &["FORMANT SHIFT", "PHONEME", "METHOD, WORD BANK"],
+            0x37 => &["PEAK CENTER", "PEAK SLOPE", "RIPPLES"],
+            0x38 => &["FORMANT 1 PITCH", "GRAIN WAVEFORM", "FORMANT 2 PITCH"],
+            0x39 => &["PATH RADIUS", "PATH OFFSET", "FUNCTION"],
+            0x3A => &["TONE", "DECAY TIME", "FM, 80+ OVERDRIVE"],
+            0x3B => &["MODE BALANCE", "DECAY TIME", "MODES > NOISE"],
+            _ => &["CUTOFF", "DECAY TIME", "SQUARES > NOISE"],
+        },
+        InstrumentKind::Rings => match shape % 3 {
+            0 => &["MODE SPACING", "HIGH MODES", "DECAY TIME", "STRIKE POSITION"],
+            1 => &["DISPERSION", "LOOP LOWPASS", "DECAY TIME", "PLUCK POSITION"],
+            _ => &["STRING TUNING", "LOOP LOWPASS", "DECAY TIME", "PLUCK POSITION"],
+        },
+        InstrumentKind::Wavsynth => match shape % 8 {
+            0 => &["PULSE WIDTH", ""],
+            1 => &["", "SUB LEVEL, -1 OCT"],
+            2 => &["FOLD GAIN", ""],
+            3 => &["FM INDEX", "FM RATIO"],
+            4 => &["", "NOISE CLOCK"],
+            5 => &["DETUNE", ""],
+            6 => &["SINE 2 RATIO", "RING-MOD MIX"],
+            _ => &["FOLD GAIN", "TANH LEVEL"],
+        },
+        InstrumentKind::Analog => &["PULSE WIDTH", "SUB LEVEL, -1 OCT", "OSC 1 FM DEPTH", "OSC 2 FM DEPTH"],
+        InstrumentKind::Chiptune => match shape % 8 {
+            0 | 3 => &["PULSE WIDTH", "PITCH SWEEP"],
+            1 => &["WAVE, 32 STEPS", "VOLUME SHIFT"],
+            2 | 5 => &["NOISE LFSR LENGTH"],
+            4 => &[],
+            6 => &["1-BIT SAMPLE"],
+            _ => &["SAW STEP SIZE"],
+        },
+        _ => &[],
+    }
+}
+
 const TRIPLE: &[&str] = &["OSC 2 PITCH -24 TO +24 ST", "OSC 3 PITCH -24 TO +24 ST"];
 const FM: &[&str] = &["FM INDEX", "MODULATOR RATIO 1/8-X8, STEPPED"];
 
@@ -144,11 +231,27 @@ pub(crate) fn names(kind: InstrumentKind) -> &'static [&'static str] {
     }
 }
 
+/// The name of what a control's value chooses: an FM patch, a chord, a word, or its bank or voice.
+pub(crate) fn choice_name(inst: &Instrument, control: Control, v: u8) -> Option<&'static str> {
+    if inst.kind != InstrumentKind::Macrosynth {
+        return None;
+    }
+    match (inst.shape, control) {
+        (0x36, Control::Harmonic) => Some(speech_bank(v).map_or(speech_method(v), |(_, name)| name)),
+        (0x36, Control::Color) => speech_words(inst.harmonic).map(|words| words[speech_word(v, words.len())]),
+        (shape, Control::Harmonic) => plaits_model(shape)?.choice(v),
+        _ => None,
+    }
+}
+
 /// The name of each control, and its value.
 fn controls(inst: &Instrument) -> Vec<(&'static str, u8)> {
     match inst.kind {
         InstrumentKind::Rings => {
             vec![("STRUCT", inst.timbre), ("BRIGHT", inst.color), ("DAMP", inst.damp), ("POSITN", inst.position)]
+        }
+        InstrumentKind::Analog => {
+            vec![("WIDTH", inst.timbre), ("SUB", inst.color), ("FM 2>1", inst.fm[0]), ("FM 3>2", inst.fm[1])]
         }
         InstrumentKind::Chiptune => {
             let params = chip_params(inst.shape, inst.timbre, inst.color);
@@ -341,6 +444,29 @@ impl UiState {
         UiAction::Audition { track: self.song_track, instrument: self.inst_id, note: self.last_note, jump: None }
     }
 
+    /// The sound's own controls in the box on INST: each one's row and level, and below that what it
+    /// does to this shape. Ends by y = 180, and returns where it starts.
+    pub(crate) fn draw_own_controls(&self, fb: &mut Framebuffer, inst: &Instrument, x: usize, t: &Theme) -> usize {
+        let controls = controls(inst);
+        // Two start where three would, so that the envelope stays put from model to model
+        let (top, apart) = if controls.len() > 3 { (109, 18) } else { (122, 20) };
+        let cols = [t.accent, t.cyan, t.green, t.pink];
+        if controls.is_empty() {
+            fb.draw_str_px(x, top, "NO CONTROLS", t.faint, None);
+        }
+        for (i, ((row, val), does)) in controls.iter().zip(short(inst)).enumerate() {
+            let y = top + i * apart;
+            fb.draw_str_px(x, y, row, t.dim, None);
+            if does.is_empty() {
+                fb.draw_str_px(x, y + 9, "NO EFFECT", t.faint, None);
+            } else {
+                fb.draw_blocks(x + 54, y + 1, 8, *val as f32 / 255.0, 5, 5, cols[i], t.border);
+                fb.draw_str_px(x, y + 9, does, t.fg, None);
+            }
+        }
+        top
+    }
+
     pub(crate) fn render_shape_picker(&self, fb: &mut Framebuffer, project: &Project, t: &Theme) {
         const X: usize = 6;
         const W: usize = FB_W - 12;
@@ -399,10 +525,9 @@ impl UiState {
             let y = 69 + i * apart;
             fb.draw_str_px(x, y, name, t.cyan, None);
             fb.draw_str_px(x + 54, y, &format!("{val:02X}"), t.accent, None);
-            if *name == "HARMONIC" {
-                if let Some(choice) = plaits_model(inst.shape).and_then(|m| m.choice(*val)) {
-                    fb.draw_str_px(x + 72, y, choice, t.accent, None);
-                }
+            let control = [Control::Timbre, Control::Color, Control::Harmonic].get(i);
+            if let Some(choice) = control.and_then(|&c| choice_name(inst, c, *val)) {
+                fb.draw_str_px(x + 72, y, choice, t.accent, None);
             }
             let (about, col) = match spec.controls[i] {
                 "" => ("NO EFFECT", t.faint),
@@ -465,6 +590,25 @@ mod tests {
                 assert!(spec.controls[n..].iter().all(|c| c.is_empty()), "{name} has too many");
                 if matches!(kind, InstrumentKind::Macrosynth | InstrumentKind::Rings) {
                     assert!(spec.controls[..n].iter().all(|c| !c.is_empty()), "{name} has too few");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_box_on_inst_names_every_control() {
+        for kind in KINDS.into_iter().chain([InstrumentKind::Analog]) {
+            for shape in 0..names(kind).len().max(1) as u8 {
+                let inst = Instrument { kind, shape, ..Default::default() };
+                let short = short(&inst);
+                let name = format!("{} {shape:02X}", kind.name());
+                assert_eq!(short.len(), controls(&inst).len(), "{name}");
+                assert!(short.iter().all(|s| s.len() <= 17), "{name}: {short:?}");
+                if kind != InstrumentKind::Analog {
+                    // The menu agrees about what has no effect
+                    for (a, b) in short.iter().zip(spec(kind, shape).controls) {
+                        assert_eq!(a.is_empty(), b.is_empty(), "{name}");
+                    }
                 }
             }
         }

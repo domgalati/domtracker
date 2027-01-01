@@ -18,6 +18,9 @@ use crate::edit::{ConfirmKind, CONFIRM_HOLD_MS};
 use crate::framebuffer::{Color, Framebuffer, Theme, FB_H, FB_W};
 use crate::oscs::osc_summary;
 use crate::loops::loops;
+use crate::shapes::choice_name;
+use crate::state::fx_control;
+use domtracker_dsp::choices::Control;
 use crate::state::{BrowserMode, InstPage, ProjectSubView, RenderMode, Screen, UiState};
 
 /// The meter beside a setting.
@@ -122,8 +125,7 @@ fn fx_value(cmd: FxCmd, val: u8, inst: Option<&Instrument>) -> Option<String> {
     let inst = inst?;
     match (cmd, inst.kind) {
         (FxCmd::Shp, InstrumentKind::Analog) => Some(OscWave::from_index(val).name().into()),
-        (FxCmd::Hrm, InstrumentKind::Macrosynth) => plaits_model(inst.shape)?.choice(val).map(Into::into),
-        _ => None,
+        _ => choice_name(inst, fx_control(cmd)?, val).map(Into::into),
     }
 }
 
@@ -980,8 +982,7 @@ impl UiState {
         fb.fill_rect(230, 128, 78, 1, t.border);
         if self.phrase_col >= 3 {
             let fx = ph.rows[self.phrase_row].fx[(self.phrase_col - 3) / 2];
-            let inst = self.resolve_phrase_instrument(project, self.phrase_id, self.phrase_row);
-            self.draw_fx_card(fb, fx, inst.map(|id| &project.instruments[id as usize]), 230, 134, t);
+            self.draw_fx_card(fb, fx, self.fx_instrument(project, self.phrase_row).as_ref(), 230, 134, t);
         } else {
             // Where this phrase sits in the song, and how to move from here
             let pos = format!("T{} CH{:02X}:{:X}", self.song_track + 1, self.chain_id, self.chain_row);
@@ -1100,15 +1101,14 @@ impl UiState {
                 rows.push(("POSITN", format!("{:02X}", inst.position)));
             } else {
                 rows.push(("TIMBRE", format!("{:02X}", inst.timbre)));
-                rows.push(("COLOR", format!("{:02X}", inst.color)));
+                let named = |control, v: u8| match choice_name(inst, control, v) {
+                    Some(name) => format!("{v:02X} {name}"),
+                    None => format!("{v:02X}"),
+                };
+                rows.push(("COLOR", named(Control::Color, inst.color)));
                 if inst.kind == InstrumentKind::Macrosynth {
-                    rows.push(("HARMONIC", match plaits_model(inst.shape) {
-                        Some(m) => match m.choice(inst.harmonic) {
-                            Some(name) => format!("{:02X} {name}", inst.harmonic),
-                            None => format!("{:02X}", inst.harmonic),
-                        },
-                        None => "--".to_string(),
-                    }));
+                    let harmonic = plaits_model(inst.shape).map(|_| named(Control::Harmonic, inst.harmonic));
+                    rows.push(("HARMONIC", harmonic.unwrap_or("--".into())));
                 }
             }
             rows.push(("TRANSPOS", format!("{:+03}", inst.transpose)));
@@ -1159,9 +1159,11 @@ impl UiState {
             let is_cur = i == self.inst_row;
             let bar = match *label {
                 "TIMBRE" | "WIDTH" | "STRUCT" => Bar::Level(inst.timbre),
+                // A word, chord or patch has its name there instead
+                "COLOR" if choice_name(inst, Control::Color, inst.color).is_some() => Bar::None,
                 "COLOR" | "SUB" | "BRIGHT" => Bar::Level(inst.color),
-                // A chord or patch has its name there instead
-                "HARMONIC" if plaits_model(inst.shape).is_some_and(|m| m.choice(0).is_none()) => {
+                "HARMONIC" if choice_name(inst, Control::Harmonic, inst.harmonic).is_some() => Bar::None,
+                "HARMONIC" if plaits_model(inst.shape).is_some() => {
                     Bar::Level(inst.harmonic)
                 }
                 "DAMP" => Bar::Level(inst.damp),
@@ -1221,43 +1223,27 @@ impl UiState {
                 fb.draw_str_px(205, 148, "ENVELOPE", t.dim, None);
                 self.draw_env_curve(fb, inst.env(), 205, 158, 102, 38, t);
             }
-            InstrumentKind::Macrosynth | InstrumentKind::Wavsynth | InstrumentKind::Analog | InstrumentKind::Rings => {
+            InstrumentKind::Macrosynth
+            | InstrumentKind::Wavsynth
+            | InstrumentKind::Analog
+            | InstrumentKind::Rings
+            | InstrumentKind::Chiptune => {
                 let shape = inst.shape as usize;
-                let (hdr, sh, params) = match inst.kind {
+                let (hdr, sh) = match inst.kind {
                     InstrumentKind::Macrosynth => {
-                        ("BRAIDS+PLAITS", MACRO_NAMES[shape % MACRO_NAMES.len()].to_string(), ["TIMBRE", "COLOR"])
+                        ("BRAIDS+PLAITS", MACRO_NAMES[shape % MACRO_NAMES.len()].to_string())
                     }
-                    InstrumentKind::Analog => ("ANALOG", osc_summary(&inst.oscs), ["WIDTH", "SUB"]),
-                    InstrumentKind::Rings => {
-                        ("RINGS", RINGS_MODELS[shape % RINGS_MODELS.len()].to_string(), ["STRUCT", "BRIGHT"])
-                    }
-                    _ => ("WAVSYNTH", WAVSYNTH_SHAPES[shape % WAVSYNTH_SHAPES.len()].to_string(), ["TIMBRE", "COLOR"]),
+                    InstrumentKind::Analog => ("ANALOG", osc_summary(&inst.oscs)),
+                    InstrumentKind::Rings => ("RINGS", RINGS_MODELS[shape % RINGS_MODELS.len()].to_string()),
+                    InstrumentKind::Chiptune => ("CHIPTUNE", CHIP_SHAPES[shape % CHIP_SHAPES.len()].to_string()),
+                    _ => ("WAVSYNTH", WAVSYNTH_SHAPES[shape % WAVSYNTH_SHAPES.len()].to_string()),
                 };
                 fb.draw_str_px(205, 31, hdr, t.cyan, None);
                 fb.fill_rect(205, 41, 102, 1, t.border);
                 fb.draw_str_px(205, 47, &sh, t.accent, None);
                 fb.draw_str_px(205, 62, "ENVELOPE", t.dim, None);
-                self.draw_env_curve(fb, inst.env(), 205, 72, 102, 42, t);
-
-                fb.draw_str_px(205, 122, params[0], t.dim, None);
-                fb.draw_blocks(205, 131, 16, inst.timbre as f32 / 255.0, 5, 5, t.accent, t.border);
-                fb.draw_str_px(205, 142, params[1], t.dim, None);
-                fb.draw_blocks(205, 151, 16, inst.color as f32 / 255.0, 5, 5, t.cyan, t.border);
-                fb.draw_str_px(205, 162, "CUTOFF", t.dim, None);
-                fb.draw_blocks(205, 171, 16, inst.cutoff as f32 / 255.0, 5, 5, t.green, t.border);
-                fb.draw_str_px(205, 184, &self.hint("{A}:AUDITION"), t.dim, None);
-            }
-            InstrumentKind::Chiptune => {
-                let sh = inst.shape as usize % CHIP_SHAPES.len();
-                fb.draw_str_px(205, 31, "CHIPTUNE", t.cyan, None);
-                fb.fill_rect(205, 41, 102, 1, t.border);
-                // Every channel at a glance, the selected one highlighted
-                for (i, name) in CHIP_SHAPES.iter().enumerate() {
-                    let fg = if i == sh { t.accent } else { t.dim };
-                    fb.draw_str_px(205, 47 + i * 10, &format!("{i:02X} {name}"), fg, None);
-                }
-                fb.draw_str_px(205, 134, "ENVELOPE", t.dim, None);
-                self.draw_env_curve(fb, inst.env(), 205, 144, 102, 34, t);
+                let top = self.draw_own_controls(fb, inst, 205, t);
+                self.draw_env_curve(fb, inst.env(), 205, 72, 102, top - 6 - 72, t);
                 fb.draw_str_px(205, 184, &self.hint("{A}:AUDITION"), t.dim, None);
             }
             InstrumentKind::None => {
@@ -1326,7 +1312,7 @@ impl UiState {
         fb.fill_rect(230, 114, 78, 1, t.border);
         if self.table_col >= 2 {
             let fx = tbl.rows[self.table_row].fx[(self.table_col - 2) / 2];
-            self.draw_fx_card(fb, fx, self.fx_instrument(project, self.table_row), 230, 121, t);
+            self.draw_fx_card(fb, fx, self.fx_instrument(project, self.table_row).as_ref(), 230, 121, t);
         } else {
             fb.draw_str_px(230, 121, "SET THE TABLE", t.dim, None);
             fb.draw_str_px(230, 131, "ROW ON THE", t.dim, None);

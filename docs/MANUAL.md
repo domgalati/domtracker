@@ -267,6 +267,8 @@ Every kind of instrument has these:
 
 The synths also have a sound to choose (`SHAPE`, `MODEL`, `WAVE` or `CHANNEL`), two controls or more for shaping it, and `TRANSPOS`, which shifts the instrument by up to 48 semitones either way.
 
+The box on the right of `INST` says what each of these controls does to the current shape. `TIMBRE` is the `NOTCH WIDTH` of `CSAW`, for example, and the `MODULATOR LEVEL` of `FM KEYS`.
+
 Some controls choose from a list, such as the 32 patches of `FM KEYS`, the chords of `CHORD` or the duty of a pulse channel. Several values in a row then sound the same, so `Edit + Left/Right` goes straight to the next choice, and `Edit + Up/Down` moves by at least 4. `TMB`, `CLR` and `HRM` do the same in phrases, and in a table when every instrument that uses it has the same shape.
 
 <p align="center">
@@ -313,7 +315,7 @@ Every instrument has two modulators, on a second page of `INST`. Press `Down` pa
 | `33 CHORD` | The chord | Which notes are on top | The waveform |
 | `34 STRINGS` | The chord | Filter and chorus | The waveform |
 | `35 CHIP` | The chord | Which notes are on top | The pulse shape |
-| `36 SPEECH` | The kind of voice. From about `70`, whole words | The size of the mouth | The vowel, or the word |
+| `36 SPEECH` | The speech method. From `72`, one of five banks of words | Formant shift | The phoneme, or the word |
 | `37 ADDITIV` | Number of peaks in the harmonics | Which harmonics are loudest | How narrow the peaks are |
 | `38 GRAINS` | The gap between its two vowel-like tones | How high those tones are | Their shape |
 | `39 TERRAIN` | The landscape its wave is read from | How far it travels | Where it travels |
@@ -334,7 +336,17 @@ Every instrument has two modulators, on a second page of `INST`. Press `Down` pa
 
 * **Pads and long notes:** the volume envelope starts out short. For `STRINGS`, `FM PADS` or a long word, turn `SUSTAIN` up to `FF` and add some `RELEASE`.
 * **Play a progression:** put `HRM` on the same step as each note. A chord can also change while it's playing, but an FM patch only changes with a new note or `TRG`.
-* **Talking:** use `SPEECH` with `HARMONIC` at `90` and `SUSTAIN` at `FF`, and change `CLR` on each note for a different word.
+* **Talking:** use `SPEECH` with `HARMONIC` at `72` or more and `SUSTAIN` at `FF`, and change `CLR` on each note for a different word. `INST` and the step's effect panel name the word. Below `72`, `COLOR` blends from vowel to vowel. `HARMONIC` blends from filtered formants (`FORMANT`) at `00` to `SAM` at `2A` and `LPC` at `55`, and shows which. From `2B`, each note starts with a consonant that depends on `COLOR`, `TIMBRE` and the pitch.
+
+These are the banks of words in `SPEECH`, and the lowest `HARMONIC` for each:
+
+| `HRM` | Bank | Words |
+| --- | --- | --- |
+| `72` | `COLORS` | 7, `RED` to `VIOLET` |
+| `8C` | `NUMBERS` | 11, `ZERO` to `TEN` |
+| `A5` | `LETTERS` | 26, `A` to `Z` |
+| `BF` | `NATO` | 26, `ALPHA` to `ZULU` |
+| `D9` | `SYNTH` | 22, `ANALOG` to `WAVEFORM` |
 
 ### RINGS: bells and plucked strings
 <p align="center">

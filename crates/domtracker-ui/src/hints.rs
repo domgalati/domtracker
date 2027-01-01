@@ -159,7 +159,7 @@ impl UiState {
                 3 | 5 | 7 => "{D}:EFFECT",
                 col @ (4 | 6 | 8) => {
                     let row = &project.phrases[self.phrase_id as usize].rows[self.phrase_row];
-                    by_fx(row.fx[(col - 3) / 2].cmd, self.fx_instrument(project, self.phrase_row))
+                    by_fx(row.fx[(col - 3) / 2].cmd, self.fx_instrument(project, self.phrase_row).as_ref())
                 }
                 _ => BY_16,
             }),
@@ -168,7 +168,7 @@ impl UiState {
                 2 | 4 | 6 => "{D}:EFFECT",
                 col @ (3 | 5 | 7) => {
                     let row = &project.tables[self.table_id as usize].rows[self.table_row];
-                    by_fx(row.fx[(col - 2) / 2].cmd, self.fx_instrument(project, self.table_row))
+                    by_fx(row.fx[(col - 2) / 2].cmd, self.fx_instrument(project, self.table_row).as_ref())
                 }
                 _ => BY_16,
             }),

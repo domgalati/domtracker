@@ -74,6 +74,60 @@ const PATCHES: [[&str; 32]; 3] = [
 
 const CHORDS: [&str; 11] = ["OCTAVE", "FIFTH", "SUS4", "MINOR", "MIN 7", "MIN 9", "MIN 11", "6/9", "MAJ 9", "MAJ 7", "MAJOR"];
 
+/// The words in each bank of SPEECH, as Plaits names them, and what to call the bank.
+const WORDS: [(&str, &[&str]); 5] = [
+    ("COLORS", &[
+        "RED", "ORANGE", "YELLOW", "GREEN", "BLUE", "INDIGO", "VIOLET",
+    ]),
+    ("NUMBERS", &[
+        "ZERO", "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE", "TEN",
+    ]),
+    ("LETTERS", &[
+        "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S",
+        "T", "U", "V", "W", "X", "Y", "Z",
+    ]),
+    ("NATO", &[
+        "ALPHA", "BRAVO", "CHARLIE", "DELTA", "ECHO", "FOXTROT", "GOLF", "HOTEL", "INDIA", "JULIET",
+        "KILO", "LIMA", "MIKE", "NOVEMBER", "OSCAR", "PAPA", "QUEBEC", "ROMEO", "SIERRA", "TANGO",
+        "UNIFORM", "VICTOR", "WHISKEY", "XRAY", "YANKEE", "ZULU",
+    ]),
+    ("SYNTH", &[
+        "ANALOG", "CIRCUIT", "CLOCK", "CONTROL", "DIGITAL", "ELECTRONIC", "FILTER", "FREQUENCY",
+        "GENERATOR", "INSTRUMENT", "KNOB", "MACHINE", "MODULAR", "MODULATOR", "OPERATOR", "OSCILLATOR",
+        "PATCH", "SEQUENCER", "SYNTHESIZER", "VCA", "VOLTAGE", "WAVEFORM",
+    ]),
+];
+
+/// Where each bank of words starts. Below the first are phonemes.
+const WORDS_FROM: [u8; 5] = [114, 140, 165, 191, 217];
+
+/// The bank of words that `harmonics` chooses for SPEECH, from 0 to 255, and its name.
+pub fn speech_bank(harmonics: u8) -> Option<(usize, &'static str)> {
+    let bank = WORDS_FROM.iter().rposition(|&from| harmonics >= from)?;
+    Some((bank, WORDS[bank].0))
+}
+
+/// The synthesis method that `harmonics` chooses for SPEECH below the words, or the two it blends.
+pub fn speech_method(harmonics: u8) -> &'static str {
+    match harmonics {
+        0 => "FORMANT",
+        1..=0x29 => "FORMANT>SAM",
+        0x2A => "SAM",
+        0x2B..=0x54 => "SAM>LPC",
+        _ => "LPC",
+    }
+}
+
+/// The words that `harmonics` gives SPEECH to choose from with `morph`.
+pub fn speech_words(harmonics: u8) -> Option<&'static [&'static str]> {
+    speech_bank(harmonics).map(|(bank, _)| WORDS[bank].1)
+}
+
+/// The number of the word that `morph` chooses out of `count`, from 0 to 255.
+pub fn speech_word(morph: u8, count: usize) -> usize {
+    (morph as usize * count / 255).min(count - 1)
+}
+
 impl Model {
     /// What `harmonics` chooses between, for the models where it picks one of a list.
     fn choices(self) -> Option<&'static [&'static str]> {

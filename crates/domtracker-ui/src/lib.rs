@@ -1302,6 +1302,7 @@ mod tests {
 
     #[test]
     fn values_that_sound_the_same_are_skipped() {
+        use domtracker_dsp::choices::Control;
         use domtracker_core::fx::{FxCmd, FxSlot};
         use domtracker_core::model::Instrument;
         let mut p = create_demo_project(44100);
@@ -1317,14 +1318,33 @@ mod tests {
 
         // In a phrase, by the step's instrument
         let row = &mut p.phrases[0x50].rows[0];
-        (row.instrument, row.fx[0], row.fx[1]) = (9, FxSlot::new(FxCmd::Hrm, 0), FxSlot::new(FxCmd::Shp, 0x3C));
+        (row.instrument, row.fx[0]) = (9, FxSlot::new(FxCmd::Hrm, 0));
         let mut ui = UiState { screen: Screen::Phrase, phrase_id: 0x50, phrase_col: 4, ..Default::default() };
         tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
         assert_eq!(patch(p.phrases[0x50].rows[0].fx[0].val), "FENDER 1");
+        // SPEECH goes from word to word of the bank that HRM chooses on the same step
+        let speech = p.phrases[0x50].rows[0].clone();
+        p.instruments[9].shape = 0x36;
+        p.phrases[0x50].rows[0].fx = [FxSlot::new(FxCmd::Hrm, 0xB2), FxSlot::new(FxCmd::Clr, 0), FxSlot::EMPTY];
+        ui.phrase_col = 6;
+        let mut heard = vec![];
+        for _ in 0..26 {
+            let inst = ui.fx_instrument(&p, 0).unwrap();
+            heard.push(crate::shapes::choice_name(&inst, Control::Color, p.phrases[0x50].rows[0].fx[1].val).unwrap());
+            tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
+        }
+        assert_eq!(heard.concat(), "ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+        let voice = |v| crate::shapes::choice_name(&p.instruments[9], Control::Harmonic, v).unwrap();
+        assert_eq!([0x00, 0x15, 0x2A, 0x40, 0x55, 0x71, 0x72].map(voice),
+            ["FORMANT", "FORMANT>SAM", "SAM", "SAM>LPC", "LPC", "LPC", "COLORS"]);
+        p.phrases[0x50].rows[0] = speech;
+        p.instruments[9].shape = 0x31;
         // There's no shape after the last
+        p.phrases[0x50].rows[0].fx[1] = FxSlot::new(FxCmd::Shp, 0x3C);
         ui.phrase_col = 6;
         tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
         assert_eq!(p.phrases[0x50].rows[0].fx[1].val, 0x3C);
+        p.phrases[0x50].rows[0].fx[1] = FxSlot::EMPTY;
 
         // On a block of them
         ui.phrase_col = 4;
@@ -1347,6 +1367,39 @@ mod tests {
         let fine = FxSlot::new(FxCmd::Fn2, 0xFF);
         assert_eq!(crate::state::step_fx(fine, None, true, false), 0x80 + 50);
         assert_eq!(crate::state::step_fx(fine, None, false, false), 0x80 + 49);
+    }
+
+    #[test]
+    fn steps_go_by_the_shape_and_harmonic_that_still_hold() {
+        use domtracker_core::fx::{FxCmd, FxSlot};
+        use domtracker_core::model::{Instrument, EMPTY_U8, NOTE_OFF};
+        let mut p = create_demo_project(44100);
+        let base = Instrument { kind: InstrumentKind::Macrosynth, shape: 0x36, harmonic: 0x80, ..Default::default() };
+        p.instruments[9] = base.clone();
+        let ui = UiState { screen: Screen::Phrase, phrase_id: 0x50, ..Default::default() };
+        let rows = &mut p.phrases[0x50].rows;
+        (rows[0].note, rows[0].instrument) = (60, 9);
+        rows[0].fx[0] = FxSlot::new(FxCmd::Hrm, 0xB2);
+        let harmonic = |p: &_, row| ui.fx_instrument(p, row).unwrap().harmonic;
+        // Until the next note, which has to start afresh
+        for (note, cmd, held) in [
+            (EMPTY_U8, FxCmd::None, true),
+            (NOTE_OFF, FxCmd::None, true),
+            (62, FxCmd::Prt, true),
+            (62, FxCmd::None, false),
+        ] {
+            let row = &mut p.phrases[0x50].rows[2];
+            (row.note, row.fx[0]) = (note, FxSlot::new(cmd, 0));
+            assert_eq!(harmonic(&p, 3), if held { 0xB2 } else { 0x80 }, "{note} {cmd:?}");
+        }
+
+        // A table keeps them too, and two banks of words aren't the same sound
+        p.instruments[9].default_table = 0x60;
+        p.instruments[10] = Instrument { harmonic: 0xB2, default_table: 0x60, ..base };
+        let ui = UiState { screen: Screen::Table, table_id: 0x60, ..Default::default() };
+        assert!(ui.fx_instrument(&p, 3).is_none());
+        p.tables[0x60].rows[0].fx[0] = FxSlot::new(FxCmd::Hrm, 0xFF);
+        assert_eq!(ui.fx_instrument(&p, 3).unwrap().harmonic, 0xFF);
     }
 
     #[test]

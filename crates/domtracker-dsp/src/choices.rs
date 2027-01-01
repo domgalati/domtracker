@@ -3,6 +3,7 @@
 //! Stepping through one goes from sound to sound rather than value to value.
 
 use domtracker_core::model::{Instrument, InstrumentKind};
+use mutable_sys::plaits::{speech_bank, speech_word, speech_words};
 use mutable_sys::plaits_model;
 
 use crate::chip::chip_params;
@@ -21,13 +22,28 @@ const FM_RATIOS: [(u8, u8); 25] = [
     (194, 197), (202, 205), (210, 213), (216, 219), (224, 227), (230, 233), (238, 241), (250, 255),
 ];
 
-/// Where SPEECH goes from its voices to whole words, and how many are in each bank.
-const WORDS_FROM: u8 = 114;
-const WORDS: [usize; 5] = [7, 11, 26, 26, 22];
+/// `v` as Braids gets it.
+fn braids(v: u8) -> usize {
+    (v as f32 / 255.0 * 32767.0) as usize
+}
 
-/// The bank of words at this HARMONIC.
-fn bank(harmonic: u8) -> Option<usize> {
-    [217, 191, 165, 140, WORDS_FROM].iter().position(|&from| harmonic >= from).map(|i| 4 - i)
+/// The intervals of Braids' triple oscillators, in semitones and 128ths of one.
+const INTERVALS: [(i32, i32); 65] = [
+    (-24, 0), (-24, 0), (-24, 4), (-23, 0), (-22, 0), (-21, 0), (-20, 0), (-19, 0), (-18, 0), (-17, -4),
+    (-17, 0), (-16, 0), (-15, 0), (-14, 0), (-13, 0), (-12, -4), (-12, 0), (-11, 0), (-10, 0), (-9, 0),
+    (-8, 0), (-7, -4), (-7, 0), (-6, 0), (-5, 0), (-4, 0), (-3, 0), (-2, 0), (-1, 0), (0, -24), (0, -8),
+    (0, -4), (0, 0), (0, 4), (0, 8), (0, 24), (1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (6, 0), (7, 0), (7, 4),
+    (8, 0), (9, 0), (10, 0), (11, 0), (12, 0), (12, 4), (13, 0), (14, 0), (15, 0), (16, 0), (17, 0), (17, 4),
+    (18, 0), (19, 0), (20, 0), (21, 0), (22, 0), (23, 0), (24, -4), (24, 0), (24, 0),
+];
+
+/// How far `v` tunes one of them from the first, in 128ths of a semitone. It rests on each interval,
+/// then slides to the next.
+fn triple_tuning(v: u8) -> i32 {
+    let p = braids(v);
+    let at = |i: usize| INTERVALS[i].0 * 128 + INTERVALS[i].1;
+    let (from, to) = (at(p >> 9), at(((p >> 8) + 1) >> 1));
+    from + ((to - from) * ((p & 0xFF) << 8) as i32 >> 16)
 }
 
 /// A number for what `v` sounds like, the same for every value that sounds the same and rising with
@@ -41,22 +57,25 @@ fn choice(inst: &Instrument, control: Control, v: u8) -> Option<usize> {
             // The decay, which moves less and less, then holds for good
             (0x20 | 0x21, Control::Timbre) if v >= 250 => Some(128),
             (0x20 | 0x21, Control::Timbre) => Some(127 - ((127 - wide / 2).pow(2) >> 7)),
-            // The tuning of the other two oscillators, which both ends of the table repeat
-            (0x09..=0x0C, Control::Timbre | Control::Color) => Some(((wide + 1) / 4).clamp(1, 63)),
+            // The tuning of the other two oscillators
+            (0x09..=0x0C, Control::Timbre | Control::Color) => Some((triple_tuning(v) + 24 * 128) as usize),
             (0x19..=0x1B, Control::Color) => {
                 Some(FM_RATIOS.iter().find(|r| (r.0..=r.1).contains(&v)).map_or(wide, |r| r.0 as usize))
             }
             (0x1D, Control::Color) => Some(wide / 4),
             (0x1F, Control::Color) => Some(wide / 8),
             (0x25, Control::Color) => Some((wide * 32767 / 255 * 20) >> 15),
-            (0x28, Control::Color) => Some(((wide + 8) / 16).min(15)),
-            (0x2B, Control::Color) => Some((wide / 8).max(1)),
-            (0x36, Control::Color) => {
-                let n = WORDS[bank(inst.harmonic)?];
-                Some((wide * n / 255).min(n - 1))
+            // Rests on each chord, with a short slide to the next. The end of a slide is 1/128 of a
+            // semitone off that chord, so it counts as the same
+            (0x28, Control::Color) => {
+                let p = braids(v);
+                let slide = ((p & 0x7FF) << 5).clamp(30720, 34816) - 30720;
+                Some(((p >> 11 << 12) + slide).min(15 << 12))
             }
-            (0x36, Control::Harmonic) => match bank(v) {
-                Some(bank) => Some(256 + bank),
+            (0x2B, Control::Color) => Some((wide / 8).max(1)),
+            (0x36, Control::Color) => Some(speech_word(v, speech_words(inst.harmonic)?.len())),
+            (0x36, Control::Harmonic) => match speech_bank(v) {
+                Some((bank, _)) => Some(256 + bank),
                 None => Some(wide.min(85)),
             },
             (shape, Control::Harmonic) => of(plaits_model(shape)?.choice_count()?),
