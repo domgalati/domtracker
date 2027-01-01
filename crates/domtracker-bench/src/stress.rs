@@ -185,6 +185,28 @@ pub fn probe_instruments() -> Vec<(String, Instrument)> {
     v
 }
 
+/// The same instrument with its modulators on everything they can move, two at a time, and a filter.
+pub fn moving(inst: &Instrument) -> [Instrument; 4] {
+    use ModDest::*;
+    let pairs = [
+        (ModKind::LfoSine, Pitch, ModKind::LfoTri, Pan, FilterMode::Off),
+        (ModKind::LfoTri, Cutoff, ModKind::Envelope, Res, FilterMode::LowPass24),
+        (ModKind::LfoRampDown, Timbre, ModKind::LfoSine, Color, FilterMode::BandPass),
+        (ModKind::LfoSquare, Volume, ModKind::LfoSine, Cutoff, FilterMode::LpHp),
+    ];
+    pairs.map(|(a, to_a, b, to_b, filter_mode)| Instrument {
+        filter_mode,
+        cutoff: 0x90,
+        resonance: 0x80,
+        reverb_send: 0x60,
+        mods: [
+            Modulator { kind: a, dest: to_a, amount: 70, rate: 0x70, ..Default::default() },
+            Modulator { kind: b, dest: to_b, amount: -50, rate: 0xA0, ..Default::default() },
+        ],
+        ..inst.clone()
+    })
+}
+
 pub fn roller_cmds() -> [FxCmd; 29] {
     [
         Stu, Rpt, Rls, Frz, Rnd, Tps, Tpu, Spn, Hlf, Dbl, Aka, Slk, Pre, Cru, Drv, Jet, Cmb, Rng, Det, Shf,

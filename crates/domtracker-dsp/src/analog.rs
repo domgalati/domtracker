@@ -5,6 +5,7 @@
 
 use domtracker_core::model::{Osc, OscWave};
 
+use crate::math::{exp2, sin_turns, wrap};
 use crate::wavsynth::poly_blep;
 
 #[derive(Debug, Clone)]
@@ -47,7 +48,7 @@ pub fn shape(wave: OscWave, phase: f32, width: f32) -> f32 {
         OscWave::Saw => 2.0 * phase - 1.0,
         OscWave::Pulse if phase < duty(width) => 1.0,
         OscWave::Pulse => -1.0,
-        OscWave::Sine => (phase * std::f32::consts::TAU).sin(),
+        OscWave::Sine => sin_turns(phase as f64) as f32,
         // Any jagged line will do
         OscWave::Noise => ((phase * 997.0).sin() * 4375.8).fract(),
     }
@@ -105,7 +106,7 @@ impl AnalogOscs {
         sample_rate: f32,
     ) -> f32 {
         if self.note.0 != midi {
-            let hz = 440.0 * 2.0f32.powf((midi - 69.0) / 12.0);
+            let hz = (440.0 * exp2(((midi - 69.0) / 12.0) as f64)) as f32;
             self.note = (midi, hz / sample_rate);
         }
         let mut sum = 0.0;
@@ -120,7 +121,7 @@ impl AnalogOscs {
             };
             let dt = (self.note.1 * ratio).clamp(0.00001, 0.45);
             if i == 0 {
-                self.sub = (self.sub + dt * 0.5) % 1.0;
+                self.sub = wrap(self.sub + dt * 0.5);
                 if sub > 0.0 {
                     sum += sub * square(self.sub, dt * 0.5, 0.5);
                 }
@@ -138,7 +139,7 @@ impl AnalogOscs {
                 }
                 step += moved;
             }
-            let phase = if step == dt { (self.phase[i] + dt) % 1.0 } else { (self.phase[i] + step).rem_euclid(1.0) };
+            let phase = if step == dt { wrap(self.phase[i] + dt) } else { (self.phase[i] + step).rem_euclid(1.0) };
             self.phase[i] = phase;
             if levels[i] == 0.0 && !(i > 0 && fm[i - 1] > 0.0) {
                 continue;
@@ -157,7 +158,7 @@ impl AnalogOscs {
                 }
             };
             self.last[i].0 = v;
-            sum += v * levels[i] / 255.0;
+            sum += v * levels[i] * (1.0 / 255.0);
         }
         sum * 0.42
     }
@@ -167,7 +168,7 @@ impl AnalogOscs {
 #[inline]
 fn square(phase: f32, dt: f32, duty: f32) -> f32 {
     let v = if phase < duty { 1.0 } else { -1.0 };
-    v + poly_blep(phase, dt) - poly_blep((phase + 1.0 - duty) % 1.0, dt) - (2.0 * duty - 1.0)
+    v + poly_blep(phase, dt) - poly_blep(wrap(phase + 1.0 - duty), dt) - (2.0 * duty - 1.0)
 }
 
 #[cfg(test)]

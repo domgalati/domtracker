@@ -26,6 +26,9 @@
 - `FREEZE` is less likely to make the sound drop out on the TrimUI Brick. It takes less work, and PERFORM plays it on six tracks at most.
 - `STU`, `RPT`, `RLS`, `FRZ`, `RND` and `DBL` go on repeating the same piece for as long as they're on, in phrases and on PERFORM. After about 3 seconds they used to stop, and play the track 3 seconds late. `AKA` and `SLK` now skip ahead by whole beats instead of doing the same.
 - Exporting while a song plays no longer shares one random number generator with it, for `MACROSYN` and `RINGS`.
+- Everything takes less work to play, which leaves more room before the sound drops out and is easier on the battery. On the TrimUI Brick, busy songs need 30 to 50% less, and DomTracker needs about a tenth of what it did while nothing plays. It sounds the same.
+- The screen is only redrawn when something on it has changed.
+- Editing or opening a large song while it plays is less likely to interrupt the sound.
 
 ## 0.9.0-beta.8
 

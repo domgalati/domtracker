@@ -9,7 +9,8 @@ use domtracker_core::model::{
 
 use crate::analog::AnalogOscs;
 use crate::chip::ChipOsc;
-use crate::components::{DcBlocker, Envelope, ModRuntime, StereoFilter};
+use crate::components::{DcBlocker, Envelope, ModRuntime, ModSetup, StereoFilter};
+use crate::math::{exp2, sin_turns};
 use crate::plaits::PlaitsOsc;
 use crate::rings::RingsOsc;
 use crate::wavsynth::WavsynthOsc;
@@ -110,6 +111,38 @@ impl OscSet {
     }
 }
 
+/// What a note's frames have in common. Only events change any of it, and those come between blocks, so
+/// it's worked out once for each rather than on every frame.
+struct Setup<'a> {
+    inst: &'a Instrument,
+    sample: Option<SampleSetup<'a>>,
+    mods: [ModSetup; 2],
+    sample_rate: f32,
+    midi: f32,
+    shape: u8,
+    timbre: f32,
+    color: f32,
+    harmonic: f32,
+    cutoff: f32,
+    res: f32,
+    volume: f32,
+    pan: f32,
+    /// Analog's levels, from 0 to 255, and its FM.
+    levels: [f32; 3],
+    fm: [f32; 2],
+    /// Analog's waves are bent by its settings.
+    bent: bool,
+}
+
+struct SampleSetup<'a> {
+    buf: &'a SampleBuffer,
+    /// How far it moves a frame at its own pitch.
+    step: f64,
+    loop_range: (usize, usize),
+    /// A forward loop's last frame blends into its first.
+    joined: bool,
+}
+
 pub struct Voice {
     sample_rate: u32,
     instrument_id: usize,
@@ -154,6 +187,11 @@ pub struct Voice {
     env: Envelope,
     filter: StereoFilter,
     mods: [ModRuntime; 2],
+    /// The last pitch, in octaves from the instrument's own, and the speed it comes to. Like the
+    /// next, it's slow to work out and often stays the same.
+    ratio: (f32, f64),
+    /// The last pan, and how loud it makes each side.
+    panned: (f32, [f32; 2]),
 }
 
 impl Voice {
@@ -196,6 +234,8 @@ impl Voice {
             env: Envelope::new(sample_rate),
             filter: StereoFilter::default(),
             mods: [ModRuntime::new(sample_rate), ModRuntime::new(sample_rate)],
+            ratio: (0.0, 1.0),
+            panned: (f32::NAN, [0.0; 2]),
         }
     }
 
@@ -448,26 +488,94 @@ impl Voice {
         ]
     }
 
-    /// Renders one stereo frame, before the track's effects and `sends`.
-    #[inline]
-    pub fn next_frame(
-        &mut self,
-        project: &Project,
-        bpm: f32,
-        avg_ticks_per_line: f32,
-        track_gain: f32,
-    ) -> [f32; 2] {
-        if !self.active || !self.env.is_active() {
-            self.active = false;
-            return [0.0; 2];
-        }
+    fn setup<'a>(&self, project: &'a Project, bpm: f32, avg_ticks_per_line: f32) -> Setup<'a> {
         let inst = &project.instruments[self.instrument_id];
-        if inst.kind == InstrumentKind::None {
-            self.active = false;
-            return [0.0; 2];
+        let sample_rate = self.sample_rate as f32;
+        let part = |set: Option<f32>, v: u8| set.unwrap_or(v as f32 / 255.0);
+        Setup {
+            inst,
+            sample: self.sample_setup(project, inst, bpm, avg_ticks_per_line),
+            mods: inst.mods.map(|m| ModSetup::new(m, sample_rate)),
+            sample_rate,
+            midi: self.effective_midi(inst, project.transpose),
+            shape: self.shape_override.unwrap_or(inst.shape),
+            timbre: part(self.timbre_override, inst.timbre),
+            color: part(self.color_override, inst.color),
+            harmonic: part(self.harmonic_override, inst.harmonic),
+            cutoff: part(self.cutoff_override, inst.cutoff),
+            res: part(self.res_override, inst.resonance),
+            volume: part(self.volume_override, inst.volume),
+            // `PAN` is an exact place, so the track doesn't move it
+            pan: self.pan_override.unwrap_or(inst.pan as f32 / 255.0 + self.track_pan),
+            levels: inst.oscs.map(|o| o.level as f32),
+            fm: inst.fm.map(|v| v as f32 / 255.0),
+            bent: inst.fm != [0; 2] || inst.mods.iter().any(|m| m.dest == ModDest::Fm),
         }
+    }
 
-        let sr_f = self.sample_rate as f32;
+    fn sample_setup<'a>(&self, project: &'a Project, inst: &Instrument, bpm: f32, avg_ticks_per_line: f32) -> Option<SampleSetup<'a>> {
+        if inst.kind != InstrumentKind::Sampler {
+            return None;
+        }
+        let buf = project.samples.get(inst.sample_slot? as usize)?;
+        let sync_lines = match self.beat_sync_override {
+            None if inst.beat_sync == BeatSyncMode::Repitch => inst.sync_lines,
+            set => set.unwrap_or(0),
+        };
+        let step = if sync_lines > 0 {
+            Project::beat_sync_rate(buf.frames(), sync_lines, bpm, avg_ticks_per_line, self.sample_rate) as f64
+        } else {
+            (buf.sample_rate as f64) / (self.sample_rate as f64)
+        };
+        Some(SampleSetup {
+            buf,
+            step,
+            loop_range: inst.loop_range(buf.frames()),
+            joined: inst.play_mode == SamplePlayMode::FwdLoop && inst.has_loop_points(),
+        })
+    }
+
+    /// Whether there's a note to hear. Once there isn't, there won't be until the next one.
+    #[inline]
+    fn is_sounding(&mut self) -> bool {
+        self.active &= self.env.is_active();
+        self.active
+    }
+
+    /// Renders one stereo frame, before the track's effects and `sends`.
+    pub fn next_frame(&mut self, project: &Project, bpm: f32, avg_ticks_per_line: f32, track_gain: f32) -> [f32; 2] {
+        let mut out = [[0.0; 2]];
+        self.render(project, bpm, avg_ticks_per_line, track_gain, &mut out);
+        out[0]
+    }
+
+    /// Renders a block of stereo frames, before the track's effects and `sends`. Says whether there
+    /// was a note: if not, they're all silent.
+    pub fn render(&mut self, project: &Project, bpm: f32, avg_ticks_per_line: f32, track_gain: f32, out: &mut [[f32; 2]]) -> bool {
+        if !self.is_sounding() || project.instruments[self.instrument_id].kind == InstrumentKind::None {
+            self.active = false;
+            out.fill([0.0; 2]);
+            return false;
+        }
+        let setup = self.setup(project, bpm, avg_ticks_per_line);
+        for frame in out {
+            *frame = if self.is_sounding() { self.frame(&setup, track_gain) } else { [0.0; 2] };
+        }
+        true
+    }
+
+    /// 2^`octaves`.
+    #[inline]
+    fn speed(&mut self, octaves: f32) -> f64 {
+        if self.ratio.0 != octaves {
+            self.ratio = (octaves, exp2(octaves as f64));
+        }
+        self.ratio.1
+    }
+
+    #[inline]
+    fn frame(&mut self, setup: &Setup, track_gain: f32) -> [f32; 2] {
+        let &Setup { inst, sample_rate: sr_f, shape, .. } = setup;
         let env_val = self.env.next();
         self.fresh = false;
 
@@ -482,9 +590,8 @@ impl Voice {
         let mut mod_fm = 0.0f32;
 
         for i in 0..2 {
-            let cfg = inst.mods[i];
-            let m = self.mods[i].next(cfg, sr_f);
-            match cfg.dest {
+            let m = self.mods[i].next(&setup.mods[i]);
+            match inst.mods[i].dest {
                 ModDest::Off => {}
                 ModDest::Pitch => mod_pitch += m * 12.0,
                 ModDest::Volume => mod_vol += m * 0.5,
@@ -498,18 +605,14 @@ impl Voice {
             }
         }
 
-        let midi = (self.effective_midi(inst, project.transpose) + mod_pitch).clamp(0.0, 127.0);
-        let shape = self.shape_override.unwrap_or(inst.shape);
-        let timbre = (self.timbre_override.unwrap_or(inst.timbre as f32 / 255.0) + mod_tmb)
-            .clamp(0.0, 1.0);
-        let color =
-            (self.color_override.unwrap_or(inst.color as f32 / 255.0) + mod_clr).clamp(0.0, 1.0);
+        let midi = (setup.midi + mod_pitch).clamp(0.0, 127.0);
+        let timbre = (setup.timbre + mod_tmb).clamp(0.0, 1.0);
+        let color = (setup.color + mod_clr).clamp(0.0, 1.0);
 
         let (raw_l, raw_r) = match inst.kind {
             InstrumentKind::Macrosynth => {
                 if let Some(model) = plaits_model(shape) {
-                    let harmonic = self.harmonic_override.unwrap_or(inst.harmonic as f32 / 255.0);
-                    self.plaits.next(model, midi, [harmonic, timbre, color])
+                    self.plaits.next(model, midi, [setup.harmonic, timbre, color])
                 } else {
                     self.plaits.leave();
                     if self.braids_pos >= BLOCK_SIZE {
@@ -527,7 +630,7 @@ impl Voice {
                 }
             }
             InstrumentKind::Wavsynth => {
-                let freq = 440.0 * 2.0f32.powf((midi - 69.0) / 12.0);
+                let freq = (440.0 * self.speed((midi - 69.0) / 12.0)) as f32;
                 let s = self.wavsynth.next(shape, freq, timbre, color, sr_f);
                 (s, s)
             }
@@ -536,93 +639,69 @@ impl Voice {
                 self.rings.next(shape, midi, [timbre, color, at(inst.damp), at(inst.position)])
             }
             InstrumentKind::Analog => {
-                let (mut oscs, mut levels, mut fm) =
-                    (inst.oscs, inst.oscs.map(|o| o.level as f32), inst.fm.map(|v| v as f32));
+                let (mut oscs, mut levels, mut fm) = (inst.oscs, setup.levels, setup.fm);
                 if let Some(set) = &mut self.osc_set {
                     set.glide(sr_f);
-                    (oscs, levels, fm) = (set.oscs, set.levels, set.depths);
+                    (oscs, levels, fm) = (set.oscs, set.levels, set.depths.map(|v| v / 255.0));
                 }
                 if let Some(wave) = self.shape_override {
                     oscs[0].wave = OscWave::from_index(wave);
                 }
-                let fm = [(fm[0] / 255.0 + mod_fm).clamp(0.0, 1.0), fm[1] / 255.0];
+                let fm = [(fm[0] + mod_fm).clamp(0.0, 1.0), fm[1]];
                 let s = self.analog.next_at(&oscs, levels, fm, midi, timbre, color, sr_f);
                 // Bent waves can sit off-centre. This goes by the settings, not the amount of the
                 // moment, as switching it mid-note would click
-                let bent = inst.fm != [0; 2] || inst.mods.iter().any(|m| m.dest == ModDest::Fm);
-                if !bent && !self.fm_set && fm != [0.0; 2] {
+                if !setup.bent && !self.fm_set && fm != [0.0; 2] {
                     self.fm_set = true;
                     self.dc.start_at(s);
                 }
-                let s = if bent || self.fm_set { self.dc.process(s) } else { s };
+                let s = if setup.bent || self.fm_set { self.dc.process(s) } else { s };
                 (s, s)
             }
             InstrumentKind::Chiptune => {
-                let freq = 440.0 * 2.0f32.powf((midi - 69.0) / 12.0);
+                let freq = (440.0 * self.speed((midi - 69.0) / 12.0)) as f32;
                 let s = self.chip.next(shape, freq, timbre, color, sr_f);
                 // Narrow duties and stopped DPCM samples sit off-centre
                 let clean = self.dc.process(s);
                 (clean, clean)
             }
-            InstrumentKind::Sampler => {
-                self.render_sampler_frame(project, inst, midi, bpm, avg_ticks_per_line)
-            }
+            InstrumentKind::Sampler => match &setup.sample {
+                Some(sample) => self.render_sampler_frame(inst, sample, midi),
+                None => {
+                    self.active = false;
+                    (0.0, 0.0)
+                }
+            },
             InstrumentKind::None => (0.0, 0.0),
         };
 
         // Filter
-        let cutoff =
-            (self.cutoff_override.unwrap_or(inst.cutoff as f32 / 255.0) + mod_cut).clamp(0.0, 1.0);
-        let res =
-            (self.res_override.unwrap_or(inst.resonance as f32 / 255.0) + mod_res).clamp(0.0, 1.0);
+        let cutoff = (setup.cutoff + mod_cut).clamp(0.0, 1.0);
+        let res = (setup.res + mod_res).clamp(0.0, 1.0);
         let (flt_l, flt_r) = self
             .filter
             .process(inst.filter_mode, cutoff, res, sr_f, raw_l, raw_r);
 
         // Volume & equal-power pan
-        let inst_vol = (self.volume_override.unwrap_or(inst.volume as f32 / 255.0) + mod_vol)
-            .clamp(0.0, 1.2);
+        let inst_vol = (setup.volume + mod_vol).clamp(0.0, 1.2);
         let gain = env_val * self.velocity * inst_vol * track_gain;
-        // `PAN` is an exact place, so the track doesn't move it
-        let pan = self.pan_override.unwrap_or(inst.pan as f32 / 255.0 + self.track_pan);
-        let pan = (pan + mod_pan).clamp(0.0, 1.0);
-        let angle = pan * std::f32::consts::FRAC_PI_2;
-        let pan_l = angle.cos() * std::f32::consts::SQRT_2;
-        let pan_r = angle.sin() * std::f32::consts::SQRT_2;
+        let pan = (setup.pan + mod_pan).clamp(0.0, 1.0);
+        if self.panned.0 != pan {
+            // Hard left to hard right is a quarter turn
+            let turns = pan as f64 * 0.25;
+            let sides = [sin_turns(turns + 0.25), sin_turns(turns)];
+            self.panned = (pan, sides.map(|x| (x * std::f64::consts::SQRT_2) as f32));
+        }
+        let [pan_l, pan_r] = self.panned.1;
 
         [flt_l * gain * pan_l, flt_r * gain * pan_r]
     }
 
     /// How far playback moves through the sample per output frame. Negative in reverse.
     #[inline]
-    fn sample_step(
-        &self,
-        inst: &Instrument,
-        buf: &SampleBuffer,
-        midi: f32,
-        bpm: f32,
-        avg_ticks_per_line: f32,
-    ) -> f64 {
-        let pitch_ratio = 2.0f64.powf(((midi - inst.base_note as f32) / 12.0) as f64);
-        let sync_lines = match self.beat_sync_override {
-            Some(0) => None,
-            Some(n) => Some(n),
-            None => {
-                if inst.beat_sync == BeatSyncMode::Repitch && inst.sync_lines > 0 {
-                    Some(inst.sync_lines)
-                } else {
-                    None
-                }
-            }
-        };
-
-        let base_step = if let Some(lines) = sync_lines {
-            Project::beat_sync_rate(buf.frames(), lines, bpm, avg_ticks_per_line, self.sample_rate)
-                as f64
-        } else {
-            (buf.sample_rate as f64) / (self.sample_rate as f64)
-        };
-        base_step * pitch_ratio * self.slice.map_or(1.0, |s| s.speed) * self.sample_dir
+    fn sample_step(&mut self, inst: &Instrument, sample: &SampleSetup, midi: f32) -> f64 {
+        let pitch_ratio = self.speed((midi - inst.base_note as f32) / 12.0);
+        sample.step * pitch_ratio * self.slice.map_or(1.0, |s| s.speed) * self.sample_dir
     }
 
     /// Plays a sample from where it would be `ticks_in` ticks after `note_on`. Keeps the FX
@@ -659,13 +738,13 @@ impl Voice {
         }
 
         let inst = &project.instruments[self.instrument_id];
-        let Some(buf) = inst.sample_slot.and_then(|s| project.samples.get(s as usize)) else {
+        let avg_ticks = project.grooves[0].avg_ticks_per_line();
+        let Some(sample) = self.sample_setup(project, inst, bpm, avg_ticks) else {
             return;
         };
         let tick = self.sample_rate as f64 * 60.0 / (bpm as f64 * 24.0);
         let midi = self.effective_midi(inst, project.transpose);
-        let avg_ticks = project.grooves[0].avg_ticks_per_line();
-        let step = self.sample_step(inst, buf, midi, bpm, avg_ticks);
+        let step = self.sample_step(inst, &sample, midi);
         self.sample_pos += step * since_jump as f64 * tick;
         self.env.skip(ticks_in as f64 * tick);
         if let Some(s) = &mut self.slice {
@@ -676,7 +755,7 @@ impl Voice {
         }
 
         // It may have gone round the loop several times by now
-        let (pos, turned) = fold_into_loop(inst, buf.frames(), self.sample_pos, self.sample_dir);
+        let (pos, turned) = fold_into_loop(inst, sample.buf.frames(), self.sample_pos, self.sample_dir);
         self.sample_pos = pos;
         if turned {
             self.sample_dir = -self.sample_dir;
@@ -684,29 +763,15 @@ impl Voice {
     }
 
     #[inline]
-    fn render_sampler_frame(
-        &mut self,
-        project: &Project,
-        inst: &Instrument,
-        midi: f32,
-        bpm: f32,
-        avg_ticks_per_line: f32,
-    ) -> (f32, f32) {
-        let Some(slot) = inst.sample_slot else {
-            self.active = false;
-            return (0.0, 0.0);
-        };
-        let Some(buf) = project.samples.get(slot as usize) else {
-            self.active = false;
-            return (0.0, 0.0);
-        };
+    fn render_sampler_frame(&mut self, inst: &Instrument, sample: &SampleSetup, midi: f32) -> (f32, f32) {
+        let buf = sample.buf;
         let frames = buf.frames();
         if frames < 2 {
             self.active = false;
             return (0.0, 0.0);
         }
 
-        let mut step = self.sample_step(inst, buf, midi, bpm, avg_ticks_per_line);
+        let mut step = self.sample_step(inst, sample, midi);
 
         let dir = self.sample_dir;
         let mut gain = 1.0;
@@ -744,9 +809,7 @@ impl Voice {
             }
         }
 
-        // With its own loop points, a forward loop's last frame blends into its first
-        let (loop_start, loop_end) = inst.loop_range(frames);
-        let joined = inst.play_mode == SamplePlayMode::FwdLoop && inst.has_loop_points();
+        let &SampleSetup { loop_range: (loop_start, loop_end), joined, .. } = sample;
 
         // Linear interpolation
         let read = |pos: f64| {

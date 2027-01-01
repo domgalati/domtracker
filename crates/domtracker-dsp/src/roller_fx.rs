@@ -10,7 +10,7 @@ use std::f32::consts::PI;
 
 use domtracker_core::fx::FxCmd;
 
-use crate::components::sin_turns;
+use crate::math::{exp2, sin_turns, tanh};
 use crate::rings::Resonator;
 
 const TWO_PI: f64 = std::f64::consts::TAU;
@@ -203,6 +203,12 @@ impl DecimortPreAmp {
         };
     }
 
+    /// Whether sound passes straight through, with no drive on or fading out.
+    #[inline]
+    fn is_idle(&self) -> bool {
+        self.drive_db <= 0.0 && self.gain == 1.0 && self.tone == 0.0
+    }
+
     #[inline]
     pub fn process_sample(&mut self, l: f32, r: f32) -> (f32, f32) {
         let target_gain = self.target_gain;
@@ -223,6 +229,36 @@ impl DecimortPreAmp {
             out[ch] = (clipped + self.tone * (lp - clipped)) as f32;
         }
         (out[0], out[1])
+    }
+}
+
+/// A slow control, worked out every `CONTROL_RATE` samples and slid between.
+#[derive(Clone, Default)]
+struct Ramp {
+    value: f64,
+    step: f64,
+    left: u32,
+    ready: bool,
+}
+
+impl Ramp {
+    /// The control's value now. `at(n)` gives its exact value `n` samples from now; it's asked
+    /// for the end of each block, and the control slides there in a straight line, so it never
+    /// lags behind the exact value as a held one would.
+    #[inline]
+    fn next(&mut self, at: impl Fn(f64) -> f64) -> f64 {
+        if self.left == 0 {
+            if !self.ready {
+                self.value = at(0.0);
+                self.ready = true;
+            }
+            self.step = (at(CONTROL_RATE as f64) - self.value) / CONTROL_RATE as f64;
+            self.left = CONTROL_RATE;
+        }
+        self.left -= 1;
+        let v = self.value;
+        self.value += self.step;
+        v
     }
 }
 
@@ -264,6 +300,8 @@ struct Reader {
     grain_clock: f64,
     chunk_src: f64,
     lp: [f32; 2],
+    /// How far its lowpass moves towards each sample.
+    lp_coef: Ramp,
     seed: u32,
     /// The stretch of history a repeating effect goes on using, from the first sample to past the
     /// last. It's copied out of the history buffer before that comes round and overwrites it.
@@ -294,6 +332,7 @@ impl Default for Reader {
             grain_clock: 0.0,
             chunk_src: 0.0,
             lp: [0.0; 2],
+            lp_coef: Ramp::default(),
             seed: 1,
             keep: (0, 0),
             copied: 0,
@@ -324,7 +363,7 @@ const RESONATOR_WET: f32 = 0.5;
 #[inline]
 fn soft_limit(x: f32) -> f32 {
     let over = x.abs() - 2.0;
-    if over <= 0.0 { x } else { (2.0 + 2.0 * (0.5 * over).tanh()).copysign(x) }
+    if over <= 0.0 { x } else { (2.0 + 2.0 * tanh(0.5 * over)).copysign(x) }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -349,6 +388,21 @@ enum ColourSlot {
 
 const NUM_COLOUR: usize = 15;
 
+impl ColourSlot {
+    /// Whether it takes in the sound even while it's off, so that turning it on is click-free and instant.
+    #[inline(always)]
+    fn listens(self) -> bool {
+        use ColourSlot::*;
+        matches!(self, SilkFlange | PitchShift | Comb | JetFlanger | DetuneSpread | Drive)
+    }
+}
+
+/// Half a turn on from a phase of 0 to 1.
+#[inline(always)]
+fn half_on(phase: f64) -> f64 {
+    if phase >= 0.5 { phase - 0.5 } else { phase + 0.5 }
+}
+
 #[derive(Clone, Default)]
 struct ColourState {
     active: bool,
@@ -366,33 +420,8 @@ struct ColourState {
     /// Constants that depend only on `val` and the sample rate, set by `set_colour`. What each
     /// holds depends on the slot; see `colour_params`.
     p: [f64; 6],
-    /// A slow control (a filter setting, or the ring mod's step) that `ramp` works out every
-    /// `CONTROL_RATE` samples and slides between.
-    ctl: f64,
-    ctl_step: f64,
-    ctl_left: u32,
-    ctl_ready: bool,
-}
-
-impl ColourState {
-    /// The control's value now. `at(n)` gives its exact value `n` samples from now; it's asked
-    /// for the end of each block, and the control slides there in a straight line, so it never
-    /// lags behind the exact value as a held one would.
-    #[inline]
-    fn ramp(&mut self, at: impl Fn(f64) -> f64) -> f64 {
-        if self.ctl_left == 0 {
-            if !self.ctl_ready {
-                self.ctl = at(0.0);
-                self.ctl_ready = true;
-            }
-            self.ctl_step = (at(CONTROL_RATE as f64) - self.ctl) / CONTROL_RATE as f64;
-            self.ctl_left = CONTROL_RATE;
-        }
-        self.ctl_left -= 1;
-        let v = self.ctl;
-        self.ctl += self.ctl_step;
-        v
-    }
+    /// A filter setting, or the ring mod's step.
+    ctl: Ramp,
 }
 
 pub struct RollerRack {
@@ -830,8 +859,7 @@ impl RollerRack {
         s.active = true;
         s.val = val;
         s.p = params;
-        s.ctl_left = 0;
-        s.ctl_ready = false;
+        s.ctl = Ramp::default();
         s.start = self.now;
         match slot {
             ColourSlot::Crush => s.phase = 1.0,
@@ -869,8 +897,7 @@ impl RollerRack {
     /// Copies what the current effect keeps, as it comes in. It waits for the last effect to finish
     /// fading out, as that may still be playing its own.
     #[inline]
-    fn keep_history(&mut self) {
-        let r = &mut self.current;
+    fn keep_history(&mut self, r: &mut Reader) {
         if r.copied >= r.keep.1 || self.switch_fade_left > 0 {
             return;
         }
@@ -971,7 +998,6 @@ impl RollerRack {
                 // val = duration in 16th-note steps (e.g. 04 = 1 beat, 08 = 2 beats, 10 = 1 bar)
                 let beats = (val as f64) * 0.25;
                 r.len = spb * beats.clamp(0.125, 8.0);
-                r.param = if kind == TimeEffect::TapeStop { 1.5 } else { 2.0 };
                 r.param2 = 0.35; // gentle tape darkening
             }
             TimeEffect::SpinBack => {
@@ -1126,8 +1152,9 @@ impl RollerRack {
         let mut rr: f32;
         let mut g = 1.0f32;
 
-        let apply_lp = |lp: &mut [f32; 2], a: &mut f32, b: &mut f32, fc: f64| {
-            let k = 1.0 - (-TWO_PI * fc.clamp(30.0, self.sr * 0.45) / self.sr).exp() as f32;
+        // `fc` is the cutoff a number of samples from now
+        let apply_lp = |lp: &mut [f32; 2], coef: &mut Ramp, a: &mut f32, b: &mut f32, fc: &dyn Fn(f64) -> f64| {
+            let k = coef.next(|n| 1.0 - (-TWO_PI * fc(n).clamp(30.0, self.sr * 0.45) / self.sr).exp()) as f32;
             lp[0] += k * (*a - lp[0]);
             lp[1] += k * (*b - lp[1]);
             *a = lp[0];
@@ -1175,7 +1202,7 @@ impl RollerRack {
             }
             TimeEffect::RepeatPitch => {
                 let semis = (r.k as f64 * r.param).clamp(-r.param2, r.param2);
-                let sp = 2.0f64.powf(semis / 12.0);
+                let sp = exp2(semis / 12.0);
                 let (ol, or) = self.read_history(r.kept(), w0 + r.seg_t * sp);
                 l = ol;
                 rr = or;
@@ -1253,24 +1280,22 @@ impl RollerRack {
                 g = Self::trap_over(ph, r.len, xfade.max(1.0));
             }
             TimeEffect::TapeStop | TimeEffect::TapeStart => {
-                let sp = if r.kind == TimeEffect::TapeStop {
-                    let s = if t < r.len {
-                        (1.0 - t / r.len).powf(r.param)
+                let (kind, len) = (r.kind, r.len);
+                let speed = |t: f64| {
+                    let done = (t / len).min(1.0);
+                    if kind == TimeEffect::TapeStop {
+                        let left = 1.0 - done;
+                        left * left.sqrt() // To the power of 1.5
                     } else {
-                        0.0
-                    };
-                    g = (s * 30.0).min(1.0) as f32;
-                    s
-                } else {
-                    let s = (t / r.len).min(1.0).powf(r.param);
-                    g = (t / (0.25 * r.len)).min(1.0) as f32;
-                    s
+                        done * done
+                    }
                 };
+                let sp = speed(t);
+                g = if kind == TimeEffect::TapeStop { sp * 30.0 } else { t / (0.25 * len) }.min(1.0) as f32;
                 let (mut ol, mut or) = self.read_history(r.kept(), r.pos);
                 r.pos += sp;
-                if r.param2 > 0.001 {
-                    apply_lp(&mut r.lp, &mut ol, &mut or, 20000.0 * sp.max(0.01).powf(2.0 * r.param2));
-                }
+                let dark = 2.0 * r.param2;
+                apply_lp(&mut r.lp, &mut r.lp_coef, &mut ol, &mut or, &|n| 20000.0 * speed(t + n).max(0.01).powf(dark));
                 l = ol;
                 rr = or;
             }
@@ -1280,9 +1305,8 @@ impl RollerRack {
                 r.pos += sp;
                 let left = (1.0 - t / r.len).max(0.0);
                 g = left as f32;
-                if r.param2 > 0.001 {
-                    apply_lp(&mut r.lp, &mut ol, &mut or, 20000.0 * left.max(0.01).powf(2.0 * r.param2));
-                }
+                let (len, dark) = (r.len, 2.0 * r.param2);
+                apply_lp(&mut r.lp, &mut r.lp_coef, &mut ol, &mut or, &|n| 20000.0 * (1.0 - (t + n) / len).max(0.01).powf(dark));
                 l = ol;
                 rr = or;
             }
@@ -1295,7 +1319,8 @@ impl RollerRack {
                 let (mut ol, mut or) = self.read_history(r.kept(), w0 + r.seg_t);
                 r.seg_t += speed;
                 if r.param2 < 19000.0 {
-                    apply_lp(&mut r.lp, &mut ol, &mut or, r.param2);
+                    let fc = r.param2;
+                    apply_lp(&mut r.lp, &mut r.lp_coef, &mut ol, &mut or, &|_| fc);
                 }
                 l = ol;
                 rr = or;
@@ -1367,8 +1392,8 @@ impl RollerRack {
         (0.71 * (l + makeup * y[0]), 0.71 * (r + makeup * y[1]))
     }
 
-    #[inline]
-    fn process_colour(&mut self, slot: ColourSlot, l: &mut f32, r: &mut f32, spb: f64, beats: f64) {
+    #[inline(always)]
+    fn process_colour(&mut self, slot: ColourSlot, now: i64, l: &mut f32, r: &mut f32, spb: f64, beats: f64) {
         let idx = slot as usize;
         let target = if self.colour[idx].active { 1.0 } else { 0.0 };
         self.colour[idx].amount += (target - self.colour[idx].amount) * self.smooth_coef;
@@ -1413,7 +1438,7 @@ impl RollerRack {
 
         let val = self.colour[idx].val;
         let lo = (val & 0x0F) as f64;
-        let elapsed = (self.now - self.colour[idx].start) as f64;
+        let elapsed = (now - self.colour[idx].start) as f64;
         let svf_g = |fc: f64| -> f32 { (PI * (fc.clamp(20.0, self.sr * 0.45) / self.sr) as f32).tan() };
 
         let wl;
@@ -1425,7 +1450,7 @@ impl RollerRack {
                 let depth = (lo / 15.0).max(0.2);
                 let (fl, fr) = Self::jet_sweep(
                     &mut self.flange_ring,
-                    self.now,
+                    now,
                     self.colour[idx].start,
                     self.sr,
                     spb,
@@ -1444,7 +1469,7 @@ impl RollerRack {
                 s.phase += inc;
                 s.phase -= s.phase.floor();
                 let p1 = s.phase;
-                let p2 = (s.phase + 0.5) % 1.0;
+                let p2 = half_on(s.phase);
                 let g1 = sin_turns(0.5 * p1) as f32;
                 let g2 = sin_turns(0.5 * p2) as f32;
                 wl = self.pitch_ring[0].tap(p1 * w + 2.0) * g1
@@ -1459,7 +1484,7 @@ impl RollerRack {
                 let shifted = |ph: &mut f64, inc: f64, ring: &Ring| -> f32 {
                     *ph += inc;
                     *ph -= ph.floor();
-                    let p2 = (*ph + 0.5) % 1.0;
+                    let p2 = half_on(*ph);
                     ring.tap(*ph * w + 2.0) * sin_turns(0.5 * *ph) as f32
                         + ring.tap(p2 * w + 2.0) * sin_turns(0.5 * p2) as f32
                 };
@@ -1492,7 +1517,7 @@ impl RollerRack {
                     let hp = inp[ch] - s.dc_x[ch] + hp_r * s.dc_y[ch];
                     s.dc_x[ch] = inp[ch];
                     s.dc_y[ch] = hp;
-                    let clipped = (gain * hp + bias).tanh() - bias_out;
+                    let clipped = tanh(gain * hp + bias) - bias_out;
                     s.hold[ch] += lp_a * (clipped - s.hold[ch]);
                     s.level[ch] += lp_a * (s.hold[ch] - s.level[ch]);
                     y[ch] = s.level[ch];
@@ -1512,7 +1537,7 @@ impl RollerRack {
                 let s = &mut self.colour[idx];
                 let [freq, drift_amt, ..] = s.p;
                 // The drift wanders at 0.13 and 0.37 Hz, so its step only needs working out now and then
-                let step = s.ramp(|n| {
+                let step = s.ctl.next(|n| {
                     let ts = (elapsed + n) / sr;
                     let drift = drift_amt * (sin_turns(0.13 * ts) + 0.5 * sin_turns(0.37 * ts));
                     freq * 2.0f64.powf(drift) / sr
@@ -1555,7 +1580,7 @@ impl RollerRack {
                 let fb = ((lo / 15.0) * 0.94).max(0.4) as f32;
                 let (fl, fr) = Self::jet_sweep(
                     &mut self.jet_ring,
-                    self.now,
+                    now,
                     self.colour[idx].start,
                     self.sr,
                     spb,
@@ -1577,7 +1602,7 @@ impl RollerRack {
                     end_g as f32
                 } else {
                     let span = (spb * sweep_beats).max(1.0);
-                    self.colour[idx].ramp(|n| {
+                    self.colour[idx].ctl.next(|n| {
                         let sweep = ((elapsed + n) / span).min(1.0);
                         let fc = if is_lp {
                             18000.0 * (target_fc / 18000.0).powf(sweep)
@@ -1596,7 +1621,7 @@ impl RollerRack {
             ColourSlot::BandWobble => {
                 let [rate_beats, span, k, ..] = self.colour[idx].p;
                 // The song moves on one beat every `spb` samples
-                let g = self.colour[idx].ramp(|n| {
+                let g = self.colour[idx].ctl.next(|n| {
                     let lfo = 0.5 + 0.5 * sin_turns((beats + n / spb) / rate_beats);
                     svf_g(948.7 * 2.0f64.powf(span * (lfo - 0.5))) as f64
                 }) as f32;
@@ -1612,7 +1637,8 @@ impl RollerRack {
                     _ => 0.0625,
                 };
                 let len = 0.9 - (lo / 15.0) * 0.8;
-                let frac = (beats.rem_euclid(step)) / step;
+                let steps = beats / step;
+                let frac = steps - steps.floor();
                 let open = if frac < len { 1.0 } else { 0.0 };
                 let s = &mut self.colour[idx];
                 s.level[0] += (open - s.level[0]) * self.fast_coef;
@@ -1670,108 +1696,124 @@ impl RollerRack {
         }
     }
 
-    /// Processes one stereo track frame through:
-    /// History buffer -> Time FX -> Decimort PreAmp -> Colour FX Stack -> Throw Sends.
-    /// Returns `(wet_l, wet_r, throw_dly_l, throw_dly_r, throw_rvb_l, throw_rvb_r)`.
-    #[inline(always)]
-    pub fn process_sample(
-        &mut self,
-        in_l: f32,
-        in_r: f32,
-        bpm: f32,
-        beats: f64,
-    ) -> [f32; 6] {
-        // Always record into history buffer so Time FX capture seamlessly
-        let w_idx = (self.now as usize) & self.hist_mask;
-        self.hist_l[w_idx] = in_l;
-        self.hist_r[w_idx] = in_r;
-
-        // Fast-path bypass when no Roller FX are active or fading out:
-        // skips every colour processors & prevents subnormal/denormal spikes on silent tracks!
-        if self.idle {
-            self.now += 1;
-            return [in_l, in_r, 0.0, 0.0, 0.0, 0.0];
-        }
-        self.process_active(in_l, in_r, bpm, beats)
+    /// Processes one stereo track frame, as `render` does a block.
+    pub fn process_sample(&mut self, in_l: f32, in_r: f32, bpm: f32, beats: f64) -> [f32; 6] {
+        let (mut audio, mut throws) = ([[in_l, in_r]], [[0.0; 4]]);
+        self.render(&mut audio, &mut throws, bpm, &[beats]);
+        let ([[l, r]], [[dl, dr, rl, rr]]) = (audio, throws);
+        [l, r, dl, dr, rl, rr]
     }
 
-    /// The rest of `process_sample`, kept out of line so the idle path above stays small enough
-    /// to inline: an idle track then costs two stores, not a call into this whole function.
+    /// Runs a block of a track, in place, through:
+    /// History buffer -> Time FX -> Decimort PreAmp -> Colour FX Stack -> Throw Sends.
+    ///
+    /// `beats` is where the song is at each frame. `throws` gets what goes to the delay and reverb on
+    /// top of the track's own sends, left and right of each. If that's nothing, they're left as they
+    /// were and this says so by returning `false`.
+    #[inline]
+    pub fn render(&mut self, audio: &mut [[f32; 2]], throws: &mut [[f32; 4]], bpm: f32, beats: &[f64]) -> bool {
+        // Nothing to hear or fade out: all there is to do is remember, for the time effects
+        if self.idle {
+            self.record(audio);
+            return false;
+        }
+        self.render_active(audio, throws, bpm, beats)
+    }
+
+    /// Writes a block into the history.
+    fn record(&mut self, audio: &[[f32; 2]]) {
+        for &frame in audio {
+            self.record_frame(frame);
+            self.now += 1;
+        }
+    }
+
+    #[inline(always)]
+    fn record_frame(&mut self, [l, r]: [f32; 2]) {
+        let i = (self.now as usize) & self.hist_mask;
+        self.hist_l[i] = l;
+        self.hist_r[i] = r;
+    }
+
     #[inline(never)]
-    fn process_active(&mut self, in_l: f32, in_r: f32, bpm: f32, beats: f64) -> [f32; 6] {
+    fn render_active(&mut self, audio: &mut [[f32; 2]], throws: &mut [[f32; 4]], bpm: f32, beats: &[f64]) -> bool {
         let spb = self.sr * 60.0 / (bpm.max(40.0) as f64);
+        let start = self.now;
 
         // 1. Time effect (with 3 ms crossfade when switching)
-        let (mut l, mut r) = if self.switch_fade_left > 0 {
-            let mut prev = std::mem::take(&mut self.previous);
-            let mut curr = std::mem::take(&mut self.current);
-            let (pl, pr) = self.render_reader(&mut prev, in_l, in_r, spb);
-            let (cl, cr) = self.render_reader(&mut curr, in_l, in_r, spb);
-            self.previous = prev;
-            self.current = curr;
-            let f = 1.0 - (self.switch_fade_left as f32 / self.switch_fade_len as f32);
-            self.switch_fade_left -= 1;
-            (pl + (cl - pl) * f, pr + (cr - pr) * f)
-        } else if self.current.kind != TimeEffect::None {
-            let mut curr = std::mem::take(&mut self.current);
-            let out = self.render_reader(&mut curr, in_l, in_r, spb);
-            self.current = curr;
-            out
+        if self.switch_fade_left > 0 || self.current.kind != TimeEffect::None {
+            self.render_time(audio, spb);
         } else {
-            (in_l, in_r)
-        };
-
-        self.keep_history();
+            self.record(audio);
+        }
 
         // 2. Decimort Pre-Amp
-        let (pl, pr) = self.preamp.process_sample(l, r);
-        l = pl;
-        r = pr;
-
-        // 3. Colour stack (in Roller's exact musical order)
-        const ORDER: [ColourSlot; NUM_COLOUR] = [
-            ColourSlot::SilkFlange,
-            ColourSlot::PitchShift,
-            ColourSlot::DetuneSpread,
-            ColourSlot::Crush,
-            ColourSlot::Drive,
-            ColourSlot::RingMod,
-            ColourSlot::Comb,
-            ColourSlot::Resonator,
-            ColourSlot::JetFlanger,
-            ColourSlot::LowpassSweep,
-            ColourSlot::HighpassSweep,
-            ColourSlot::BandWobble,
-            ColourSlot::Gate,
-            ColourSlot::Skip,
-            ColourSlot::PanChop,
-        ];
-        for slot in ORDER {
-            self.process_colour(slot, &mut l, &mut r, spb, beats);
+        if !self.preamp.is_idle() {
+            for [l, r] in audio.iter_mut() {
+                (*l, *r) = self.preamp.process_sample(*l, *r);
+            }
         }
+
+        // 3. Colour stack (in Roller's exact musical order), each over the whole block before the next
+        macro_rules! colours {
+            ($($slot:ident)*) => { $(self.render_colour::<{ ColourSlot::$slot as usize }>(ColourSlot::$slot, audio, start, spb, beats);)* };
+        }
+        colours!(SilkFlange PitchShift DetuneSpread Crush Drive RingMod Comb Resonator JetFlanger
+            LowpassSweep HighpassSweep BandWobble Gate Skip PanChop);
 
         // 4. Throw sends (gated input; tails ring naturally inside master FxBus!)
-        self.echo_throw_amt += (self.echo_throw_target - self.echo_throw_amt) * self.smooth_coef;
-        if self.echo_throw_target == 0.0 && self.echo_throw_amt < 1e-5 {
-            self.echo_throw_amt = 0.0;
-        }
-        self.reverb_throw_amt +=
-            (self.reverb_throw_target - self.reverb_throw_amt) * self.smooth_coef;
-        if self.reverb_throw_target == 0.0 && self.reverb_throw_amt < 1e-5 {
-            self.reverb_throw_amt = 0.0;
+        let throwing = [self.echo_throw_target, self.echo_throw_amt, self.reverb_throw_target, self.reverb_throw_amt] != [0.0; 4];
+        if throwing {
+            let slide = |amt: &mut f32, target: f32, coef: f32| {
+                *amt += (target - *amt) * coef;
+                if target == 0.0 && *amt < 1e-5 {
+                    *amt = 0.0;
+                }
+                *amt
+            };
+            for (&[l, r], throw) in audio.iter().zip(throws) {
+                let echo = slide(&mut self.echo_throw_amt, self.echo_throw_target, self.smooth_coef);
+                let reverb = slide(&mut self.reverb_throw_amt, self.reverb_throw_target, self.smooth_coef);
+                *throw = [l * echo, r * echo, l * reverb, r * reverb];
+            }
         }
 
-        self.now += 1;
         self.idle = self.is_completely_idle();
+        throwing
+    }
 
-        [
-            l,
-            r,
-            l * self.echo_throw_amt,
-            r * self.echo_throw_amt,
-            l * self.reverb_throw_amt,
-            r * self.reverb_throw_amt,
-        ]
+    /// Replaces a block with what the time effect plays from the history.
+    fn render_time(&mut self, audio: &mut [[f32; 2]], spb: f64) {
+        let mut current = std::mem::take(&mut self.current);
+        let mut previous = std::mem::take(&mut self.previous);
+        for frame in audio {
+            let [l, r] = *frame;
+            self.record_frame(*frame);
+            let (cl, cr) = self.render_reader(&mut current, l, r, spb);
+            *frame = [cl, cr];
+            if self.switch_fade_left > 0 {
+                let (pl, pr) = self.render_reader(&mut previous, l, r, spb);
+                let f = 1.0 - (self.switch_fade_left as f32 / self.switch_fade_len as f32);
+                self.switch_fade_left -= 1;
+                *frame = [pl + (cl - pl) * f, pr + (cr - pr) * f];
+            }
+            self.keep_history(&mut current);
+            self.now += 1;
+        }
+        (self.current, self.previous) = (current, previous);
+    }
+
+    /// Runs a block through one colour effect. There's a copy of this for each, with only that effect
+    /// in it, so the choice between them isn't made on every sample.
+    #[inline(never)]
+    fn render_colour<const SLOT: usize>(&mut self, slot: ColourSlot, audio: &mut [[f32; 2]], start: i64, spb: f64, beats: &[f64]) {
+        let state = &self.colour[SLOT];
+        if !state.active && state.amount <= 0.0 && !slot.listens() {
+            return;
+        }
+        for (i, ([l, r], &beats)) in audio.iter_mut().zip(beats).enumerate() {
+            self.process_colour(slot, start + i as i64, l, r, spb, beats);
+        }
     }
 }
 
