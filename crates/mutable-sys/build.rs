@@ -41,6 +41,28 @@ fn main() {
         "vendor/rings/resources.cpp",
         "vendor/stmlib/dsp/units.cpp",
         "src/rings_wrapper.cpp",
+        "vendor/plaits/dsp/chords/chord_bank.cpp",
+        "vendor/plaits/dsp/engine/additive_engine.cpp",
+        "vendor/plaits/dsp/engine/bass_drum_engine.cpp",
+        "vendor/plaits/dsp/engine/chord_engine.cpp",
+        "vendor/plaits/dsp/engine/grain_engine.cpp",
+        "vendor/plaits/dsp/engine/hi_hat_engine.cpp",
+        "vendor/plaits/dsp/engine/snare_drum_engine.cpp",
+        "vendor/plaits/dsp/engine/speech_engine.cpp",
+        "vendor/plaits/dsp/engine2/chiptune_engine.cpp",
+        "vendor/plaits/dsp/engine2/six_op_engine.cpp",
+        "vendor/plaits/dsp/engine2/string_machine_engine.cpp",
+        "vendor/plaits/dsp/engine2/wave_terrain_engine.cpp",
+        "vendor/plaits/dsp/fm/algorithms.cpp",
+        "vendor/plaits/dsp/fm/dx_units.cpp",
+        "vendor/plaits/dsp/speech/lpc_speech_synth.cpp",
+        "vendor/plaits/dsp/speech/lpc_speech_synth_controller.cpp",
+        "vendor/plaits/dsp/speech/lpc_speech_synth_phonemes.cpp",
+        "vendor/plaits/dsp/speech/lpc_speech_synth_words.cpp",
+        "vendor/plaits/dsp/speech/naive_speech_synth.cpp",
+        "vendor/plaits/dsp/speech/sam_speech_synth.cpp",
+        "vendor/plaits/resources.cpp",
+        "src/plaits_wrapper.cpp",
     ];
 
     // Apple's compiler builds for either kind of Mac, but has to be told which
@@ -56,7 +78,7 @@ fn main() {
         let src_path = manifest_dir.join(rel);
         println!("cargo:rerun-if-changed={}", src_path.display());
 
-        let obj_path = out_dir.join(format!("braids_{idx}.o"));
+        let obj_path = out_dir.join(format!("mutable_{idx}.o"));
         let status = Command::new(&cxx)
             .args(arch)
             .arg("-c")
@@ -68,7 +90,7 @@ fn main() {
             .arg("-fno-exceptions")
             .arg("-fno-rtti")
             .arg("-Wno-unused-parameter")
-            // Rings' maths without its assembly, which is for the 32-bit ARM chip in the module
+            // Rings' and Plaits' maths without its assembly, which is for the 32-bit ARM chip in the module
             .arg("-DTEST")
             .arg(format!("-I{}", vendor_dir.display()))
             .status()
@@ -82,7 +104,7 @@ fn main() {
         objects.push(obj_path);
     }
 
-    let lib_path = out_dir.join("libbraids_ffi.a");
+    let lib_path = out_dir.join("libmutable_ffi.a");
     let mut ar_cmd = Command::new(&ar);
     ar_cmd.arg("rcs").arg(&lib_path);
     for obj in &objects {
@@ -91,9 +113,9 @@ fn main() {
     let status = ar_cmd
         .status()
         .unwrap_or_else(|e| panic!("failed to spawn {ar}: {e}"));
-    assert!(status.success(), "archiving libbraids_ffi.a failed");
+    assert!(status.success(), "archiving libmutable_ffi.a failed");
 
     println!("cargo:rustc-link-search=native={}", out_dir.display());
-    println!("cargo:rustc-link-lib=static=braids_ffi");
+    println!("cargo:rustc-link-lib=static=mutable_ffi");
     println!("cargo:rustc-link-lib=m");
 }

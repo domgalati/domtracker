@@ -86,6 +86,10 @@ pub enum SeqEvent {
         track: usize,
         color: f32,
     },
+    SetHarmonic {
+        track: usize,
+        harmonic: f32,
+    },
     SetSends {
         track: usize,
         chorus: Option<f32>,
@@ -1225,6 +1229,9 @@ impl Sequencer {
                 let v = (val as f32) / 255.0;
                 self.tracks[t].color = v;
                 out.push(SeqEvent::SetColor { track: t, color: v });
+            }
+            FxCmd::Hrm => {
+                out.push(SeqEvent::SetHarmonic { track: t, harmonic: (val as f32) / 255.0 });
             }
             FxCmd::Tsl => {
                 self.tracks[t].tmb_slide_per_tick = (val as i16 - 0x80) as f32 / 512.0;

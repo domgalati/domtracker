@@ -3,6 +3,7 @@ pub mod chip;
 pub mod components;
 pub mod engine;
 pub mod fx_bus;
+pub mod plaits;
 pub mod rings;
 pub mod roller_fx;
 pub mod voice;

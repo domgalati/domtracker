@@ -168,7 +168,7 @@ Runs the whole track through the `MODAL` model, so a break or synth sets it ring
 | `MIXER` gets crowded | Check a drawing of the screen before building it |
 
 ## Later
-- **Plaits**, as extra models in `MACROSYN` after the existing 48. Only the ones that add something: six-operator FM, chords, speech, string machine and drums. They need a third control.
+- **Plaits**, as extra models in `MACROSYN`. See [PLAITS_PLAN.md](PLAITS_PLAN.md).
 - **A PERFORM move for Rings**, once the commands have been used in songs.
 - **Chords in Rings**: it has a mode that tunes its strings to chords.
 - **Drum kits**: possibly a sampler built from several WAVs.

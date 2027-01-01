@@ -1,6 +1,6 @@
 //! Mutable Instruments Rings as an instrument: something struck or plucked, left to ring.
 
-use braids_sys::rings::{Model, Rings, Settings, BLOCK_SIZE};
+use mutable_sys::rings::{Model, Rings, Settings, BLOCK_SIZE};
 
 pub const RINGS_MODELS: [&str; 3] = ["MODAL", "STRING", "SYMPATH"];
 

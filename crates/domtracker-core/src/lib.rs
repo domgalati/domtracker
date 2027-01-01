@@ -115,6 +115,7 @@ mod tests {
             super::model::Osc { wave: super::model::OscWave::Noise, level: 0x12, tune: -24, fine: 33 };
         p.instruments[2].fm = [0x40, 0xFF];
         (p.instruments[2].damp, p.instruments[2].position) = (0x12, 0xFE);
+        p.instruments[1].harmonic = 0x17;
         p.instruments[2].mods[0].dest = super::model::ModDest::Fm;
         p.grooves[2].steps[0] = 8;
         p.mixer.track_volume[4] = 0x33;

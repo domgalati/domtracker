@@ -196,7 +196,7 @@ impl Groove {
 pub enum InstrumentKind {
     #[default]
     None,
-    Macrosynth, // Mutable Instruments Braids (48 models)
+    Macrosynth, // Mutable Instruments Braids (48 models) and Plaits (13)
     Wavsynth,   // Pure Rust chiptune/analog wave synth
     Chiptune,   // NES and Game Boy sound channels
     Sampler,    // WAV sampler with Renoise-style Beat Sync
@@ -566,9 +566,11 @@ pub struct Instrument {
     pub kind: InstrumentKind,
     // Synth parameters (Macrosynth / Wavsynth / Chiptune; Analog uses timbre as its pulse width
     // and color as its sub level, and Rings uses them as its structure and brightness)
-    pub shape: u8,    // 0..47 for Braids; 0..7 for Wavsynth and Chiptune; 0..2 for Rings
+    pub shape: u8,    // 0..47 for Braids, then 48..60 for Plaits; 0..7 for Wavsynth and Chiptune; 0..2 for Rings
     pub timbre: u8,   // 0..=255
     pub color: u8,    // 0..=255
+    /// The Plaits models of Macrosynth only: such as the chord or patch
+    pub harmonic: u8,
     pub oscs: [Osc; 3], // Analog only
     /// Analog only: how far oscillator 2 bends 1, and 3 bends 2
     pub fm: [u8; 2],
@@ -622,6 +624,7 @@ impl Default for Instrument {
             shape: 0,
             timbre: 0x80,
             color: 0x80,
+            harmonic: Self::HARMONIC,
             oscs: Osc::DEFAULT,
             fm: [0; 2],
             damp: Self::DAMP,
@@ -662,6 +665,7 @@ impl Default for Instrument {
 }
 
 impl Instrument {
+    pub const HARMONIC: u8 = 0x80;
     pub const DAMP: u8 = 0xA0;
     pub const POSITION: u8 = 0x40;
 

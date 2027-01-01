@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::Instant;
 
-use braids_sys::rings::{Model, Rings, Settings, BLOCK_SIZE};
+use mutable_sys::rings::{Model, Rings, Settings, BLOCK_SIZE};
 use domtracker_core::io::{make_demo_breakbeat, write_wav_stereo_i16};
 use domtracker_dsp::engine::AudioEngine;
 

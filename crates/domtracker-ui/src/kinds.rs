@@ -11,8 +11,8 @@ fn describe(kind: InstrumentKind) -> (&'static str, &'static str) {
     match kind {
         InstrumentKind::None => ("EMPTY", "EMPTY SLOT. MAKES NO\nSOUND."),
         InstrumentKind::Macrosynth => (
-            "BRAIDS",
-            "48 MODELS\nANALOG WAVES, VOICES,\nFM, BELLS, PLUCKS,\nDRUMS AND NOISE.",
+            "BRAIDS+PLAITS",
+            "61 MODELS FROM MUTABLE\nINSTRUMENTS BRAIDS AND\nPLAITS.\n\nANALOG WAVES, CHORDS,\nFM, SPEECH, BELLS,\nPLUCKS, STRINGS, DRUMS\nAND NOISE.",
         ),
         InstrumentKind::Rings => (
             "RESONATOR",

@@ -1,6 +1,7 @@
 //! What the bottom row says while a button is held: what the others do together with it.
 //! With nothing held it shows `context_help` instead.
 
+use mutable_sys::plaits_model;
 use domtracker_core::model::{InstrumentKind, Project, EMPTY_U8, TRACK_COUNT};
 
 use crate::lab::LabRow;
@@ -196,8 +197,9 @@ impl UiState {
             (InstrumentKind::Sampler, 3) => Some(BY_16),
             (InstrumentKind::Sampler, 4) | (InstrumentKind::Macrosynth, 1) => Some(BY_8),
             (InstrumentKind::Sampler, _) | (_, 1) => Some("{D}:CHANGE"),
+            (InstrumentKind::Macrosynth, 4) => plaits_model(inst.shape).map(|_| BY_16),
             (InstrumentKind::Rings, 4 | 5) => Some(BY_16),
-            (InstrumentKind::Rings, 6) | (_, 4) => Some("{D}:SEMITONE"),
+            (InstrumentKind::Rings, 6) | (InstrumentKind::Macrosynth, 5) | (_, 4) => Some("{D}:SEMITONE"),
             _ => Some(BY_16),
         }
     }

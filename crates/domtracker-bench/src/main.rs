@@ -5,6 +5,7 @@
 //!   dtbench --probe [--secs S]                      cost of each instrument, filter and Roller effect
 //!   dtbench --make-stress DIR                       write the STRESS1..4 songs used for testing
 
+mod plaits;
 mod rings;
 mod stress;
 
@@ -26,6 +27,8 @@ usage: dtbench [--secs S] [--buf FRAMES] song.dtr...   load of each song, the id
        dtbench --parts [--secs S]                      what the idle engine spends its time on
        dtbench --rings [--secs S]                      what Mutable Instruments Rings would cost
        dtbench --rings-wav DIR                         a tune on each way of simplifying Rings
+       dtbench --plaits [--secs S]                     what the Mutable Instruments Plaits models would cost
+       dtbench --plaits-wav DIR                        a tune on each Plaits model
        dtbench --trace [--secs S] [--buf FRAMES]       where the slow buffers fall, rendering flat out
                                                        and paced like the app";
 
@@ -351,6 +354,14 @@ fn main() {
             }
             "--rings-wav" => {
                 rings::listen(Path::new(&args.next().expect("--rings-wav needs a folder")));
+                return;
+            }
+            "--plaits" => {
+                plaits::measure(secs.min(2.0));
+                return;
+            }
+            "--plaits-wav" => {
+                plaits::listen(Path::new(&args.next().expect("--plaits-wav needs a folder")));
                 return;
             }
             "--make-stress" => {
