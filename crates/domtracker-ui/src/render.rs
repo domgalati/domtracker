@@ -445,7 +445,7 @@ impl UiState {
                 }
                 "←→:INST  {O}+←→:+-16  {E}+{D}:EDIT".to_string()
             }
-            Screen::Perform => "HOLD A PAD:PLAY IT  {S}+PAD:SET ITS VALUES".to_string(),
+            Screen::Perform => self.perform.idle_help().to_string(),
             Screen::Mixer if self.mixer_col >= TRACK_COUNT => "↑↓:MOVE  ←:TRACKS  {E}+{D}:CHANGE".to_string(),
             Screen::Mixer => {
                 let what = ["LEVEL", "PAN (80=C)", "DUCK BY", "AMOUNT"][self.mixer_row];

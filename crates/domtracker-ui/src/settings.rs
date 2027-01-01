@@ -1,4 +1,4 @@
-//! Per-user settings (theme, font and PERFORM's quantize) as small readable text. File access lives in the app.
+//! Per-user settings (theme, font, and PERFORM's quantize and the user's own pads) as small readable text. File access lives in the app.
 
 use crate::font::FontId;
 use crate::framebuffer::{Color, Theme, ThemeId};
@@ -26,6 +26,7 @@ impl UiState {
             out.push_str(&format!("COLOR {name} {:02X}{:02X}{:02X}\n", c.0, c.1, c.2));
         }
         out.push_str(&format!("QUANTIZE {}\n", self.perform.quantize.name()));
+        out.push_str(&self.perform.pads_text());
         if self.game_best > 0 {
             out.push_str(&format!("SIGNAL {}\n", self.game_best));
         }
@@ -40,6 +41,11 @@ impl UiState {
                 if let Some(&id) = FontId::ALL.iter().find(|f| f.name() == name.trim()) {
                     self.font = id;
                 }
+                continue;
+            }
+            // So can moves
+            if let Some(pad) = line.strip_prefix("PAD ") {
+                self.perform.read_pad(pad);
                 continue;
             }
             let parts: Vec<&str> = line.split_whitespace().collect();

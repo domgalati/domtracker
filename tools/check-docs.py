@@ -34,6 +34,7 @@ PICTURES = {
     "mixer": "mixer_pan",
     "mod": "inst_mod",
     "perform": "perform",
+    "perform-pads": "perform_pick",
     "phrase": "phrase_fx",
     "plaits": "inst_plaits",
     "rings": "inst_rings",

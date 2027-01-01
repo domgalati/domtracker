@@ -941,6 +941,33 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
         u.tick_frame(200);
     })?;
     shot("perform_idle", &|u, _| u.screen = Screen::Perform)?;
+    // A bank of the user's own: STUTTER twice, set differently, and a move being chosen for a third pad
+    let own_pads = |u: &mut UiState, p: &mut Project| {
+        u.screen = Screen::Perform;
+        u.perform.bank = domtracker_ui::perform::BANK_COUNT - domtracker_ui::perform::USER_BANKS;
+        for (pad, faster) in [(Button::Edit, 0), (Button::Opt, 2)] {
+            u.set_button(pad, true, p);
+            for b in [Button::Right, Button::Right, Button::Right, Button::Down, Button::Alt] {
+                tap(u, p, &[b]);
+            }
+            for _ in 0..faster {
+                tap(u, p, &[Button::Right]);
+            }
+            u.set_button(pad, false, p);
+        }
+    };
+    shot("perform_own", &own_pads)?;
+    shot("perform_pick", &|u, p| {
+        own_pads(u, p);
+        u.set_button(Button::PadTop, true, p);
+        for b in [Button::Right, Button::Right, Button::Down, Button::Down] {
+            tap(u, p, &[b]);
+        }
+    })?;
+    shot("perform_pick_none", &|u, p| {
+        own_pads(u, p);
+        u.set_button(Button::PadLeft, true, p);
+    })?;
     shot("confirm", &|u, p| {
         (u.screen, u.project_row, u.dirty) = (Screen::Project, 7, true);
         tap(u, p, &[Button::Edit]);

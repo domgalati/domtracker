@@ -43,12 +43,15 @@ impl Pad {
 /// The buttons the pads are on, in the order `BANKS` lists them.
 const KEYS: [Button; 4] = [Button::Edit, Button::Opt, Button::PadTop, Button::PadLeft];
 
-pub const BANK_COUNT: usize = 6;
+/// Banks that come with pads on them, and empty ones after those for the user to lay out.
+const FIXED_BANKS: usize = 6;
+pub const USER_BANKS: usize = 6;
+pub const BANK_COUNT: usize = FIXED_BANKS + USER_BANKS;
 
-/// The pads, four at a time. Only one GLITCH effect is heard at once on a track, so most banks mix
+/// The pads of the fixed banks, four at a time. Only one GLITCH effect is heard at once on a track, so most banks mix
 /// those with others that stack.
 #[rustfmt::skip]
-const BANKS: [(&str, [Pad; 4]); BANK_COUNT] = {
+const BANKS: [(&str, [Pad; 4]); FIXED_BANKS] = {
     use Pad::*;
     [
         ("MAIN",   [Loop, Fx(FxCmd::Lps), Fx(FxCmd::Eht), Fx(FxCmd::Gat)]),
@@ -60,23 +63,66 @@ const BANKS: [(&str, [Pad; 4]); BANK_COUNT] = {
     ]
 };
 
+/// A pad the user has put a move on. It has settings of its own, so a bank can have the same move
+/// several ways.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct UserPad {
+    id: usize,
+    set: [usize; 2],
+}
+
+/// Where the cursor is while choosing a move for a pad: 0 for none or a fixed bank from 1, then a
+/// pad in it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Pick {
+    bank: usize,
+    row: usize,
+}
+
+impl Pick {
+    fn at(id: Option<usize>) -> Self {
+        let place = id.and_then(|id| {
+            BANKS.iter().enumerate().find_map(|(b, (_, pads))| Some((b, pads.iter().position(|p| p.id() == id)?)))
+        });
+        place.map_or(Self { bank: 0, row: 0 }, |(b, row)| Self { bank: b + 1, row })
+    }
+
+    fn id(self) -> Option<usize> {
+        Some(BANKS[self.bank.checked_sub(1)?].1[self.row].id())
+    }
+
+    fn step(&mut self, btn: Button) {
+        match btn {
+            Button::Left => self.bank = (self.bank + FIXED_BANKS) % (FIXED_BANKS + 1),
+            Button::Right => self.bank = (self.bank + 1) % (FIXED_BANKS + 1),
+            Button::Up => self.row = (self.row + KEYS.len() - 1) % KEYS.len(),
+            _ => self.row = (self.row + 1) % KEYS.len(),
+        }
+    }
+}
+
 /// A pad being held down.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HeldPad {
     key: Button,
-    id: usize,
+    /// Its bank, and which of the four it is.
+    at: (usize, usize),
     /// The tracks it is playing on, one bit each.
     mask: u8,
     /// Pressed with Shift, to change its settings without playing it.
     silent: bool,
+    /// The move being chosen for it, which it gets when it's let go. Only on the user's banks.
+    pick: Option<Pick>,
 }
 
 #[derive(Debug, Clone)]
 pub struct PerformState {
     /// Which four pads are under the buttons.
     pub bank: usize,
-    /// How each move is set, remembered per move: left and right, then up and down.
+    /// How each move is set on the fixed banks, remembered per move: left and right, then up and down.
     settings: [[usize; 2]; MOVES],
+    /// What's on the user's banks. Kept with the user's settings.
+    user: [[Option<UserPad>; 4]; USER_BANKS],
     /// Tracks picked to be played together, one bit each. Empty means just the cursor's track.
     pub group: u8,
     /// Pads held down, oldest first. The D-pad shapes the last.
@@ -99,6 +145,7 @@ impl Default for PerformState {
         Self {
             bank: 0,
             settings,
+            user: Default::default(),
             group: 0,
             held: Vec::new(),
             alt_tap: false,
@@ -134,54 +181,122 @@ fn axis_lens(id: usize) -> [usize; 2] {
     }
 }
 
-/// Whether a move is playing on a track.
-fn is_on(head: &TrackPlayhead, id: usize) -> bool {
+/// A move with its settings at these places along its axes.
+fn move_with(id: usize, [amount, shape]: [usize; 2]) -> Move {
     match id {
-        LOOP => head.bend.is_some_and(|b| b != Bend::Reverse),
-        REVERSE => head.bend == Some(Bend::Reverse),
-        _ => head.fx[id - FIRST_FX].is_some(),
+        LOOP => Move::Bend(Bend::LOOPS[amount]),
+        REVERSE => Move::Bend(Bend::Reverse),
+        _ => Move::Fx(FxMove::live(id - FIRST_FX, amount, shape)),
     }
 }
 
-/// Whether a move has been pressed for a track but hasn't started yet.
-fn is_waiting(head: &TrackPlayhead, id: usize) -> bool {
+/// Those places in words.
+fn setting_names(id: usize, [amount, shape]: [usize; 2]) -> [String; 2] {
     match id {
-        LOOP => head.bend_waiting.is_some_and(|b| b != Bend::Reverse),
-        REVERSE => head.bend_waiting == Some(Bend::Reverse),
-        _ => head.fx_waiting[id - FIRST_FX],
+        LOOP => [Bend::LOOPS[amount].amount(), String::new()],
+        REVERSE => Default::default(),
+        _ => {
+            let m = &FxMove::ALL[id - FIRST_FX];
+            [m.amounts[amount].0.to_string(), m.shapes.get(shape).map_or(String::new(), |s| s.0.to_string())]
+        }
+    }
+}
+
+/// How a move is playing on a track, if it is.
+fn playing(head: &TrackPlayhead, id: usize) -> Option<Move> {
+    match id {
+        LOOP => head.bend.filter(|&b| b != Bend::Reverse).map(Move::Bend),
+        REVERSE => head.bend.filter(|&b| b == Bend::Reverse).map(Move::Bend),
+        _ => head.fx[id - FIRST_FX].map(Move::Fx),
+    }
+}
+
+/// The same for a move that has been pressed for a track but hasn't started yet.
+fn waiting(head: &TrackPlayhead, id: usize) -> Option<Move> {
+    match id {
+        LOOP => head.bend_waiting.filter(|&b| b != Bend::Reverse).map(Move::Bend),
+        REVERSE => head.bend_waiting.filter(|&b| b == Bend::Reverse).map(Move::Bend),
+        _ => head.fx_waiting[id - FIRST_FX].map(Move::Fx),
     }
 }
 
 impl PerformState {
-    fn current(&self, id: usize) -> Move {
-        let [amount, shape] = self.settings[id];
-        match id {
-            LOOP => Move::Bend(Bend::LOOPS[amount]),
-            REVERSE => Move::Bend(Bend::Reverse),
-            _ => Move::Fx(FxMove::live(id - FIRST_FX, amount, shape)),
+    fn user_pad(&self, (bank, slot): (usize, usize)) -> Option<UserPad> {
+        self.user[bank.checked_sub(FIXED_BANKS)?][slot]
+    }
+
+    /// The move on a pad, unless it's empty.
+    fn id_at(&self, at: (usize, usize)) -> Option<usize> {
+        match BANKS.get(at.0) {
+            Some((_, pads)) => Some(pads[at.1].id()),
+            None => self.user_pad(at).map(|p| p.id),
         }
     }
 
-    /// Where a move stands on each of its axes, in words.
-    fn setting_names(&self, id: usize) -> [String; 2] {
-        let [amount, shape] = self.settings[id];
-        match id {
-            LOOP => [Bend::LOOPS[amount].amount(), String::new()],
-            REVERSE => Default::default(),
-            _ => {
-                let m = &FxMove::ALL[id - FIRST_FX];
-                [m.amounts[amount].0.to_string(), m.shapes.get(shape).map_or(String::new(), |s| s.0.to_string())]
+    /// The move on a pad and how it's set there.
+    fn pad_at(&self, at: (usize, usize)) -> Option<(usize, [usize; 2])> {
+        let id = self.id_at(at)?;
+        Some((id, self.user_pad(at).map_or(self.settings[id], |p| p.set)))
+    }
+
+    /// What a pad would be with the move being chosen for it. A new one starts the way it's set on
+    /// its fixed bank.
+    fn picked(&self, at: (usize, usize), pick: Pick) -> Option<(usize, [usize; 2])> {
+        let id = pick.id()?;
+        self.pad_at(at).filter(|p| p.0 == id).or(Some((id, self.settings[id])))
+    }
+
+    fn apply_pick(&mut self, at: (usize, usize), pick: Pick) {
+        self.user[at.0 - FIXED_BANKS][at.1] = self.picked(at, pick).map(|(id, set)| UserPad { id, set });
+    }
+
+    /// The user's pads as lines for the settings file: bank, pad, both settings, then the move.
+    pub(crate) fn pads_text(&self) -> String {
+        let mut out = String::new();
+        for (b, bank) in self.user.iter().enumerate() {
+            for (slot, pad) in bank.iter().enumerate() {
+                if let Some(UserPad { id, set: [amount, shape] }) = *pad {
+                    out += &format!("PAD {} {} {amount} {shape} {}\n", b + 1, slot + 1, move_name(id));
+                }
             }
         }
+        out
     }
 
-    /// Turns a move up or down along an axis, stopping at either end. Returns whether it changed.
-    fn step(&mut self, id: usize, axis: usize, up: bool) -> bool {
+    /// Reads what follows `PAD` on one of those lines. `None` if it makes no sense.
+    pub(crate) fn read_pad(&mut self, text: &str) -> Option<()> {
+        let mut parts = text.splitn(5, ' ');
+        let mut number = || parts.next()?.parse::<usize>().ok();
+        let (bank, slot, set) = (number()?, number()?, [number()?, number()?]);
+        let name = parts.next()?.trim();
+        let id = (0..MOVES).find(|&id| move_name(id) == name)?;
+        let pad = self.user.get_mut(bank.checked_sub(1)?)?.get_mut(slot.checked_sub(1)?)?;
+        let lens = axis_lens(id);
+        *pad = Some(UserPad { id, set: std::array::from_fn(|i| set[i].min(lens[i].saturating_sub(1))) });
+        Some(())
+    }
+
+    /// The bottom row with nothing held.
+    pub(crate) fn idle_help(&self) -> &'static str {
+        if (0..KEYS.len()).any(|slot| self.id_at((self.bank, slot)).is_none()) {
+            "HOLD AN EMPTY PAD:CHOOSE ITS MOVE"
+        } else {
+            "HOLD A PAD:PLAY IT  {S}+PAD:SET ITS VALUES"
+        }
+    }
+
+    /// Turns a pad's move up or down along an axis, stopping at either end. Returns whether it changed.
+    fn step(&mut self, at: (usize, usize), axis: usize, up: bool) -> bool {
+        let Some((id, mut set)) = self.pad_at(at) else { return false };
         let last = axis_lens(id)[axis].saturating_sub(1);
-        let at = &mut self.settings[id][axis];
-        let before = *at;
-        *at = if up { (before + 1).min(last) } else { before.saturating_sub(1) };
-        *at != before
+        let before = set[axis];
+        set[axis] = if up { (before + 1).min(last) } else { before.saturating_sub(1) };
+        if at.0 < FIXED_BANKS {
+            self.settings[id] = set;
+        } else {
+            self.user[at.0 - FIXED_BANKS][at.1] = Some(UserPad { id, set });
+        }
+        set[axis] != before
     }
 
     /// The action for a pad that was just pressed, which waits for `quantize`.
@@ -195,10 +310,10 @@ impl PerformState {
 
     /// The action that changes how a pressed pad plays, or takes it off again.
     fn play(&self, pad: HeldPad, on: bool) -> UiAction {
-        if pad.silent {
+        let Some((id, set)) = self.pad_at(pad.at).filter(|_| !pad.silent) else {
             return UiAction::None;
-        }
-        match self.current(pad.id) {
+        };
+        match move_with(id, set) {
             Move::Bend(bend) => UiAction::Bend { mask: pad.mask, bend: on.then_some(bend), start: None },
             Move::Fx(fx) => UiAction::LiveFx { mask: pad.mask, fx, on, start: None },
         }
@@ -211,14 +326,23 @@ impl PerformState {
 
     /// What the D-pad does to the pad being held, if there is one.
     pub(crate) fn held_help(&self) -> Option<String> {
-        let [amount, shape] = axis_names(self.held.last()?.id);
+        let pad = self.held.last()?;
+        if let Some(pick) = pad.pick {
+            let values = if pick.id().is_some() { "{A}:SET VALUES  " } else { "" };
+            return Some(format!("←→:BANK  ↑↓:MOVE  {values}RELEASE:OK"));
+        }
+        let [amount, shape] = axis_names(self.id_at(pad.at)?);
         let mut help = String::new();
         for (arrows, name) in [("←→", amount), ("↑↓", shape)] {
             if !name.is_empty() {
                 help += &format!("{arrows}:{name}  ");
             }
         }
-        Some(help + if self.is_setting() { "NOT PLAYING" } else { "{A}:LATCH" })
+        Some(help + match pad.silent {
+            true if pad.at.0 >= FIXED_BANKS => "{A}:CHANGE MOVE",
+            true => "NOT PLAYING",
+            false => "{A}:LATCH",
+        })
     }
 }
 
@@ -249,9 +373,16 @@ impl UiState {
     pub(crate) fn perform_release(&mut self, btn: Button) -> Option<UiAction> {
         let at = self.perform.held.iter().position(|h| h.key == btn)?;
         let pad = self.perform.held.remove(at);
-        if pad.id < FIRST_FX && !pad.silent {
-            // A track has one bend, so another that's still held takes over, or already has
-            if let Some(&other) = self.perform.held.iter().rev().find(|h| h.id < FIRST_FX && !h.silent) {
+        if let Some(pick) = pad.pick {
+            self.perform.apply_pick(pad.at, pick);
+            return Some(UiAction::None);
+        }
+        // A track has one bend, and each effect once, so another pad for it that's still held on the
+        // same tracks takes over, or already has
+        let layer = |h: &HeldPad| self.perform.id_at(h.at).map(|id| if id < FIRST_FX { LOOP } else { id });
+        if !pad.silent {
+            let same = |h: &&HeldPad| !h.silent && h.mask == pad.mask && layer(h) == layer(&pad);
+            if let Some(&other) = self.perform.held.iter().rev().find(same) {
                 return Some(self.perform.play(other, true));
             }
         }
@@ -298,8 +429,15 @@ impl UiState {
             return None;
         }
         if let Some(slot) = KEYS.iter().position(|&k| k == btn) {
-            let id = BANKS[self.perform.bank].1[slot].id();
-            let pad = HeldPad { key: btn, id, mask: self.perform_targets(), silent: self.held.shift };
+            let at = (self.perform.bank, slot);
+            let empty = self.perform.id_at(at).is_none();
+            let pad = HeldPad {
+                key: btn,
+                at,
+                mask: self.perform_targets(),
+                silent: self.held.shift || (empty && !self.held.alt),
+                pick: empty.then(|| Pick::at(None)),
+            };
             self.perform.held.retain(|h| h.key != btn);
             // With Alt already down it is latched from the start
             if pad.silent || !self.held.alt {
@@ -308,6 +446,19 @@ impl UiState {
             return Some(self.perform.press(pad));
         }
         if btn == Button::Alt {
+            if let Some(pad) = self.perform.held.last().copied().filter(|h| h.silent && h.at.0 >= FIXED_BANKS) {
+                // Goes back and forth between choosing the pad's move and setting it
+                let pick = match pad.pick {
+                    Some(pick) if pick.id().is_none() => return Some(UiAction::None),
+                    Some(pick) => {
+                        self.perform.apply_pick(pad.at, pick);
+                        None
+                    }
+                    None => Some(Pick::at(self.perform.id_at(pad.at))),
+                };
+                self.perform.held.last_mut().unwrap().pick = pick;
+                return Some(UiAction::None);
+            }
             // Forgetting what's held leaves it playing
             if self.perform.held.is_empty() {
                 self.perform.alt_tap = true;
@@ -322,9 +473,11 @@ impl UiState {
             return Some(UiAction::None);
         }
         let up = matches!(btn, Button::Up | Button::Right);
-        if let Some(&pad) = self.perform.held.last() {
+        if let Some(pick) = self.perform.held.last_mut().and_then(|h| h.pick.as_mut()) {
+            pick.step(btn);
+        } else if let Some(&pad) = self.perform.held.last() {
             let axis = matches!(btn, Button::Up | Button::Down) as usize;
-            if self.perform.step(pad.id, axis, up) {
+            if self.perform.step(pad.at, axis, up) {
                 return Some(self.perform.play(pad, true));
             }
         } else if self.held.alt {
@@ -347,8 +500,8 @@ impl UiState {
                     self.song_track = (self.song_track + step) % TRACK_COUNT;
                 }
                 _ => {
-                    let step = if up { 1 } else { BANKS.len() - 1 };
-                    self.perform.bank = (self.perform.bank + step) % BANKS.len();
+                    let step = if up { 1 } else { BANK_COUNT - 1 };
+                    self.perform.bank = (self.perform.bank + step) % BANK_COUNT;
                 }
             }
         }
@@ -444,7 +597,9 @@ impl UiState {
                 break;
             }
             let w = width(label) - 1;
-            let held = self.perform.held.iter().any(|h| h.id == *id && !h.silent && h.mask & (1 << tr) != 0);
+            let held = self.perform.held.iter().any(|h| {
+                !h.silent && h.mask & (1 << tr) != 0 && self.perform.id_at(h.at) == Some(*id)
+            });
             if held {
                 fb.fill_rect(x, y - 2, w, 11, t.accent);
             } else {
@@ -466,17 +621,29 @@ impl UiState {
             (true, true) => (["A", "B", "Y", "X"], [bottom, right, top, left]),
             (false, _) => (["Z", "X", "C", "V"], [right, bottom, top, left]),
         };
-        let (bank, pads) = &BANKS[self.perform.bank];
+        let bank = self.perform.bank;
         let targets = self.perform_targets();
-        for (slot, pad) in pads.iter().enumerate() {
-            let ((x, y), id) = (places[slot], pad.id());
+        for (slot, &(x, y)) in places.iter().enumerate() {
+            let at = (bank, slot);
             let pressed = self.perform.held.iter().find(|h| h.key == KEYS[slot]);
-            let on_any = |tracks: u8, is: fn(&TrackPlayhead, usize) -> bool| {
-                heads.iter().enumerate().any(|(tr, h)| tracks & (1 << tr) != 0 && is(h, id))
+            let pick = pressed.and_then(|h| h.pick);
+            let pad = pick.map_or_else(|| self.perform.pad_at(at), |p| self.perform.picked(at, p));
+            let Some((id, set)) = pad else {
+                fb.fill_rect(x, y, W, H, t.panel);
+                fb.draw_rect_outline(x, y, W, H, if pressed.is_some() { t.accent } else { t.border });
+                fb.draw_str_px(x + 3, y + 3, names[slot], t.cyan, None);
+                fb.draw_str_px(x + 12, y + 3, "EMPTY", t.faint, None);
+                continue;
             };
-            let latched = on_any(targets, is_on);
+            // The user's banks can have a move on several pads, so there it has to be set the same too
+            let same = |m: Move| bank < FIXED_BANKS || m == move_with(id, set);
+            let on_any = |tracks: u8, how: fn(&TrackPlayhead, usize) -> Option<Move>| {
+                let on = |(tr, h): (usize, &TrackPlayhead)| tracks & (1 << tr) != 0 && how(h, id).is_some_and(same);
+                pick.is_none() && heads.iter().enumerate().any(on)
+            };
+            let latched = on_any(targets, playing);
             // Blinks until its time comes, like a queued cell on SONG
-            let held = if on_any(pressed.map_or(targets, |h| h.mask), is_waiting) {
+            let held = if on_any(pressed.map_or(targets, |h| h.mask), waiting) {
                 self.blink_ms % 300 < 180
             } else {
                 pressed.is_some_and(|h| !h.silent)
@@ -487,13 +654,14 @@ impl UiState {
                 if held { (t.on_accent, t.on_accent, t.on_accent) } else { (t.cyan, t.fg, t.dim) };
             fb.draw_str_px(x + 3, y + 3, names[slot], key_col, None);
             fb.draw_str_px(x + 12, y + 3, move_name(id), name_col, None);
-            let set = self.perform.setting_names(id).join(" ");
+            let set = setting_names(id, set).join(" ");
             fb.draw_str_px(x + 12, y + 13, set.trim_end(), set_col, None);
         }
         let (x, y) = place(1, 1);
-        let count = format!("BANK {}/{}", self.perform.bank + 1, BANKS.len());
+        let count = format!("BANK {}/{BANK_COUNT}", bank + 1);
+        let name = BANKS.get(bank).map_or_else(|| format!("USER {}", bank + 1 - FIXED_BANKS), |b| b.0.to_string());
         fb.draw_str_px(x + (W - count.len() * 6) / 2, y + 3, &count, t.dim, None);
-        fb.draw_str_px(x + (W - bank.len() * 6) / 2, y + 13, bank, t.accent, None);
+        fb.draw_str_px(x + (W - name.len() * 6) / 2, y + 13, &name, t.accent, None);
         let (x, y) = place(0, 0);
         fb.draw_str_px(x + 3, y + 3, "QUANTIZE", t.dim, None);
         fb.draw_str_px(x + 3, y + 13, self.perform.quantize.name(), t.accent, None);
@@ -514,13 +682,31 @@ impl UiState {
             }
             return;
         };
-        fb.draw_str_px(X + 6, Y + 5, move_name(pad.id), t.accent, None);
+        if let Some(pick) = pad.pick {
+            let (title, moves) = match pick.bank.checked_sub(1) {
+                Some(b) => (BANKS[b].0, BANKS[b].1.map(|p| move_name(p.id())).to_vec()),
+                None => ("NONE", vec!["EMPTY"]),
+            };
+            fb.draw_str_px(X + 6, Y + 5, "←→", t.cyan, None);
+            fb.draw_str_px(X + 24, Y + 5, title, t.accent, None);
+            let row = if pick.bank == 0 { 0 } else { pick.row };
+            for (i, name) in moves.iter().enumerate() {
+                let y = Y + 20 + i * 12;
+                if i == row {
+                    fb.fill_rect(X + 6, y - 2, W, 11, t.accent);
+                }
+                fb.draw_str_px(X + 24, y, name, if i == row { t.on_accent } else { t.fg }, None);
+            }
+            return;
+        }
+        let Some((id, set)) = self.perform.pad_at(pad.at) else { return };
+        fb.draw_str_px(X + 6, Y + 5, move_name(id), t.accent, None);
         if pad.silent {
             fb.draw_str_px(X + 92 - 18, Y + 5, "SET", t.cyan, None);
         }
-        let lens = axis_lens(pad.id);
+        let lens = axis_lens(id);
         let [across, down] = lens.map(|n| n.max(1));
-        let [at_x, at_y] = self.perform.settings[pad.id];
+        let [at_x, at_y] = set;
         let (top, height) = (Y + 16, 28);
         // Up on the D-pad is up here
         for col in 0..across {
@@ -536,8 +722,8 @@ impl UiState {
                 fb.fill_rect(X + 6 + x0, top + y0, x1 - x0 - 1, y1 - y0 - 1, col);
             }
         }
-        let set = self.perform.setting_names(pad.id);
-        for (i, (arrows, name)) in ["←→", "↑↓"].iter().zip(axis_names(pad.id)).enumerate() {
+        let set = setting_names(id, set);
+        for (i, (arrows, name)) in ["←→", "↑↓"].iter().zip(axis_names(id)).enumerate() {
             if name.is_empty() {
                 continue;
             }
@@ -560,11 +746,9 @@ mod tests {
         for id in 0..MOVES {
             assert!(ids.contains(&id), "{} is on no pad", move_name(id));
             assert!(move_name(id).len() <= 9, "{}", move_name(id));
-            let mut s = PerformState::default();
             for amount in 0..axis_lens(id)[0].max(1) {
                 for shape in 0..axis_lens(id)[1].max(1) {
-                    s.settings[id] = [amount, shape];
-                    let set = s.setting_names(id);
+                    let set = setting_names(id, [amount, shape]);
                     assert!(set.join(" ").trim_end().len() <= 9, "{}: {set:?}", move_name(id));
                     for (name, set) in axis_names(id).iter().zip(&set) {
                         assert!(2 + name.len() + set.len() <= 14, "{}: {name} {set}", move_name(id));

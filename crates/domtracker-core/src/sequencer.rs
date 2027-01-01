@@ -151,8 +151,8 @@ pub struct TrackPlayhead {
     pub fx: [Option<LiveFx>; FxMove::COUNT],
     /// The bend waiting for its time to start, if one is.
     pub bend_waiting: Option<Bend>,
-    /// Which effects are waiting for their time to start, in the order of `FxMove::ALL`.
-    pub fx_waiting: [bool; FxMove::COUNT],
+    /// The effects waiting for their time to start, in the order of `FxMove::ALL`.
+    pub fx_waiting: [Option<LiveFx>; FxMove::COUNT],
     /// Where the track would be without the bend. Same as the playhead when it isn't bent.
     pub ghost: StepPos,
     /// Song row whose cell takes over this track on the next bar. An empty cell stops it,
@@ -432,7 +432,7 @@ impl Sequencer {
         head.fx = std::array::from_fn(|i| perf.fx[i].on);
         head.bend_waiting = perf.bend_request.waiting(self.global_tick, head.bend);
         head.fx_waiting =
-            std::array::from_fn(|i| perf.fx[i].request.waiting(self.global_tick, perf.fx[i].on).is_some());
+            std::array::from_fn(|i| perf.fx[i].request.waiting(self.global_tick, perf.fx[i].on));
         head.queued = self.launches[track].map(|l| l.song_row);
         head
     }

@@ -90,9 +90,10 @@ impl SettingsFile {
         Self { path, saved: ui.settings_text() }
     }
 
-    /// Waits for Edit to be released, so tuning a colour writes once rather than every step.
+    /// Waits for Edit and any pads to be released, so tuning a colour or a pad writes once rather than
+    /// every step.
     pub fn save_if_changed(&mut self, ui: &UiState) {
-        if ui.held.edit {
+        if ui.held.edit || !ui.perform.held.is_empty() {
             return;
         }
         let text = ui.settings_text();

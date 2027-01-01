@@ -740,14 +740,14 @@ mod tests {
                 run_steps(&mut seq, &p, 1);
                 let h = seq.playhead(0);
                 assert_eq!((h.bend, h.fx[g]), (None, None), "{quantize:?} on step {step}");
-                assert_eq!((h.bend_waiting, h.fx_waiting[g]), (Some(Bend::Loop(2)), true));
+                assert_eq!((h.bend_waiting, h.fx_waiting[g].is_some()), (Some(Bend::Loop(2)), true));
             }
             // Changed while it waits, it still waits
             seq.set_bend(0, Some(Bend::Loop(3)));
             run_steps(&mut seq, &p, 1);
             let h = seq.playhead(0);
             assert_eq!((h.bend, h.fx[g]), (Some(Bend::Loop(3)), Some(gate(0))), "{quantize:?}");
-            assert_eq!((h.bend_waiting, h.fx_waiting[g]), (None, false));
+            assert_eq!((h.bend_waiting, h.fx_waiting[g].is_some()), (None, false));
             // Once it plays, changing it is immediate, even by pressing it again. So is letting go
             seq.start_bend(0, Bend::Loop(1), quantize, 0);
             seq.start_fx(0, gate(1), quantize, 0);

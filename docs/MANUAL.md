@@ -538,7 +538,7 @@ The four face buttons are pads. **Hold one to play its move straight away, or [l
 
 | | With no pad held | While holding a pad |
 | --- | --- | --- |
-| **`Left/Right`** | Change bank: six sets of four pads | Change its main setting, such as the length of `LOOP` or the rate of `GATE` |
+| **`Left/Right`** | Change bank: six sets of four pads, then six [you lay out yourself](#lay-out-your-own-pads) | Change its main setting, such as the length of `LOOP` or the rate of `GATE` |
 | **`Up/Down`** | Choose a track | Change its second setting, if it has one |
 | **Tap `Audition`** | Add the track to a group, or remove it. Moves are then played on the whole group | Latch everything you're holding, so it keeps going hands-free |
 
@@ -572,6 +572,26 @@ A pad blinks while it waits. Keep holding it, or latch it. If you let go early, 
 With `QUANTIZE` on, `LOOP` repeats the steps before it starts, and `STUTTER` and `PITCH RPT` the step they start on.
 
 Only the start waits. Letting go, ending a latched move and changing a move's settings while it plays all happen on the next step. If you press `REVERSE` during a `LOOP`, or the other way around, the first goes on until the second takes over. DomTracker remembers `QUANTIZE` for every song.
+
+#### Lay out your own pads
+<p align="center">
+  <img src="images/perform-pads.png" alt="The PERFORM screen on bank USER 1, with STUTTER on two pads at different rates, and a move being chosen for a third">
+</p>
+
+Banks 7 to 12, `USER 1` to `USER 6`, start empty. From `MAIN`, press left to reach `USER 6`.
+
+1. Hold an empty pad.
+2. Choose a move: `Left/Right` goes through the banks below, and `Up/Down` through the moves in each.
+3. To set its values too, tap `Audition`, then use the D-pad.
+4. Let go of the pad.
+
+It now plays like any other pad. **Each of these pads has its own settings**, so you can put `STUTTER` on all four at different rates. A new one starts with the values the move has on its own bank.
+
+To change a pad, hold `Shift` and press it. The D-pad then sets its values, and a tap of `Audition` switches to choosing its move. Choose `NONE`, to the left of `MAIN`, to empty it.
+
+A track plays each move one way at a time. With two `STUTTER` pads held, you hear the last one you pressed; let it go and the other comes back. Tapping either ends a latched `STUTTER`.
+
+DomTracker remembers these pads for every song.
 
 #### Banks and moves
 | Bank | `Edit` | `Opt` | Top | Left |
@@ -717,7 +737,7 @@ You can keep working while it exports. Press `Edit` again to cancel. Exporting a
 * Hold `Edit` and press left or right on `FONT` to try all 12.
 * In `THEME VIEW`, hold `Edit` and press left or right on `PRESET` to try the 6 themes.
 * To make your own, choose a colour with `Up/Down` and red, green or blue with `Left/Right`, then change it with `Edit + D-Pad`. The last row puts the preset's colours back.
-* Your theme, font and `QUANTIZE` on PERFORM are remembered in `~/.config/domtracker/settings.txt` (or under `$XDG_CONFIG_HOME`), and in `%APPDATA%\domtracker` on Windows.
+* Your theme, font, and `QUANTIZE` and your own pads on PERFORM are remembered in `~/.config/domtracker/settings.txt` (or under `$XDG_CONFIG_HOME`), and in `%APPDATA%\domtracker` on Windows.
 
 ## Effects
 

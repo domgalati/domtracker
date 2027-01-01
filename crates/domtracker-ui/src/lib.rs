@@ -1075,11 +1075,94 @@ mod tests {
     }
 
     #[test]
+    fn empty_banks_take_moves_with_settings_of_their_own() {
+        use crate::perform::{BANK_COUNT, USER_BANKS};
+        use crate::state::UiAction;
+        let mut p = create_demo_project(44100);
+        let mut ui = UiState { screen: Screen::Perform, ..Default::default() };
+        ui.perform.bank = BANK_COUNT - USER_BANKS;
+        let stutter = |a: UiAction| match a {
+            UiAction::LiveFx { fx, on, .. } if fx.cmd() == FxCmd::Stu => Some((fx.amount(), on)),
+            UiAction::None => None,
+            a => panic!("{a:?}"),
+        };
+        let help = |ui: &UiState, p: &_| {
+            let help = ui.hint(&ui.held_help(p).unwrap().1);
+            assert!(help.chars().count() <= 52, "{help}");
+            help
+        };
+        // Letting go without choosing leaves it empty, and latching an empty pad does nothing
+        tap(&mut ui, &mut p, &[Button::Edit]);
+        tap(&mut ui, &mut p, &[Button::Alt, Button::Edit]);
+        assert!(!ui.settings_text().contains("PAD "));
+        assert_eq!(ui.perform.group, 0);
+
+        // STUTTER is the second move of the third bank. Audition goes on to its settings
+        for (pad, faster) in [(Button::Edit, 0), (Button::Opt, 2)] {
+            assert_eq!(stutter(ui.set_button(pad, true, &mut p)), None);
+            tap(&mut ui, &mut p, &[Button::Alt]);
+            for btn in [Button::Right, Button::Right, Button::Right, Button::Down] {
+                assert_eq!(stutter(ui.set_button(btn, true, &mut p)), None);
+            }
+            assert!(help(&ui, &p).contains("SET VALUES"));
+            tap(&mut ui, &mut p, &[Button::Alt]);
+            assert!(help(&ui, &p).contains("CHANGE MOVE"));
+            for _ in 0..faster {
+                assert_eq!(stutter(ui.set_button(Button::Right, true, &mut p)), None);
+            }
+            assert_eq!(stutter(ui.set_button(pad, false, &mut p)), None);
+        }
+        assert_eq!((ui.song_track, ui.perform.group), (0, 0));
+
+        // Each plays its own way. Letting one go brings back the other, which is still held
+        assert_eq!(stutter(ui.set_button(Button::Edit, true, &mut p)), Some(("1/16", true)));
+        assert_eq!(stutter(ui.set_button(Button::Opt, true, &mut p)), Some(("1/64", true)));
+        assert_eq!(stutter(ui.set_button(Button::Opt, false, &mut p)), Some(("1/16", true)));
+        assert_eq!(stutter(ui.set_button(Button::Edit, false, &mut p)), Some(("1/16", false)));
+        // So does the one on CHOP
+        ui.perform.bank = 2;
+        assert_eq!(stutter(ui.set_button(Button::Opt, true, &mut p)), Some(("1/16", true)));
+        ui.set_button(Button::Opt, false, &mut p);
+
+        // They're remembered, whatever else is in the file
+        let text = ui.settings_text();
+        let mut later = UiState { screen: Screen::Perform, ..Default::default() };
+        later.apply_settings(&text);
+        assert_eq!(later.settings_text(), text);
+        for bad in ["PAD", "PAD 7 1 0 0 LOOP", "PAD 0 0 0 0 LOOP", "PAD 1 3 0 0 NOPE", "PAD 1 3 LOOP"] {
+            later.apply_settings(bad);
+        }
+        assert_eq!(later.settings_text(), text);
+        later.apply_settings("PAD 6 4 99 99 TAPE STOP");
+        later.perform.bank = BANK_COUNT - 1;
+        let a = later.set_button(Button::PadLeft, true, &mut p);
+        assert!(matches!(a, UiAction::LiveFx { fx, .. } if fx.cmd() == FxCmd::Tps && fx.amount() == "4 BT"));
+
+        // Shift and a pad, then Audition, chooses again. Going back to the same move keeps its settings
+        ui.perform.bank = BANK_COUNT - USER_BANKS;
+        let change = |ui: &mut UiState, p: &mut _, steps: &[Button]| {
+            ui.set_button(Button::Shift, true, p);
+            ui.set_button(Button::Opt, true, p);
+            ui.set_button(Button::Shift, false, p);
+            tap(ui, p, &[Button::Alt]);
+            for &b in steps {
+                tap(ui, p, &[b]);
+            }
+            ui.set_button(Button::Opt, false, p);
+        };
+        change(&mut ui, &mut p, &[Button::Right, Button::Left]);
+        assert_eq!(ui.settings_text(), text);
+        change(&mut ui, &mut p, &[Button::Left, Button::Left, Button::Left]);
+        assert_eq!(ui.settings_text().matches("PAD ").count(), 1, "NONE empties it");
+        assert!(!ui.dirty);
+    }
+
+    #[test]
     fn help_fits_for_every_pad_held() {
         let mut p = create_demo_project(44100);
         for pad_hints in [true, false] {
             let mut ui = UiState { screen: Screen::Perform, pad_hints, ..Default::default() };
-            for bank in 0..crate::perform::BANK_COUNT {
+            for bank in 0..crate::perform::BANK_COUNT - crate::perform::USER_BANKS {
                 ui.perform.bank = bank;
                 for btn in [Button::Edit, Button::Opt, Button::PadTop, Button::PadLeft] {
                     ui.set_button(btn, true, &mut p);
