@@ -59,7 +59,7 @@ impl UiState {
             return Some(("", format!("{move_by}  {{A}}:HEAR  RELEASE {{E}}:OK  {{O}}:CANCEL")));
         }
         let h = self.held;
-        if self.screen == Screen::Perform && !h.shift && !self.map_open() {
+        if self.screen == Screen::Perform && (!h.shift || self.perform.is_setting()) && !self.map_open() {
             if let Some(help) = self.perform.held_help() {
                 return Some(("", help));
             }
@@ -125,6 +125,7 @@ impl UiState {
                 let phrase = project.chains[self.chain_id as usize].rows[self.chain_row].phrase;
                 (phrase != EMPTY_U8).then_some("{E}:CLONE")
             }
+            Screen::Perform => Some("PAD:SET VALUES"),
             Screen::Lab if self.lab.row == LabRow::Offset => Some("{E}:CUT HERE"),
             Screen::Lab if self.lab.row.on_second_page() => None,
             Screen::Lab => self.lab_sliced(project).then_some("{E}:SPLIT"),

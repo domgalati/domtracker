@@ -975,6 +975,14 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
     for btn in [Button::Edit, Button::PadLeft] {
         ui_prf.set_button(btn, false, &mut copy);
     }
+    for btn in [Button::Shift, Button::Opt] {
+        ui_prf.set_button(btn, true, &mut copy);
+    }
+    ui_prf.render(&mut fb, project, live.sequencer.mode, &live.playheads(), &live.track_peaks, &live.scope);
+    write_ppm(&dir.join("perform_set.ppm"), &fb.pixels, FB_W, FB_H).map_err(|e| e.to_string())?;
+    for btn in [Button::Opt, Button::Shift] {
+        ui_prf.set_button(btn, false, &mut copy);
+    }
     for bank in 0..8 {
         ui_prf.perform.bank = bank;
         ui_prf.render(&mut fb, project, live.sequencer.mode, &live.playheads(), &live.track_peaks, &live.scope);

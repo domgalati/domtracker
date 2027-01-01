@@ -751,7 +751,7 @@ impl UiState {
     pub fn allows_repeat(&self) -> bool {
         self.confirm.is_none()
             && self.game.is_none()
-            && (!(self.held.shift || self.held.select) || self.sample_browser.open)
+            && (!(self.held.shift || self.held.select) || self.sample_browser.open || self.perform.is_setting())
     }
 }
 

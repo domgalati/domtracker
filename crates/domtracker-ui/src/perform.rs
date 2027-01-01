@@ -67,6 +67,8 @@ pub struct HeldPad {
     id: usize,
     /// The tracks it is playing on, one bit each.
     mask: u8,
+    /// Pressed with Shift, to change its settings without playing it.
+    silent: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -163,10 +165,18 @@ impl PerformState {
 
     /// The action that plays a pad, or takes it off again.
     fn play(&self, pad: HeldPad, on: bool) -> UiAction {
+        if pad.silent {
+            return UiAction::None;
+        }
         match self.current(pad.id) {
             Move::Bend(bend) => UiAction::Bend { mask: pad.mask, bend: on.then_some(bend) },
             Move::Fx(fx) => UiAction::LiveFx { mask: pad.mask, fx, on },
         }
+    }
+
+    /// Whether the D-pad is setting a pad that isn't playing.
+    pub(crate) fn is_setting(&self) -> bool {
+        self.held.last().is_some_and(|h| h.silent)
     }
 
     /// What the D-pad does to the pad being held, if there is one.
@@ -178,7 +188,7 @@ impl PerformState {
                 help += &format!("{arrows}:{name}  ");
             }
         }
-        Some(help + "{A}:LATCH")
+        Some(help + if self.is_setting() { "NOT PLAYING" } else { "{A}:LATCH" })
     }
 }
 
@@ -209,9 +219,9 @@ impl UiState {
     pub(crate) fn perform_release(&mut self, btn: Button) -> Option<UiAction> {
         let at = self.perform.held.iter().position(|h| h.key == btn)?;
         let pad = self.perform.held.remove(at);
-        if pad.id < FIRST_FX {
+        if pad.id < FIRST_FX && !pad.silent {
             // A track has one bend, so another that's still held takes over, or already has
-            if let Some(&other) = self.perform.held.iter().rev().find(|h| h.id < FIRST_FX) {
+            if let Some(&other) = self.perform.held.iter().rev().find(|h| h.id < FIRST_FX && !h.silent) {
                 return Some(self.perform.play(other, true));
             }
         }
@@ -238,14 +248,15 @@ impl UiState {
     /// of Play and screen navigation.
     pub(crate) fn perform_press(&mut self, btn: Button, project: &mut Project) -> Option<UiAction> {
         let dpad = matches!(btn, Button::Up | Button::Down | Button::Left | Button::Right);
-        if btn == Button::Play || (self.held.shift && dpad) {
+        if btn == Button::Play || (self.held.shift && dpad && !self.perform.is_setting()) {
             return None;
         }
         if let Some(slot) = KEYS.iter().position(|&k| k == btn) {
-            let pad = HeldPad { key: btn, id: BANKS[self.perform.bank].1[slot].id(), mask: self.perform_targets() };
+            let id = BANKS[self.perform.bank].1[slot].id();
+            let pad = HeldPad { key: btn, id, mask: self.perform_targets(), silent: self.held.shift };
             self.perform.held.retain(|h| h.key != btn);
             // With Alt already down it is latched from the start
-            if !self.held.alt {
+            if pad.silent || !self.held.alt {
                 self.perform.held.push(pad);
             }
             return Some(self.perform.play(pad, true));
@@ -254,8 +265,8 @@ impl UiState {
             // Forgetting what's held leaves it playing
             if self.perform.held.is_empty() {
                 self.perform.alt_tap = true;
-            } else {
-                self.perform.held.clear();
+            } else if self.perform.held.iter().any(|h| !h.silent) {
+                self.perform.held.retain(|h| h.silent);
                 self.set_status("LATCHED - TAP THE PAD TO END IT");
             }
             return Some(UiAction::None);
@@ -383,7 +394,7 @@ impl UiState {
                 break;
             }
             let w = width(label) - 1;
-            let held = self.perform.held.iter().any(|h| h.id == *id && h.mask & (1 << tr) != 0);
+            let held = self.perform.held.iter().any(|h| h.id == *id && !h.silent && h.mask & (1 << tr) != 0);
             if held {
                 fb.fill_rect(x, y - 2, w, 11, t.accent);
             } else {
@@ -409,10 +420,11 @@ impl UiState {
         let targets = self.perform_targets();
         for (slot, pad) in pads.iter().enumerate() {
             let ((x, y), id) = (places[slot], pad.id());
-            let held = self.perform.held.iter().any(|h| h.key == KEYS[slot]);
+            let pressed = self.perform.held.iter().find(|h| h.key == KEYS[slot]);
+            let held = pressed.is_some_and(|h| !h.silent);
             let latched = heads.iter().enumerate().any(|(tr, h)| targets & (1 << tr) != 0 && is_on(h, id));
             fb.fill_rect(x, y, W, H, if held { t.accent } else { t.panel });
-            fb.draw_rect_outline(x, y, W, H, if held { t.accent } else if latched { t.cyan } else { t.border });
+            fb.draw_rect_outline(x, y, W, H, if pressed.is_some() { t.accent } else if latched { t.cyan } else { t.border });
             let (key_col, name_col, set_col) =
                 if held { (t.on_accent, t.on_accent, t.on_accent) } else { (t.cyan, t.fg, t.dim) };
             fb.draw_str_px(x + 3, y + 3, names[slot], key_col, None);
@@ -442,6 +454,9 @@ impl UiState {
             return;
         };
         fb.draw_str_px(X + 6, Y + 5, move_name(pad.id), t.accent, None);
+        if pad.silent {
+            fb.draw_str_px(X + 92 - 18, Y + 5, "SET", t.cyan, None);
+        }
         let lens = axis_lens(pad.id);
         let [across, down] = lens.map(|n| n.max(1));
         let [at_x, at_y] = self.perform.settings[pad.id];

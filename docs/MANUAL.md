@@ -542,6 +542,7 @@ The four face buttons are pads. **Hold one to play its move from the next step, 
 | **Tap `Audition`** | Add the track to a group, or remove it. Moves are then played on the whole group | Latch everything you're holding, so it keeps going hands-free |
 
 * **The D-pad shapes the last pad you pressed.** The box at the bottom right names both settings. Each move remembers them.
+* **To set a pad without playing it**, hold `Shift` and press the pad, then use the D-pad while you hold the pad. It plays that way next time. A move that's already latched keeps its old settings until you press its pad again: hold it and tap `Audition` to latch the new ones.
 * **To end a latched move**, tap its pad with the same tracks chosen. Hold the pad instead to change its settings, then tap `Audition` to latch it again.
 * **`Audition` + a pad** latches it straight away.
 * **`Audition + Up`**: Group all eight tracks, or none.

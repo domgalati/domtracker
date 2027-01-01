@@ -918,6 +918,45 @@ mod tests {
     }
 
     #[test]
+    fn shift_sets_a_pad_without_playing_it() {
+        use crate::state::UiAction;
+        let mut p = create_demo_project(44100);
+        let mut ui = UiState { screen: Screen::Perform, ..Default::default() };
+        let gate = |a: &UiAction| match *a {
+            UiAction::LiveFx { fx, on, .. } => Some((fx.val(), on)),
+            _ => None,
+        };
+        // Nothing is sent for the press, the changes, a latch or the release, nor does the screen change
+        for (btn, down) in [
+            (Button::Shift, true),
+            (Button::PadLeft, true),
+            (Button::Right, true),
+            (Button::Right, false),
+            (Button::Alt, true),
+            (Button::Alt, false),
+            (Button::Shift, false),
+            (Button::Up, true),
+            (Button::Up, false),
+            (Button::PadLeft, false),
+        ] {
+            assert!(matches!(ui.set_button(btn, down, &mut p), UiAction::None), "{btn:?}");
+            assert_eq!((ui.screen, ui.song_track, ui.perform.bank), (Screen::Perform, 0, 0));
+        }
+        assert_eq!(ui.perform.group, 0);
+        // The pad then plays as it was set
+        assert_eq!(gate(&ui.set_button(Button::PadLeft, true, &mut p)), Some((0x8C, true)));
+        // Setting another pad leaves this one playing, and the D-pad comes back to it
+        ui.set_button(Button::Shift, true, &mut p);
+        assert!(matches!(ui.set_button(Button::Edit, true, &mut p), UiAction::None));
+        assert!(ui.allows_repeat());
+        assert!(matches!(ui.set_button(Button::Left, true, &mut p), UiAction::None));
+        assert!(matches!(ui.set_button(Button::Edit, false, &mut p), UiAction::None));
+        ui.set_button(Button::Shift, false, &mut p);
+        assert_eq!(gate(&ui.set_button(Button::Left, true, &mut p)), Some((0x4C, true)));
+        assert_eq!(gate(&ui.set_button(Button::PadLeft, false, &mut p)), Some((0x4C, false)));
+    }
+
+    #[test]
     fn perform_picks_tracks_banks_mutes_and_solos() {
         use crate::state::UiAction;
         let mut p = create_demo_project(44100);
