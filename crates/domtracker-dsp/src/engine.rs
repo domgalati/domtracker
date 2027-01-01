@@ -122,7 +122,7 @@ fn mute_target(project: &Project, track: usize) -> f32 {
 
 impl AudioEngine {
     pub fn new(sample_rate: u32) -> Self {
-        braids_sys::set_host_sample_rate(sample_rate);
+        mutable_sys::set_host_sample_rate(sample_rate);
         Self {
             sample_rate,
             sequencer: Sequencer::new(sample_rate),
@@ -296,6 +296,7 @@ impl AudioEngine {
                 SeqEvent::SetShape { track, shape } => self.voices[track].set_shape(shape),
                 SeqEvent::SetTimbre { track, timbre } => self.voices[track].set_timbre(timbre),
                 SeqEvent::SetColor { track, color } => self.voices[track].set_color(color),
+                SeqEvent::SetHarmonic { track, harmonic } => self.voices[track].set_harmonic(harmonic),
                 SeqEvent::SetSends {
                     track,
                     chorus,

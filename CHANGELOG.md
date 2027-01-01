@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### New
+- `MACROSYN` has 13 more models, from Mutable Instruments Plaits: three banks of six-operator FM patches, chords, a string machine, chip chords, speech, additive, grains, wave terrain, and a kick, snare and hi-hat. They follow the 48 from Braids, as `30` to `3C`. Older versions open songs that use them, but play the first Braids model instead.
+- Those models have a third control, `HARMONIC`, below `COLOR` on `INST`. It picks the chord or FM patch, shown by name, or changes the character of the others.
+- `HRM` sets `HARMONIC` from a phrase or table, so one instrument can play a chord progression. Older versions ignore it.
+
 ## 0.9.0-beta.8
 
 Bells and plucked strings from Mutable Instruments Rings, tracks that duck each other, and a new demo song.

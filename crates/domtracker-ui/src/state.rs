@@ -1,5 +1,6 @@
 //! D-pad state machine, horizontal tab navigation, chorded editor, FX picker, and sample browser.
 
+use mutable_sys::{plaits_model, MACRO_NAMES};
 use std::path::{Path, PathBuf};
 
 use domtracker_core::fx::{FxCategory, FxCmd, FxSlot};
@@ -1407,7 +1408,7 @@ impl UiState {
     pub(crate) fn inst_shared_row(kind: InstrumentKind) -> usize {
         match kind {
             InstrumentKind::Rings => 7,
-            InstrumentKind::Sampler => 6,
+            InstrumentKind::Sampler | InstrumentKind::Macrosynth => 6,
             _ => 5,
         }
     }
@@ -1811,7 +1812,7 @@ impl UiState {
                         1 => match inst.kind {
                             InstrumentKind::Macrosynth => {
                                 let d = if coarse { sign * 8 } else { sign };
-                                inst.shape = (inst.shape as i32 + d).rem_euclid(48) as u8;
+                                inst.shape = (inst.shape as i32 + d).rem_euclid(MACRO_NAMES.len() as i32) as u8;
                             }
                             InstrumentKind::Rings => {
                                 let models = RINGS_MODELS.len() as i32;
@@ -1828,9 +1829,15 @@ impl UiState {
                                 && chip_params(inst.shape, 0, 0)[r - 2].is_none() => {}
                         2 => adj_u8(&mut inst.timbre),
                         3 => adj_u8(&mut inst.color),
+                        4 if inst.kind == InstrumentKind::Macrosynth => {
+                            // Braids models show "--" here, so leave it alone
+                            if plaits_model(inst.shape).is_some() {
+                                adj_u8(&mut inst.harmonic);
+                            }
+                        }
                         4 if inst.kind == InstrumentKind::Rings => adj_u8(&mut inst.damp),
                         5 if inst.kind == InstrumentKind::Rings => adj_u8(&mut inst.position),
-                        4 | 6 => inst.transpose = (inst.transpose as i32 + sign).clamp(-48, 48) as i8,
+                        4..=6 => inst.transpose = (inst.transpose as i32 + sign).clamp(-48, 48) as i8,
                         _ => {}
                     }
                 }

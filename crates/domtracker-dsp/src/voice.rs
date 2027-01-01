@@ -1,6 +1,6 @@
-//! Per-track stereo voice supporting Braids Macrosynth, Rings, Wavsynth, Analog, Chiptune, and Renoise Beat-Sync Sampler.
+//! Per-track stereo voice supporting Macrosynth (Braids and Plaits), Rings, Wavsynth, Analog, Chiptune, and Renoise Beat-Sync Sampler.
 
-use braids_sys::{MacroOscillator, BLOCK_SIZE};
+use mutable_sys::{plaits_model, MacroOscillator, BLOCK_SIZE};
 use domtracker_core::model::{
     BeatSyncMode, EnvShape, Instrument, InstrumentKind, Jump, ModDest, OscWave, Project, SampleBuffer, SamplePlayMode,
     SliceShape,
@@ -9,6 +9,7 @@ use domtracker_core::model::{
 use crate::analog::AnalogOscs;
 use crate::chip::ChipOsc;
 use crate::components::{DcBlocker, Envelope, ModRuntime, StereoFilter};
+use crate::plaits::PlaitsOsc;
 use crate::rings::RingsOsc;
 use crate::wavsynth::WavsynthOsc;
 
@@ -90,6 +91,7 @@ pub struct Voice {
     shape_override: Option<u8>,
     timbre_override: Option<f32>,
     color_override: Option<f32>,
+    harmonic_override: Option<f32>,
     chorus_override: Option<f32>,
     delay_override: Option<f32>,
     reverb_override: Option<f32>,
@@ -98,6 +100,7 @@ pub struct Voice {
     braids: MacroOscillator,
     braids_fifo: [i16; BLOCK_SIZE],
     braids_pos: usize,
+    plaits: PlaitsOsc,
     wavsynth: WavsynthOsc,
     chip: ChipOsc,
     analog: AnalogOscs,
@@ -129,6 +132,7 @@ impl Voice {
             shape_override: None,
             timbre_override: None,
             color_override: None,
+            harmonic_override: None,
             chorus_override: None,
             delay_override: None,
             reverb_override: None,
@@ -136,6 +140,7 @@ impl Voice {
             braids: MacroOscillator::new(sample_rate),
             braids_fifo: [0; BLOCK_SIZE],
             braids_pos: BLOCK_SIZE,
+            plaits: PlaitsOsc::new(sample_rate),
             wavsynth: WavsynthOsc::default(),
             chip: ChipOsc::default(),
             analog: AnalogOscs::default(),
@@ -167,7 +172,9 @@ impl Voice {
             return;
         }
         let was = project.instruments[self.instrument_id].kind;
-        let ringing = self.active && self.env.is_active() && was == InstrumentKind::Rings;
+        let sounding = self.active && self.env.is_active();
+        let ringing = sounding && was == InstrumentKind::Rings;
+        let plaits_sounding = sounding && was == InstrumentKind::Macrosynth;
         self.instrument_id = idx;
         self.active = true;
         self.note = note;
@@ -181,6 +188,7 @@ impl Voice {
         self.shape_override = None;
         self.timbre_override = None;
         self.color_override = None;
+        self.harmonic_override = None;
         self.chorus_override = None;
         self.delay_override = None;
         self.reverb_override = None;
@@ -198,6 +206,7 @@ impl Voice {
                 self.braids.set_parameters_u8(inst.timbre, inst.color);
                 self.braids.strike();
                 self.braids_pos = BLOCK_SIZE;
+                self.plaits.note(plaits_sounding);
             }
             InstrumentKind::Wavsynth => {
                 self.wavsynth.reset();
@@ -238,6 +247,7 @@ impl Voice {
 
     pub fn note_off(&mut self, project: &Project) {
         self.env.release();
+        self.plaits.release();
         // With no fade to shape, leave the modulators alone rather than jolt the last few ms
         if project.instruments[self.instrument_id].env_release > 0 {
             for m in &mut self.mods {
@@ -282,6 +292,10 @@ impl Voice {
         self.color_override = Some(c.clamp(0.0, 1.0));
     }
 
+    pub fn set_harmonic(&mut self, h: f32) {
+        self.harmonic_override = Some(h.clamp(0.0, 1.0));
+    }
+
     pub fn set_sends(&mut self, cho: Option<f32>, dly: Option<f32>, rvb: Option<f32>) {
         if let Some(v) = cho {
             self.chorus_override = Some(v.clamp(0.0, 1.0));
@@ -306,6 +320,7 @@ impl Voice {
 
     pub fn strike(&mut self) {
         self.braids.strike();
+        self.plaits.strike();
         self.rings.strike();
     }
 
@@ -433,18 +448,24 @@ impl Voice {
 
         let (raw_l, raw_r) = match inst.kind {
             InstrumentKind::Macrosynth => {
-                if self.braids_pos >= BLOCK_SIZE {
-                    self.braids.set_shape(shape);
-                    self.braids.set_pitch_midi(midi);
-                    self.braids.set_parameters_norm(timbre, color);
-                    self.braids.render_block(&mut self.braids_fifo);
-                    self.braids_pos = 0;
+                if let Some(model) = plaits_model(shape) {
+                    let harmonic = self.harmonic_override.unwrap_or(inst.harmonic as f32 / 255.0);
+                    self.plaits.next(model, midi, [harmonic, timbre, color])
+                } else {
+                    self.plaits.leave();
+                    if self.braids_pos >= BLOCK_SIZE {
+                        self.braids.set_shape(shape);
+                        self.braids.set_pitch_midi(midi);
+                        self.braids.set_parameters_norm(timbre, color);
+                        self.braids.render_block(&mut self.braids_fifo);
+                        self.braids_pos = 0;
+                    }
+                    let s = (self.braids_fifo[self.braids_pos] as f32) / 32768.0;
+                    self.braids_pos += 1;
+                    // DC blocker + default -6 dB headroom (Braids runs hot)
+                    let clean = self.dc.process(s) * 0.55;
+                    (clean, clean)
                 }
-                let s = (self.braids_fifo[self.braids_pos] as f32) / 32768.0;
-                self.braids_pos += 1;
-                // DC blocker + default -6 dB headroom (Braids runs hot)
-                let clean = self.dc.process(s) * 0.55;
-                (clean, clean)
             }
             InstrumentKind::Wavsynth => {
                 let freq = 440.0 * 2.0f32.powf((midi - 69.0) / 12.0);

@@ -1,6 +1,6 @@
 //! Direction B Renderer — Split Lookahead + Switchable Hardware Themes.
 
-use braids_sys::SHAPE_NAMES;
+use mutable_sys::{plaits_model, MACRO_NAMES};
 use domtracker_core::fx::{FxCmd, FxSlot};
 use domtracker_core::model::{
     format_note, EnvShape, Instrument, InstrumentKind, Project, CHAIN_STEPS, EMPTY_U8,
@@ -681,7 +681,7 @@ impl UiState {
                 } else {
                     let sub = match inst.kind {
                         InstrumentKind::Macrosynth => {
-                            SHAPE_NAMES[(inst.shape as usize) % SHAPE_NAMES.len()]
+                            MACRO_NAMES[(inst.shape as usize) % MACRO_NAMES.len()]
                         }
                         InstrumentKind::Wavsynth => {
                             WAVSYNTH_SHAPES[(inst.shape as usize) % WAVSYNTH_SHAPES.len()]
@@ -878,7 +878,7 @@ impl UiState {
                 InstrumentKind::Macrosynth | InstrumentKind::Rings => {
                     let (from, names): (_, &[&str]) = match inst.kind {
                         InstrumentKind::Rings => ("RINGS", &RINGS_MODELS),
-                        _ => ("BRAIDS", &SHAPE_NAMES),
+                        _ => ("BRAIDS+PLAITS", &MACRO_NAMES),
                     };
                     let sh = names[inst.shape as usize % names.len()];
                     fb.draw_str_px(230, 46, from, t.dim, None);
@@ -926,7 +926,12 @@ impl UiState {
         fb.fill_rect(230, 128, 78, 1, t.border);
         if self.phrase_col >= 3 {
             let fx = ph.rows[self.phrase_row].fx[(self.phrase_col - 3) / 2];
-            self.draw_fx_card(fb, fx, 230, 134, t);
+            let inst = self.resolve_phrase_instrument(project, self.phrase_id, self.phrase_row);
+            let choice = inst
+                .map(|id| &project.instruments[id as usize])
+                .filter(|i| fx.cmd == FxCmd::Hrm && i.kind == InstrumentKind::Macrosynth)
+                .and_then(|i| plaits_model(i.shape)?.choice(fx.val));
+            self.draw_fx_card(fb, fx, choice, 230, 134, t);
         } else {
             // Where this phrase sits in the song, and how to move from here
             let pos = format!("T{} CH{:02X}:{:X}", self.song_track + 1, self.chain_id, self.chain_row);
@@ -939,7 +944,8 @@ impl UiState {
     }
 
     /// Explains one FX slot: what it does and what its current value means. 13 characters wide.
-    fn draw_fx_card(&self, fb: &mut Framebuffer, fx: FxSlot, x: usize, y: usize, t: &Theme) {
+    /// `choice` is what the value picks by name, if it does.
+    fn draw_fx_card(&self, fb: &mut Framebuffer, fx: FxSlot, choice: Option<&str>, x: usize, y: usize, t: &Theme) {
         if fx.is_empty() {
             fb.draw_str_px(x, y, "NO FX", t.dim, None);
             fb.draw_str_px(x, y + 14, &self.hint("HOLD {E} ON"), t.dim, None);
@@ -959,8 +965,8 @@ impl UiState {
             fb.draw_str_px(x, ly, &format!("X:{:X} {}", fx.val >> 4, xl), t.cyan, None);
             fb.draw_str_px(x, ly + 10, &format!("Y:{:X} {}", fx.val & 15, yl), t.cyan, None);
         } else {
-            match fx.cmd.note_name(fx.val) {
-                Some(note) => fb.draw_str_px(x, ly, &format!("TUNED TO {note}"), t.cyan, None),
+            match fx.cmd.note_name(fx.val).map(|note| format!("TUNED TO {note}")).or(choice.map(Into::into)) {
+                Some(what) => fb.draw_str_px(x, ly, &what, t.cyan, None),
                 None => fb.draw_blocks(x, ly + 1, 13, fx.val as f32 / 255.0, 5, 5, t.cyan, t.border),
             }
             // What the value means, where the name alone doesn't say
@@ -1004,7 +1010,7 @@ impl UiState {
                     format!(
                         "{:02X} {}",
                         inst.shape,
-                        SHAPE_NAMES[(inst.shape as usize) % SHAPE_NAMES.len()]
+                        MACRO_NAMES[(inst.shape as usize) % MACRO_NAMES.len()]
                     ),
                 ),
                 InstrumentKind::Wavsynth => (
@@ -1046,6 +1052,15 @@ impl UiState {
             } else {
                 rows.push(("TIMBRE", format!("{:02X}", inst.timbre)));
                 rows.push(("COLOR", format!("{:02X}", inst.color)));
+                if inst.kind == InstrumentKind::Macrosynth {
+                    rows.push(("HARMONIC", match plaits_model(inst.shape) {
+                        Some(m) => match m.choice(inst.harmonic) {
+                            Some(name) => format!("{:02X} {name}", inst.harmonic),
+                            None => format!("{:02X}", inst.harmonic),
+                        },
+                        None => "--".to_string(),
+                    }));
+                }
             }
             rows.push(("TRANSPOS", format!("{:+03}", inst.transpose)));
         }
@@ -1096,6 +1111,10 @@ impl UiState {
             let bar = match *label {
                 "TIMBRE" | "WIDTH" | "STRUCT" => Bar::Level(inst.timbre),
                 "COLOR" | "SUB" | "BRIGHT" => Bar::Level(inst.color),
+                // A chord or patch has its name there instead
+                "HARMONIC" if plaits_model(inst.shape).is_some_and(|m| m.choice(0).is_none()) => {
+                    Bar::Level(inst.harmonic)
+                }
                 "DAMP" => Bar::Level(inst.damp),
                 "POSITN" => Bar::Level(inst.position),
                 "ATTACK" => Bar::Level(inst.env_attack),
@@ -1157,7 +1176,7 @@ impl UiState {
                 let shape = inst.shape as usize;
                 let (hdr, sh, params) = match inst.kind {
                     InstrumentKind::Macrosynth => {
-                        ("BRAIDS MACRO", SHAPE_NAMES[shape % SHAPE_NAMES.len()].to_string(), ["TIMBRE", "COLOR"])
+                        ("BRAIDS+PLAITS", MACRO_NAMES[shape % MACRO_NAMES.len()].to_string(), ["TIMBRE", "COLOR"])
                     }
                     InstrumentKind::Analog => ("ANALOG", osc_summary(&inst.oscs), ["WIDTH", "SUB"]),
                     InstrumentKind::Rings => {
@@ -1258,7 +1277,7 @@ impl UiState {
         fb.fill_rect(230, 114, 78, 1, t.border);
         if self.table_col >= 2 {
             let fx = tbl.rows[self.table_row].fx[(self.table_col - 2) / 2];
-            self.draw_fx_card(fb, fx, 230, 121, t);
+            self.draw_fx_card(fb, fx, None, 230, 121, t);
         } else {
             fb.draw_str_px(230, 121, "SET THE TABLE", t.dim, None);
             fb.draw_str_px(230, 131, "ROW ON THE", t.dim, None);

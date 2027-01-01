@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/braids-sys",
+    "crates/mutable-sys",
     "crates/domtracker-core",
     "crates/domtracker-dsp",
     "crates/domtracker-ui",

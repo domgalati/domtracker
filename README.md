@@ -55,7 +55,7 @@ Tables run a tiny sequence inside a note, and any track can have its own groove.
 ### Six kinds of instrument
 There are 8 tracks, and any of them can play any sound.
 
-- **MACROSYN:** 48 synth models from Mutable Instruments Braids, the well-known Eurorack module.
+- **MACROSYN:** 61 synth models from Mutable Instruments Braids and Plaits, two well-known Eurorack modules. They include whole chords on one track, 96 six-operator FM patches, and speech.
 - **RINGS:** bells and plucked strings that ring over each other, from Mutable Instruments Rings.
 - **ANALOG:** three oscillators and a sub, in the style of a Juno or SH-101, with FM between them. Tune them apart to play whole chords on one track.
 - **CHIPTUNE:** the NES and Game Boy sound channels, plus the saw from the VRC6 cartridge chip.
@@ -162,7 +162,7 @@ cargo run --release
 | `crates/domtracker-ui` | screens and controls, drawn at 320×240 |
 | `crates/domtracker-app` | the window, audio and gamepads, through SDL2 |
 | `crates/domtracker-bench` | a developer tool that times the audio engine |
-| `crates/braids-sys` | the Braids and Rings synth code and its Rust wrapper |
+| `crates/mutable-sys` | the Braids, Plaits and Rings synth code and its Rust wrapper |
 
 ## Help out
 Bug reports and ideas are welcome in [issues](https://github.com/domgalati/domtracker/issues). For a bug, say what you're running it on and what you pressed, and attach the `.dtr` song file if you can. It helps a lot to hear how it runs on different handhelds.
@@ -170,4 +170,4 @@ Bug reports and ideas are welcome in [issues](https://github.com/domgalati/domtr
 ## Licence and thanks
 DomTracker is free software under the [GNU GPL, version 3 or later](LICENSE). You can use, study, share and change it, and anyone who passes on a version has to share its source too. Music you make with it is yours.
 
-The Braids and Rings synth models are by Émilie Gillet of Mutable Instruments, used under the [MIT licence](licenses/BRAIDS.txt). DomTracker isn't affiliated with Mutable Instruments, Dirtywave, Nintendo or anyone else named here.
+The Braids, Plaits and Rings synth models are by Émilie Gillet of Mutable Instruments, used under the [MIT licence](licenses/BRAIDS.txt). DomTracker isn't affiliated with Mutable Instruments, Dirtywave, Nintendo or anyone else named here.

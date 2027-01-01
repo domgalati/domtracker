@@ -490,7 +490,7 @@ mod tests {
         // Assign a table to an instrument, then open that table
         ui.screen = Screen::Instrument;
         ui.inst_id = 0;
-        for _ in 0..18 {
+        for _ in 0..19 {
             tap(&mut ui, &mut p, &[Button::Down]);
         }
         tap(&mut ui, &mut p, &[Button::Edit, Button::Up]);
@@ -1220,6 +1220,32 @@ mod tests {
         assert_eq!((i.timbre, i.color, i.damp, i.position), (0x81, 0x81, Instrument::DAMP + 1, Instrument::POSITION + 1));
         assert_eq!((i.transpose, i.env_attack, i.reverb_send), (1, before.env_attack + 1, 1));
         assert_ne!(i.default_table, before.default_table);
+    }
+
+    #[test]
+    fn harmonic_is_only_for_plaits_models() {
+        use domtracker_core::model::Instrument;
+        let mut p = create_demo_project(44100);
+        p.instruments[9] = Instrument { kind: InstrumentKind::Macrosynth, shape: 0x2F, ..Default::default() };
+        let mut ui = UiState { screen: Screen::Instrument, inst_id: 9, inst_row: 4, ..Default::default() };
+        // The last Braids model has none
+        tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
+        assert_eq!(p.instruments[9], Instrument { kind: InstrumentKind::Macrosynth, shape: 0x2F, ..Default::default() });
+        // On to the first from Plaits, which does
+        ui.inst_row = 1;
+        tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
+        for row in 4..=19 {
+            ui.inst_row = row;
+            tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
+        }
+        let i = &p.instruments[9];
+        assert_eq!((i.shape, i.harmonic, i.transpose), (0x30, 0x81, 1));
+        assert_eq!(i.reverb_send, 1);
+        assert_ne!(i.default_table, Instrument::default().default_table);
+        // And round from the last model to the first
+        (p.instruments[9].shape, ui.inst_row) = (0x3C, 1);
+        tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
+        assert_eq!(p.instruments[9].shape, 0);
     }
 
     #[test]

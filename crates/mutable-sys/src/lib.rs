@@ -1,5 +1,6 @@
-//! Safe Rust wrapper around the audited Mutable Instruments Braids C++ macro oscillator, and Rings in [`rings`].
+//! Safe Rust wrapper around the audited Mutable Instruments Braids C++ macro oscillator, with Rings in [`rings`] and Plaits in [`plaits`].
 
+pub mod plaits;
 pub mod rings;
 
 use std::ptr::NonNull;
@@ -21,6 +22,22 @@ pub const SHAPE_NAMES: [&str; SHAPE_COUNT] = [
     "WTBL", "WMAP", "WLINE", "WT x4",
     "NOISE", "TWIN Q", "CLK NSE", "CLOUD", "PARTICL", "QPSK", "QMARK",
 ];
+
+/// The models of MACROSYN: Braids, then Plaits.
+pub const MACRO_NAMES: [&str; SHAPE_COUNT + plaits::NAMES.len()] = {
+    let mut names = [""; SHAPE_COUNT + plaits::NAMES.len()];
+    let mut i = 0;
+    while i < names.len() {
+        names[i] = if i < SHAPE_COUNT { SHAPE_NAMES[i] } else { plaits::NAMES[i - SHAPE_COUNT] };
+        i += 1;
+    }
+    names
+};
+
+/// The Plaits model at a place in `MACRO_NAMES`, or `None` for one from Braids.
+pub fn plaits_model(shape: u8) -> Option<plaits::Model> {
+    plaits::Model::ALL.get((shape as usize).checked_sub(SHAPE_COUNT)?).copied()
+}
 
 #[repr(C)]
 struct BraidsOsc {
@@ -135,7 +152,8 @@ mod tests {
             osc.set_parameters_u8(0x80, 0x80);
             osc.strike();
             let mut peak = 0i32;
-            for _ in 0..40 {
+            // Long enough for PARTICL, which fires at random a hundred times a second or so
+            for _ in 0..400 {
                 osc.render_block(&mut buf);
                 for &s in &buf {
                     peak = peak.max((s as i32).abs());

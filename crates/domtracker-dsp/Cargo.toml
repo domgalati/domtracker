@@ -5,5 +5,5 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-braids-sys = { path = "../braids-sys" }
+mutable-sys = { path = "../mutable-sys" }
 domtracker-core = { path = "../domtracker-core" }

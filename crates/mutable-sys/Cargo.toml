@@ -1,5 +1,5 @@
 [package]
-name = "braids-sys"
+name = "mutable-sys"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

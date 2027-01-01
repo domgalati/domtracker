@@ -32,6 +32,7 @@ New here? Start with the [README](../README.md), which covers what DomTracker is
   * [Choosing an instrument](#choosing-an-instrument)
   * [Shaping the sound](#shaping-the-sound)
   * [MOD: envelopes and LFOs for the filter and more](#mod-envelopes-and-lfos-for-the-filter-and-more)
+  * [MACROSYN: models from Braids and Plaits](#macrosyn-models-from-braids-and-plaits)
   * [RINGS: bells and plucked strings](#rings-bells-and-plucked-strings)
   * [ANALOG: pads and basses](#analog-pads-and-basses)
   * [Loading a sample](#loading-a-sample)
@@ -242,7 +243,7 @@ On `INST`, `Left/Right` chooses an instrument, `Up/Down` chooses a row and `Edit
   <img src="images/instrument-types.png" alt="The list of instrument types open on INST, describing RINGS">
 </p>
 
-* **MACROSYN**: the 48 models of Mutable Instruments Braids.
+* **MACROSYN**: 61 models from Mutable Instruments Braids and Plaits. See [below](#macrosyn-models-from-braids-and-plaits).
 * **RINGS**: bells and plucked strings, from Mutable Instruments Rings. See [below](#rings-bells-and-plucked-strings).
 * **WAVSYNTH**: `PULSE`, `SAW`, `TRI`, `SINE`, `NOISE`, `SUPRSAW`, `RING` and `FOLD`.
 * **ANALOG**: three oscillators and a sub, for pads and basses. See [below](#analog-pads-and-basses).
@@ -285,6 +286,44 @@ Every instrument has two modulators, on a second page of `INST`. Press `Down` pa
 | `RATE` | An LFO's speed |
 
 **For a filter envelope, turn `CUTOFF` down first.** The envelope adds to it, so a filter that's already open has nowhere to go. A modulator's `RELEASE` is only heard while the sound is fading, so the instrument needs some `RELEASE` too.
+
+### MACROSYN: models from Braids and Plaits
+<p align="center">
+  <img src="images/plaits.png" alt="A MACROSYN instrument on INST, with the FM KEYS model and HARMONIC set to E.PIANO 1">
+</p>
+
+`SHAPE` chooses the model. `00` to `2F` are the 48 from Braids, and `TIMBRE` and `COLOR` shape them. `30` to `3C` are from Plaits, and have a third control, `HARMONIC`. On the others it shows `--`.
+
+| Model | `HARMONIC` | `TIMBRE` | `COLOR` |
+| --- | --- | --- | --- |
+| `30 FM BASS` | One of 32 patches: basses and synths | Brightness | How long it takes to change and fade |
+| `31 FM KEYS` | One of 32 patches: keys, mallets, bells and drums | The same | The same |
+| `32 FM PADS` | One of 32 patches: organs, pads, strings and brass | The same | The same |
+| `33 CHORD` | The chord | Which notes are on top | The waveform |
+| `34 STRINGS` | The chord | Filter and chorus | The waveform |
+| `35 CHIP` | The chord | Which notes are on top | The pulse shape |
+| `36 SPEECH` | The kind of voice. From about `70`, whole words | The size of the mouth | The vowel, or the word |
+| `37 ADDITIV` | Number of peaks in the harmonics | Which harmonics are loudest | How narrow the peaks are |
+| `38 GRAINS` | The gap between its two vowel-like tones | How high those tones are | Their shape |
+| `39 TERRAIN` | The landscape its wave is read from | How far it travels | Where it travels |
+| `3A KICK 2` | Punch, then drive | Tone | Length |
+| `3B SNARE 2` | From drum to noise | Tone | Length |
+| `3C HIHAT` | From metal to noise | Tone | Length |
+
+`HRM` sets `HARMONIC` from a phrase, so one instrument can play a chord progression. The step's effect panel names the chord. These are the lowest values for each:
+
+| `HRM` | Chord | `HRM` | Chord |
+| --- | --- | --- | --- |
+| `00` | Octave | `8C` | Minor 11 |
+| `18` | Fifth | `A3` | 6/9 |
+| `2F` | Sus4 | `BB` | Major 9 |
+| `46` | Minor | `D2` | Major 7 |
+| `5E` | Minor 7 | `E9` | Major |
+| `75` | Minor 9 | | |
+
+* **Pads and long notes:** the volume envelope starts out short. For `STRINGS`, `FM PADS` or a long word, turn `SUSTAIN` up to `FF` and add some `RELEASE`.
+* **Play a progression:** put `HRM` on the same step as each note. A chord can also change while it's playing, but an FM patch only changes with a new note or `TRG`.
+* **Talking:** use `SPEECH` with `HARMONIC` at `90` and `SUSTAIN` at `FF`, and change `CLR` on each note for a different word.
 
 ### RINGS: bells and plucked strings
 <p align="center">
@@ -612,7 +651,7 @@ Values are hexadecimal. `XX` is one value. `XY` is two, one per digit: in `ARP 3
 | Effects | They last |
 | --- | --- |
 | `ARP`, `RET`, `VIB`, `TRM`, `PRT` and the slides (`PSL`, `VSL`, `FLT`, `TSL`, `CSL`) | For their own step. Repeat them on the next steps to keep going |
-| `VOL`, `PAN`, `CUT`, `RES`, `CHO`, `DLY`, `RVB`, `SHP`, `TMB`, `CLR`, `PIT` | Until the next note, which goes back to the instrument's own settings |
+| `VOL`, `PAN`, `CUT`, `RES`, `CHO`, `DLY`, `RVB`, `SHP`, `TMB`, `CLR`, `HRM`, `PIT` | Until the next note, which goes back to the instrument's own settings |
 | `GRV`, `TMP`, `TBL`, `TIC` | Until you change them, or start playing again |
 | Everything in `GLITCH`, `COLOR` and `MOVE` | **Until you switch them off**, even into the next phrase. `00` switches one off (`80` for `RPT`), and `FXO` all of them |
 
@@ -665,14 +704,15 @@ Which of these the picker offers depends on the instrument.
 | `SLC XX` | Samplers: plays from slice XX |
 | `REV XX` | Samplers: `00` plays backwards and `01` forwards. `02` turns a sample round while it's playing, so use it on a step without a note |
 | `BSY XX` | Samplers: makes this note's sample last XX steps, whatever `BEATSYNC` says. `BSY 00` plays it at its own speed. Only works on a step with a note |
-| `SHP XX` | Synths: chooses the model, wave or channel by number. `MACROSYN` has `00` to `2F`, `WAVSYNTH` and `CHIPTUNE` `00` to `07`, `RINGS` `00` to `02`, in the order `INST` lists them. On `ANALOG` it's the wave of oscillator 1 |
+| `SHP XX` | Synths: chooses the model, wave or channel by number. `MACROSYN` has `00` to `3C`, `WAVSYNTH` and `CHIPTUNE` `00` to `07`, `RINGS` `00` to `02`, in the order `INST` lists them. On `ANALOG` it's the wave of oscillator 1 |
 | `TMB XX` | Synths: sets the first of the two sound controls. On `INST` it may have another name, such as `WIDTH` or `DUTY` |
 | `CLR XX` | Synths: sets the second one |
+| `HRM XX` | `MACROSYN`: sets `HARMONIC`, such as the [chord](#macrosyn-models-from-braids-and-plaits). Only the models from Plaits have it |
 | `TSL XX` | Synths: slides `TMB`, up above `80` and down below it, as fast as `FLT` |
 | `CSL XX` | Synths: slides `CLR` the same way |
 | `ATK XX` | Starts the volume envelope again with this `ATTACK`. On a step without a note, the sound swells again without restarting |
 | `DEC XX` | Starts the volume envelope again with this `DECAY` |
-| `TRG XX` | `MACROSYN` and `RINGS`: strikes the model again without a new note. On `MACROSYN`, it's for the plucked, bell and drum models. Any value works |
+| `TRG XX` | `MACROSYN` and `RINGS`: strikes the model again without a new note. On `MACROSYN`, it's for the plucked, bell, FM, speech and drum models. Any value works |
 
 ### GLITCH: stutters, stretches and tape effects
 These replay what the track has just played, up to about 3 seconds of it. A track has one at a time: starting another replaces it.

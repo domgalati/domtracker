@@ -564,6 +564,9 @@ pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
         if (inst.damp, inst.position) != (Instrument::DAMP, Instrument::POSITION) {
             out.push_str(&format!("RG {:02X} {} {}\n", ii, inst.damp, inst.position));
         }
+        if inst.harmonic != Instrument::HARMONIC {
+            out.push_str(&format!("HM {:02X} {}\n", ii, inst.harmonic));
+        }
         if !inst.slice_starts.is_empty() {
             out.push_str(&format!("SL {:02X}", ii));
             for s in &inst.slice_starts {
@@ -897,6 +900,14 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
                 if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
                     if ii < p.instruments.len() {
                         p.instruments[ii].fm = [parts[2].parse().unwrap_or(0), parts[3].parse().unwrap_or(0)];
+                    }
+                }
+            }
+            // What only the Plaits models have; older versions don't have those either
+            "HM" if parts.len() >= 3 => {
+                if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
+                    if let Some(inst) = p.instruments.get_mut(ii) {
+                        inst.harmonic = parts[2].parse().unwrap_or(Instrument::HARMONIC);
                     }
                 }
             }

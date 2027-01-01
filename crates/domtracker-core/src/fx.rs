@@ -83,6 +83,7 @@ pub enum FxCmd {
     Shp, // SHP xx: synth shape / Braids model (00..2F)
     Tmb, // TMB xx: Braids timbre / wavsynth shape
     Clr, // CLR xx: Braids color / wavsynth mod
+    Hrm, // HRM xx: Plaits harmonics, such as its chord or patch
     Tsl, // TSL xx: timbre slide (0x80 = 0)
     Csl, // CSL xx: color slide (0x80 = 0)
     Atk, // ATK xx: envelope attack override
@@ -163,6 +164,7 @@ impl FxCmd {
         FxCmd::Shp,
         FxCmd::Tmb,
         FxCmd::Clr,
+        FxCmd::Hrm,
         FxCmd::Tsl,
         FxCmd::Csl,
         FxCmd::Atk,
@@ -241,6 +243,7 @@ impl FxCmd {
             | FxCmd::Shp
             | FxCmd::Tmb
             | FxCmd::Clr
+            | FxCmd::Hrm
             | FxCmd::Tsl
             | FxCmd::Csl
             | FxCmd::Atk
@@ -337,6 +340,11 @@ impl FxCmd {
                         return Err("SYNTH ONLY");
                     }
                 }
+                FxCmd::Hrm => {
+                    if kind != InstrumentKind::Macrosynth {
+                        return Err("MACROSYN ONLY");
+                    }
+                }
                 // Only for models that are struck
                 FxCmd::Trg => {
                     if !matches!(kind, InstrumentKind::Macrosynth | InstrumentKind::Rings) {
@@ -377,7 +385,7 @@ impl FxCmd {
             FxCmd::Res => 0x60,
             FxCmd::Cho | FxCmd::Dly | FxCmd::Rvb => 0x60,
             FxCmd::Shp => 0x00,
-            FxCmd::Tmb | FxCmd::Clr => 0x80,
+            FxCmd::Tmb | FxCmd::Clr | FxCmd::Hrm => 0x80,
             FxCmd::Atk => 0x10,
             FxCmd::Dec => 0x60,
             FxCmd::Trg => 0x01,
@@ -486,6 +494,7 @@ impl FxCmd {
             FxCmd::Shp => "SHP",
             FxCmd::Tmb => "TMB",
             FxCmd::Clr => "CLR",
+            FxCmd::Hrm => "HRM",
             FxCmd::Tsl => "TSL",
             FxCmd::Csl => "CSL",
             FxCmd::Atk => "ATK",
@@ -560,6 +569,7 @@ impl FxCmd {
             FxCmd::Shp => "SHP XX: BRAIDS/WAVE SHAPE",
             FxCmd::Tmb => "TMB XX: TIMBRE / PULSE WIDTH",
             FxCmd::Clr => "CLR XX: COLOR / MOD",
+            FxCmd::Hrm => "HRM XX: CHORD, PATCH OR CHARACTER",
             FxCmd::Tsl => "TSL XX: TIMBRE SLIDE (80=0)",
             FxCmd::Csl => "CSL XX: COLOR SLIDE (80=0)",
             FxCmd::Atk => "ATK XX: ENVELOPE ATTACK",
@@ -635,6 +645,7 @@ impl FxCmd {
             FxCmd::Shp => "SHAPE",
             FxCmd::Tmb => "TIMBRE",
             FxCmd::Clr => "COLOR",
+            FxCmd::Hrm => "HARMONIC",
             FxCmd::Tsl => "TIMBRE SLIDE",
             FxCmd::Csl => "COLOR SLIDE",
             FxCmd::Atk => "ATTACK",
@@ -736,6 +747,7 @@ impl FxCmd {
             FxCmd::Cho | FxCmd::Dly | FxCmd::Rvb => "HOW MUCH TO SEND",
             FxCmd::Shp => "MODEL OR WAVE NUMBER",
             FxCmd::Tmb | FxCmd::Clr => "FROM 00 TO FF",
+            FxCmd::Hrm => "PLAITS MODELS: CHORD,\nFM PATCH OR CHARACTER",
             FxCmd::Atk | FxCmd::Dec => "HIGHER IS LONGER",
             FxCmd::Trg => "ANY VALUE WORKS",
             FxCmd::Tps | FxCmd::Tpu => "LENGTH IN 1/16 NOTES",

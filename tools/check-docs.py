@@ -35,11 +35,12 @@ PICTURES = {
     "mod": "inst_mod",
     "perform": "perform",
     "phrase": "phrase_fx",
+    "plaits": "inst_plaits",
     "rings": "inst_rings",
 }
 
 # Drawn like settings, but headings beside them
-HEADINGS = {"BRAIDS MACRO", "WAVSYNTH"}
+HEADINGS = {"WAVSYNTH"}
 
 # The scope in the header draws live audio, which may differ by a pixel between computers
 SCOPE = (100, 0, 225, 20)

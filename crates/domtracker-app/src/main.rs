@@ -661,7 +661,7 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
         u.phrase_col = 5;
         u.set_button(Button::Edit, true, p);
     })?;
-    shot("inst_synth", &|u, _| (u.screen, u.inst_row) = (Screen::Instrument, 11))?;
+    shot("inst_synth", &|u, _| (u.screen, u.inst_row) = (Screen::Instrument, 12))?;
     shot("inst_pad", &|u, p| {
         (u.screen, u.inst_row) = (Screen::Instrument, 9);
         let inst = &mut p.instruments[0];
@@ -719,6 +719,21 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
             (inst.shape, inst.name) = (shape, "BELL".into());
         })?;
     }
+    for (name, shape, harmonic) in [("inst_plaits", 0x31, 0x00), ("inst_plaits_speech", 0x36, 0xC0)] {
+        shot(name, &|u, p| {
+            (u.screen, u.inst_row) = (Screen::Instrument, 4);
+            let inst = &mut p.instruments[0];
+            *inst = Default::default();
+            inst.set_kind(InstrumentKind::Macrosynth);
+            (inst.shape, inst.harmonic, inst.name) = (shape, harmonic, "KEYS".into());
+        })?;
+    }
+    shot("phrase_harmonic", &|u, p| {
+        (u.screen, u.phrase_row, u.phrase_col) = (Screen::Phrase, 0, 4);
+        (p.instruments[0].shape, p.phrases[0].rows[0].instrument) = (0x33, 0);
+        p.phrases[0].rows[0].fx[0] = domtracker_core::fx::FxSlot::new(domtracker_core::fx::FxCmd::Hrm, 0x50);
+        u.phrase_id = 0;
+    })?;
     shot("inst_kinds", &|u, p| {
         u.screen = Screen::Instrument;
         for b in [Button::Edit, Button::Down] {
