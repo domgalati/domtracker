@@ -1292,9 +1292,17 @@ impl RollerRack {
                     r.len = (self.sr * r.param2 * 0.001).round().max(16.0);
                     r.k += 1;
                 }
-                let (ol, or) = self.read_history(r.kept(), r.cycle_start + r.cycle_count);
-                l = ol;
-                rr = or;
+                (l, rr) = self.read_history(r.kept(), r.cycle_start + r.cycle_count);
+                // The piece before plays on for a moment under the start of this one, so the join
+                // doesn't click
+                let fade = (r.len * 0.25).min(self.sr * 0.010);
+                if r.k > 1 && r.cycle_count < fade {
+                    let f = (r.cycle_count / fade) as f32;
+                    let f = f * f * (3.0 - 2.0 * f);
+                    let (pl, pr) = self.read_history(r.kept(), r.prev_start + r.prev_len + r.cycle_count);
+                    l = pl + (l - pl) * f;
+                    rr = pr + (rr - pr) * f;
+                }
                 r.cycle_count += 1.0;
             }
             TimeEffect::None => {
@@ -1797,6 +1805,21 @@ mod tests {
             // Another effect started now finds what has just been played, not the old piece
             let next = peak(&heard[505_000..]);
             assert!((10.5..11.1).contains(&next), "after {cmd:?} {val:02X}: {next} s");
+        }
+    }
+
+    #[test]
+    fn stretches_join_their_pieces_without_clicks() {
+        // A low sine hardly bends from one sample to the next, and a cut does
+        let bend = |x: &[f32]| x.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).abs()).fold(0.0f32, f32::max);
+        for (cmd, vals) in [(FxCmd::Aka, [0x01u8, 0x77, 0x97, 0xF7]), (FxCmd::Slk, [0x10, 0x50, 0x93, 0xF0])] {
+            for val in vals {
+                let mut rack = RollerRack::new(SR);
+                run(&mut rack, 44100, |i| sine(110.0, i));
+                rack.apply_command(cmd, val, 120.0);
+                let out = run(&mut rack, 5 * 44100, |i| sine(110.0, i + 44100));
+                assert!(bend(&out[1000..]) < 0.004, "{cmd:?} {val:02X} clicks: {}", bend(&out[1000..]));
+            }
         }
     }
 
