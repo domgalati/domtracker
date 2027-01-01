@@ -370,6 +370,7 @@ impl AudioEngine {
                 SeqEvent::RollerFx { track, cmd, val } => {
                     self.roller[track].apply_command(cmd, val, bpm);
                 }
+                SeqEvent::RollerCatch { track, frames_ago } => self.roller[track].catch(frames_ago),
             }
         }
     }

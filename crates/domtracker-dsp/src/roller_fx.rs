@@ -417,6 +417,8 @@ pub struct RollerRack {
     previous: Reader,
     switch_fade_left: i32,
     switch_fade_len: i32,
+    /// How many samples back the next time effect starts replaying from.
+    catch: i64,
     // Colour effects + Decimort PreAmp
     preamp: DecimortPreAmp,
     colour: [ColourState; NUM_COLOUR],
@@ -463,6 +465,7 @@ impl RollerRack {
             current: Reader::default(),
             previous: Reader::default(),
             switch_fade_left: 0,
+            catch: 0,
             switch_fade_len: ((0.003 * sr) as i32).max(1),
             preamp: DecimortPreAmp::new(sample_rate),
             colour: std::array::from_fn(|_| ColourState::default()),
@@ -580,6 +583,12 @@ impl RollerRack {
     }
 
     /// Applies a latched Roller tracker command (`val == 0` disables that effect; `FXO` clears all).
+    /// The next effect repeats what played this long ago, in time with it, if it's one that repeats
+    /// and that is still in the history. An effect already repeating it goes on with its own copy.
+    pub fn catch(&mut self, frames_ago: u64) {
+        self.catch = frames_ago.min(i64::MAX as u64) as i64;
+    }
+
     pub fn apply_command(&mut self, cmd: FxCmd, val: u8, bpm: f32) {
         self.apply(cmd, val, bpm);
         self.idle = self.is_completely_idle();
@@ -587,6 +596,7 @@ impl RollerRack {
 
     fn apply(&mut self, cmd: FxCmd, val: u8, bpm: f32) {
         let spb = self.sr * 60.0 / (bpm.max(40.0) as f64);
+        let catch = std::mem::take(&mut self.catch);
 
         if cmd == FxCmd::Fxo {
             self.clear_all();
@@ -660,7 +670,21 @@ impl RollerRack {
                     self.colour[ColourSlot::SilkFlange as usize].active = false;
                 }
             } else {
-                let reader = self.make_reader(kind, val, spb);
+                let from = self.now - catch;
+                let mut reader = self.make_reader(kind, val, spb, from);
+                if catch > 0 {
+                    let c = &self.current;
+                    if c.kind == kind && c.w0 == from && c.kept().is_some() && reader.keep.1 <= c.keep.1 {
+                        (reader.keep, reader.copied) = (c.keep, c.copied);
+                        (reader.t, reader.seg_t) = (catch as f64, catch as f64 % reader.len);
+                    } else if catch as f64 > self.history_room() {
+                        reader = self.make_reader(kind, val, spb, self.now);
+                    } else {
+                        (reader.t, reader.seg_t) = (catch as f64, catch as f64 % reader.len);
+                        // Changing it starts the pitch over
+                        reader.k = if c.kind == kind { 0 } else { (catch as f64 / reader.len) as i32 };
+                    }
+                }
                 self.switch_to(reader);
                 // Silk also engages its companion tempo-synced Jet Flanger
                 if kind == TimeEffect::Silk {
@@ -859,12 +883,13 @@ impl RollerRack {
         r.copied = end.max(r.copied);
     }
 
-    fn make_reader(&self, kind: TimeEffect, val: u8, spb: f64) -> Reader {
+    /// `from` is the sample that repeating effects repeat from.
+    fn make_reader(&self, kind: TimeEffect, val: u8, spb: f64, from: i64) -> Reader {
         let hi = (val >> 4) as f64;
         let lo = (val & 0x0F) as f64;
         let mut r = Reader {
             kind,
-            w0: self.now,
+            w0: from,
             t: 0.0,
             pos: self.now as f64,
             seed: ((self.now as u64).wrapping_mul(2654435761) as u32) | 1,
@@ -1005,8 +1030,8 @@ impl RollerRack {
             _ => return r,
         };
         // The ends are padded for the interpolation
-        let start = self.now - before.min(self.history_room()) as i64 - 4;
-        let end = (self.now + after as i64 + 5).min(start + self.history_room() as i64);
+        let start = from - before.min(self.history_room()) as i64 - 4;
+        let end = (from + after as i64 + 5).min(start + self.history_room() as i64);
         r.keep = (start.max(0), end);
         r.copied = r.keep.0;
         r
@@ -1805,6 +1830,34 @@ mod tests {
             // Another effect started now finds what has just been played, not the old piece
             let next = peak(&heard[505_000..]);
             assert!((10.5..11.1).contains(&next), "after {cmd:?} {val:02X}: {next} s");
+        }
+    }
+
+    /// Each 1/16 of the input is its own level, so the output says which one is playing.
+    #[test]
+    fn a_caught_step_is_repeated_even_after_changing_the_rate_much_later() {
+        const SR: usize = 44100;
+        let step = SR / 8; // 120 BPM
+        let level = |i: usize| (1 + (i / step) % 7) as f32 * 0.1;
+        for cmd in [FxCmd::Stu, FxCmd::Rpt] {
+            let (sixteenth, shorter) = if cmd == FxCmd::Stu { (0x30, 0x40) } else { (0x83, 0x86) };
+            let mut rack = RollerRack::new(SR as u32);
+            let mut at = 0;
+            let mut run = |rack: &mut RollerRack, n: usize| -> Vec<f32> {
+                let out = (at..at + n).map(|i| rack.process_sample(level(i), level(i), 120.0, 0.0)[0]).collect();
+                at += n;
+                out
+            };
+            let middle = |x: &[f32]| x.chunks(step / 2).map(|half| half[half.len() / 2]).collect::<Vec<_>>();
+            run(&mut rack, step * 6);
+            rack.catch(step as u64 * 2); // the fifth step, of level 0.5
+            rack.apply_command(cmd, sixteenth, 120.0);
+            let out = run(&mut rack, step * 40); // longer than the history lasts
+            assert!(middle(&out).iter().all(|x| (x - 0.5).abs() < 0.01), "{cmd:?}: {:?}", middle(&out));
+            rack.catch(step as u64 * 42);
+            rack.apply_command(cmd, shorter, 120.0);
+            let out = run(&mut rack, step * 4);
+            assert!(out.chunks(step / 2).all(|half| (half[half.len() / 2] - 0.5).abs() < 0.01), "{cmd:?} changed");
         }
     }
 

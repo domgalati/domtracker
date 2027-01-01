@@ -345,6 +345,54 @@ mod tests {
         assert!(peak(&buf) > 0.01, "did not come back");
     }
 
+    /// One short hit on row 4, and pads pressed just before it, during it and a little after.
+    #[test]
+    fn a_pad_pressed_before_or_during_a_hit_repeats_it_in_time() {
+        use domtracker_core::fx::FxSlot;
+        use domtracker_core::model::{InstrumentKind, Project};
+        use domtracker_core::perform::{Bend, FxMove, Quantize};
+        let mut p = Project::default();
+        p.bpm = 120.0;
+        p.instruments[0].kind = InstrumentKind::Wavsynth;
+        let row = &mut p.phrases[0].rows[4];
+        (row.note, row.instrument, row.velocity) = (60, 0, 0xFF);
+        row.fx[0] = FxSlot::new(FxCmd::Kil, 0x02);
+        let step = 44100 / 8;
+        // What the press was aimed at is heard this long after the sequencer gets there
+        let ahead = step / 2;
+        // How loud the first and last thirds of rows 6 to 9 are, for a press heard at `tenths` of a step
+        let after = |pad: Option<FxCmd>, tenths: usize| -> Vec<[f32; 2]> {
+            let mut engine = AudioEngine::new(44100);
+            engine.start_phrase(&p, 0, 0);
+            let pressed = step * tenths / 10 + ahead;
+            engine.render(&p, &mut vec![0.0; pressed * 2]);
+            match pad {
+                Some(cmd) => {
+                    let m = FxMove::index_of(cmd);
+                    let fx = FxMove::live(m, FxMove::ALL[m].default, FxMove::ALL[m].shape_default);
+                    assert!(engine.sequencer.start_fx(0, fx, Quantize::Off, ahead));
+                }
+                None => engine.sequencer.start_bend(0, Bend::Loop(1), Quantize::Off, ahead),
+            }
+            engine.render(&p, &mut vec![0.0; (step * 6 - pressed) * 2]);
+            let mut buf = vec![0.0; step * 4 * 2];
+            engine.render(&p, &mut buf);
+            let peak = |s: &[f32]| s.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+            // Notes start with a block of 64 frames, so the next one can be that early
+            buf.chunks(step * 2).map(|s| [peak(&s[..step * 2 / 3]), peak(&s[step * 4 / 3..(step - 80) * 2])]).collect()
+        };
+        for pad in [None, Some(FxCmd::Stu), Some(FxCmd::Rpt)] {
+            for tenths in [38, 41, 45] {
+                let heard = after(pad, tenths);
+                assert!(heard.iter().all(|[hit, rest]| *hit > 0.05 && *rest < 0.02), "{pad:?} at {tenths}: {heard:?}");
+            }
+            for tenths in [33, 52] {
+                let heard = after(pad, tenths);
+                assert!(heard.iter().all(|[hit, _]| *hit < 0.02), "{pad:?} at {tenths} is another step: {heard:?}");
+            }
+        }
+    }
+
     /// Every shared effect hears the track after its Roller effects, so a stopped track goes quiet
     /// there too once the tails have rung out.
     #[test]

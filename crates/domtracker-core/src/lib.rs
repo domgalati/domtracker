@@ -734,8 +734,8 @@ mod tests {
             let (p, mut seq) = perform_song();
             seq.start_song(&p, 0, &mut Vec::new());
             run_steps(&mut seq, &p, 5);
-            seq.start_bend(0, Bend::Loop(2), quantize);
-            assert!(seq.start_fx(0, gate(0), quantize));
+            seq.start_bend(0, Bend::Loop(2), quantize, 0);
+            assert!(seq.start_fx(0, gate(0), quantize, 0));
             for step in 6..starts {
                 run_steps(&mut seq, &p, 1);
                 let h = seq.playhead(0);
@@ -749,8 +749,8 @@ mod tests {
             assert_eq!((h.bend, h.fx[g]), (Some(Bend::Loop(3)), Some(gate(0))), "{quantize:?}");
             assert_eq!((h.bend_waiting, h.fx_waiting[g]), (None, false));
             // Once it plays, changing it is immediate, even by pressing it again. So is letting go
-            seq.start_bend(0, Bend::Loop(1), quantize);
-            seq.start_fx(0, gate(1), quantize);
+            seq.start_bend(0, Bend::Loop(1), quantize, 0);
+            seq.start_fx(0, gate(1), quantize, 0);
             run_steps(&mut seq, &p, 1);
             let h = seq.playhead(0);
             assert_eq!((h.bend, h.fx[g]), (Some(Bend::Loop(1)), Some(gate(1))), "{quantize:?}");
@@ -762,13 +762,85 @@ mod tests {
         }
     }
 
+    /// Plays up to `row` and then part of it, in pieces as short as the engine's.
+    fn play_into(seq: &mut Sequencer, p: &Project, row: usize, frames: usize) {
+        for _ in 0..(row * 6 * FRAMES_PER_TICK + frames) / 50 {
+            seq.advance_frames(p, 50, &mut Vec::new());
+        }
+    }
+
+    #[test]
+    fn loops_end_with_the_step_they_were_pressed_for_and_keep_time() {
+        const STEP: usize = 6 * FRAMES_PER_TICK;
+        // Pressed a tenth into row 8, with the sequencer this far ahead of what is heard.
+        // LOOP 3 then plays as if it had started right after the last of its steps
+        for (ahead, heard) in [
+            (0, [6, 7, 8, 6]),               // on row 8
+            (STEP * 3 / 10, [6, 7, 8, 6]),   // late in row 7, so early for row 8
+            (STEP * 6 / 10, [6, 7, 5, 6]),   // halfway through row 7
+            (STEP * 16 / 10, [6, 4, 5, 6]),  // halfway through row 6
+        ] {
+            let (p, mut seq) = perform_song();
+            seq.start_song(&p, 0, &mut Vec::new());
+            play_into(&mut seq, &p, 8, STEP / 10);
+            seq.start_bend(0, Bend::Loop(3), Quantize::Off, ahead);
+            assert_eq!(rows(&mut seq, &p, 0, 4), heard, "{ahead}");
+            seq.set_bend(0, None);
+            assert_eq!(rows(&mut seq, &p, 0, 1), [13], "home is where it would have been");
+        }
+        // Pressed just before row 9, which plays and then repeats
+        for (bend, heard) in [(Bend::Loop(1), [9, 9, 9]), (Bend::Loop(2), [9, 8, 9]), (Bend::Roll(4), [9, 9, 9])] {
+            let (p, mut seq) = perform_song();
+            seq.start_song(&p, 0, &mut Vec::new());
+            play_into(&mut seq, &p, 8, STEP * 9 / 10);
+            seq.start_bend(0, bend, Quantize::Off, 0);
+            assert_eq!(rows(&mut seq, &p, 0, 3), heard, "{bend:?}");
+        }
+    }
+
+    #[test]
+    fn effects_start_at_once_and_a_tap_lasts_through_the_next_step() {
+        const STEP: usize = 6 * FRAMES_PER_TICK;
+        let fx = |cmd| FxMove::live(FxMove::index_of(cmd), 1, 1);
+        // Halfway into row 8. A repeat catches the start of it
+        for (cmd, catches) in [(FxCmd::Gat, None), (FxCmd::Stu, Some(STEP as u64 / 2 + 50))] {
+            let (p, mut seq) = perform_song();
+            seq.start_song(&p, 0, &mut Vec::new());
+            play_into(&mut seq, &p, 8, STEP / 2);
+            seq.start_fx(0, fx(cmd), Quantize::Off, 0);
+            seq.set_fx(0, fx(cmd), false);
+            let mut ev = Vec::new();
+            seq.advance_frames(&p, 50, &mut ev);
+            assert!(ev.contains(&SeqEvent::RollerFx { track: 0, cmd, val: fx(cmd).val() }), "{ev:?}");
+            let caught = ev.iter().find_map(|e| match e {
+                SeqEvent::RollerCatch { track: 0, frames_ago } => Some(*frames_ago),
+                _ => None,
+            });
+            assert_eq!(caught, catches);
+            let on = |seq: &Sequencer| seq.playhead(0).fx[fx(cmd).id as usize].is_some();
+            run_steps(&mut seq, &p, 1);
+            assert!(on(&seq));
+            run_steps(&mut seq, &p, 1);
+            assert!(!on(&seq));
+        }
+        // Just before a step, a repeat waits for it
+        let (p, mut seq) = perform_song();
+        seq.start_song(&p, 0, &mut Vec::new());
+        play_into(&mut seq, &p, 8, STEP * 9 / 10);
+        seq.start_fx(0, fx(FxCmd::Stu), Quantize::Off, 0);
+        assert!(roller(&mut seq, &p, 0).is_empty());
+        seq.advance_frames(&p, 50, &mut Vec::new());
+        assert!(seq.playhead(0).fx[fx(FxCmd::Stu).id as usize].is_none());
+        assert!(roller(&mut seq, &p, 1).iter().any(|e| e.0 == FxCmd::Stu));
+    }
+
     #[test]
     fn a_quantized_tap_plays_one_step_and_regroup_calls_it_off() {
         for regroup in [false, true] {
             let (p, mut seq) = perform_song();
             seq.start_song(&p, 0, &mut Vec::new());
             run_steps(&mut seq, &p, 6);
-            seq.start_bend(0, Bend::Reverse, Quantize::Bar);
+            seq.start_bend(0, Bend::Reverse, Quantize::Bar, 0);
             seq.set_bend(0, None);
             if regroup {
                 seq.regroup();
@@ -789,7 +861,7 @@ mod tests {
         run_steps(&mut seq, &p, 5);
         seq.set_bend(0, Some(Bend::Loop(2)));
         run_steps(&mut seq, &p, 1);
-        seq.start_bend(0, Bend::Reverse, Quantize::Bar);
+        seq.start_bend(0, Bend::Reverse, Quantize::Bar, 0);
         run_steps(&mut seq, &p, 9); // the last step of the bar
         assert_eq!(seq.playhead(0).bend, Some(Bend::Loop(2)));
         run_steps(&mut seq, &p, 1);

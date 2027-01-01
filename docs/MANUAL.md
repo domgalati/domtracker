@@ -79,6 +79,7 @@ New here? Start with the [README](../README.md), which covers what DomTracker is
   * [A note plays at the wrong pitch](#a-note-plays-at-the-wrong-pitch)
   * [The filter envelope does nothing](#the-filter-envelope-does-nothing)
   * [Tracks drift apart](#tracks-drift-apart)
+  * [Pads catch the wrong step](#pads-catch-the-wrong-step)
   * [The sound crackles](#the-sound-crackles)
   * [I can't find my song](#i-cant-find-my-song)
   * [Something else](#something-else)
@@ -533,7 +534,7 @@ Switching back to SONG interrupts nothing: each track finishes its chain, then p
 
 Every track has its own playhead that you can bend while the song plays, and effects you can play over it. The song keeps running silently underneath, so a track always comes home exactly on time, and nothing you do here edits the song.
 
-The four face buttons are pads. **Hold one to play its move from the next step, or [later](#start-pads-in-time), and let go to send the track home.** Hold several to stack them. The pads on screen sit where the buttons are.
+The four face buttons are pads. **Hold one to play its move straight away, or [later](#start-pads-in-time), and let go to send the track home.** Hold several to stack them. The pads on screen sit where the buttons are.
 
 | | With no pad held | While holding a pad |
 | --- | --- | --- |
@@ -550,16 +551,25 @@ The four face buttons are pads. **Hold one to play its move from the next step, 
 * **`Audition + Down`**: Regroup. Every bend and effect ends together on the next bar.
 * **`Audition + Left`** and **`Audition + Right`**: Mute or solo the track or group, as on `MIXER`.
 
+#### Catch a hit
+Effects start the moment you press. `LOOP`, `STUTTER` and `PITCH RPT` repeat a step, so they go by the one you pressed for: **press just before a snare or as it sounds, and they repeat the snare, in time with the song.** A press in the last third of a step counts for the next one.
+
+To repeat just the one hit, use `LOOP 1`, or a rate or length of `1/16`. Changing the setting while you hold the pad keeps the same hit. `LOOP 1/2` is different: it repeats the step on the next 1/8 note.
+
+Sound takes a moment to reach your ears, and DomTracker allows for that. If pads keep catching the step before or after the one you wanted, [adjust the delay](#pads-catch-the-wrong-step).
+
 #### Start pads in time
 `QUANTIZE`, at the top left of the pads, sets when a move starts after you press its pad. Hold `Shift` and tap `Audition` to go through the choices:
 
 | `QUANTIZE` | A move starts on |
 | --- | --- |
-| `STEP` | The track's next step |
+| `OFF` | Straight away for effects, and the track's next step for `LOOP` and `REVERSE` |
 | `1/8`, `1/4`, `1/2` | The next 1/8, 1/4 or 1/2 note |
 | `BAR` | The next bar, along with cells launched in LIVE mode |
 
 A pad blinks while it waits. Keep holding it, or latch it. If you let go early, it still plays one step when its time comes; `Audition + Down` calls it off.
+
+With `QUANTIZE` on, `LOOP` repeats the steps before it starts, and `STUTTER` and `PITCH RPT` the step they start on.
 
 Only the start waits. Letting go, ending a latched move and changing a move's settings while it plays all happen on the next step. If you press `REVERSE` during a `LOOP`, or the other way around, the first goes on until the second takes over. DomTracker remembers `QUANTIZE` for every song.
 
@@ -580,10 +590,10 @@ The rest are the same effects you can [write into a phrase](#effects). `FILTER` 
 | Effect | What it does | `Left/Right` | `Up/Down` | Command |
 | --- | --- | --- | --- | --- |
 | `SHUFFLE` | Play recent slices in a random order | Slice length | How many slices back it reaches | `RND` |
-| `STUTTER` | Repeat the last moment, down to a buzz | Rate | How much of each repeat sounds | `STU` |
+| `STUTTER` | Repeat the step you [pressed it for](#catch-a-hit), down to a buzz | Rate | How much of each repeat sounds | `STU` |
 | `TAPE STOP` | Slow to a stop, then stay silent | Time | | `TPS` |
 | `FREEZE` | Hold the sound as a cloud of grains | Grain size | Scatter | `FRZ` |
-| `PITCH RPT` | Repeat, moving up or down in pitch each time | Semitones each time | Length | `RPT` |
+| `PITCH RPT` | Repeat the step you pressed it for, moving up or down in pitch each time | Semitones each time | Length | `RPT` |
 | `STRETCH` | Stretch time like an old Akai sampler | How far | Grain: higher is buzzier | `AKA` |
 | `SILK` | Smooth stretch with a flanger | How far | Flanger | `SLK` |
 | `DRIVE` | Distortion at an even level | Gain | Tone: higher is darker | `DRV` |
@@ -1009,6 +1019,9 @@ Turn `CUTOFF` down. The envelope adds to it, so a filter that's already open has
 * The song columns are different lengths, so they loop at different times.
 * A track has an odd-length `LOOP` on `PERFORM`.
 
+### Pads catch the wrong step
+DomTracker allows 25 ms for the sound to get from the app to your ears, on top of its own buffers. Bluetooth and some sound cards take longer. Set `DOMTRACKER_AUDIO_DELAY` to another number of milliseconds, in the same way as the audio buffer [below](#the-sound-crackles): raise it if pads catch the step after the one you heard, and lower it if they catch the one before. Try `60`, or `200` for Bluetooth.
+
 ### The sound crackles
 `TIME STATS` on `PROJECT` shows the audio load. If it gets near 100%, the device can't keep up: switch off some `GLITCH`, `COLOR` or `MOVE` effects, or use fewer tracks at once.
 
@@ -1048,4 +1061,4 @@ domtracker --sample break.wav      Load a WAV into instrument 03
 domtracker --render out.wav 30     Render 30 seconds to a WAV without opening a window. 120 at most
 domtracker --version               Show the version
 ```
-`DOMTRACKER_WIDTH` and `DOMTRACKER_HEIGHT` set the window size. `DOMTRACKER_AUDIO_BUF` sets the audio buffer in samples, 256 to 4096: raise it if you hear crackling.
+`DOMTRACKER_WIDTH` and `DOMTRACKER_HEIGHT` set the window size. `DOMTRACKER_AUDIO_BUF` sets the audio buffer in samples, 256 to 4096: raise it if you hear crackling. `DOMTRACKER_AUDIO_DELAY` sets how many milliseconds the sound takes to come out after that, for [pads that catch the wrong step](#pads-catch-the-wrong-step).

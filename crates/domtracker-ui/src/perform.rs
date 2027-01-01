@@ -267,7 +267,7 @@ impl UiState {
         if self.perform.quantize_tap {
             self.perform.quantize = self.perform.quantize.next();
             self.set_status(match self.perform.quantize {
-                Quantize::Step => "PADS START ON THE NEXT STEP".to_string(),
+                Quantize::Off => "PADS START STRAIGHT AWAY".to_string(),
                 Quantize::Bar => "PADS START ON THE NEXT BAR".to_string(),
                 q => format!("PADS START ON THE NEXT {} NOTE", q.name()),
             });

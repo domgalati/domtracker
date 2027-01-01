@@ -16,9 +16,9 @@ pub const TICKS_PER_BAR: u64 = 96;
 /// When a move pressed on PERFORM starts. Letting one go always ends it on the next step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Quantize {
-    /// The track's next step.
+    /// Straight away for effects, and on the track's next step for bends.
     #[default]
-    Step,
+    Off,
     Eighth,
     Quarter,
     Half,
@@ -27,12 +27,12 @@ pub enum Quantize {
 
 impl Quantize {
     pub const ALL: [Quantize; 5] =
-        [Quantize::Step, Quantize::Eighth, Quantize::Quarter, Quantize::Half, Quantize::Bar];
+        [Quantize::Off, Quantize::Eighth, Quantize::Quarter, Quantize::Half, Quantize::Bar];
 
     /// Also how it's written in the settings file.
     pub fn name(self) -> &'static str {
         match self {
-            Quantize::Step => "STEP",
+            Quantize::Off => "OFF",
             Quantize::Eighth => "1/8",
             Quantize::Quarter => "1/4",
             Quantize::Half => "1/2",
@@ -49,7 +49,7 @@ impl Quantize {
     /// with a groove that has none there, it's the first step after it.
     pub(crate) fn start_after(self, now: u64) -> u64 {
         let every = match self {
-            Quantize::Step => return now,
+            Quantize::Off => return now,
             Quantize::Eighth => TICKS_PER_BAR / 8,
             Quantize::Quarter => TICKS_PER_BAR / 4,
             Quantize::Half => TICKS_PER_BAR / 2,
@@ -214,6 +214,12 @@ impl FxMove {
         if self.cmd == FxCmd::Frz { 6 } else { TRACK_COUNT }
     }
 
+    /// Whether it repeats one step, the one its pad was pressed for. The others start from whatever
+    /// plays next, or are about more than one step.
+    pub fn catches(&self) -> bool {
+        matches!(self.cmd, FxCmd::Stu | FxCmd::Rpt)
+    }
+
     const fn new(
         name: &'static str,
         cmd: FxCmd,
@@ -365,8 +371,13 @@ impl<T: Playable> Request<T> {
 
     /// What is waiting for its time to start, if anything is. `current` is what's playing.
     pub fn waiting(&self, now: u64, current: Option<T>) -> Option<T> {
-        let next = self.tapped.or(self.wanted)?;
+        let next = self.peek()?;
         (now < self.start_at && !current.is_some_and(|c| c.same_move(next))).then_some(next)
+    }
+
+    /// What `take` would return if it weren't waiting, leaving it to be taken too.
+    pub fn peek(&self) -> Option<T> {
+        self.tapped.or(self.wanted)
     }
 
     /// Puts off something `take` returned until a later step, even if it's let go before then.
@@ -503,6 +514,11 @@ impl Overlay {
     /// A roll's stutter, which any other time effect takes over from.
     pub fn of_roll(stutter: Option<(FxCmd, u8)>) -> Self {
         Self { time: stutter, ..Self::default() }
+    }
+
+    /// The effect that replays the track, and its value.
+    pub fn time(&self) -> Option<(FxCmd, u8)> {
+        self.time
     }
 
     pub fn add(&mut self, fx: LiveFx) {

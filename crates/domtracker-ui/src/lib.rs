@@ -1050,7 +1050,7 @@ mod tests {
         use domtracker_core::perform::Quantize;
         let mut p = create_demo_project(44100);
         let mut ui = UiState { screen: Screen::Perform, ..Default::default() };
-        for expect in [Quantize::Eighth, Quantize::Quarter, Quantize::Half, Quantize::Bar, Quantize::Step, Quantize::Eighth] {
+        for expect in [Quantize::Eighth, Quantize::Quarter, Quantize::Half, Quantize::Bar, Quantize::Off, Quantize::Eighth] {
             // Shift may be let go first
             for (btn, down) in [(Button::Shift, true), (Button::Alt, true), (Button::Shift, false), (Button::Alt, false)] {
                 ui.set_button(btn, down, &mut p);
