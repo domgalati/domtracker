@@ -197,38 +197,75 @@ fn probe(secs: f32) {
     }
 }
 
-/// The songs a dump renders: each Roller effect on its own, then the STRESS songs.
-fn dump_songs() -> Vec<(String, Project)> {
-    let mut v: Vec<(String, Project)> = stress::roller_cmds()
-        .into_iter()
-        .map(|cmd| {
-            let fx = [FxSlot { cmd, val: 0x88 }];
-            (format!("roller_{cmd:?}"), stress::probe_song(Some(stress::probe_analog()), &fx))
-        })
-        .collect();
-    for level in 1..=4 {
-        let mut p = stress::stress_song(level);
-        p.samples.push(make_demo_breakbeat(SAMPLE_RATE));
-        v.push((format!("stress{level}"), p));
+/// The songs a dump renders: each Roller effect on its own, each instrument plain and with everything
+/// about it moving, the STRESS songs, and the demo song with and without ducking and mutes.
+///
+/// Each is made only when it's needed, as they take longer to make than to play.
+fn dump_songs() -> Vec<(String, Box<dyn Fn() -> Project + Sync>)> {
+    let mut v: Vec<(String, Box<dyn Fn() -> Project + Sync>)> = Vec::new();
+    for cmd in stress::roller_cmds() {
+        let make = move || stress::probe_song(Some(stress::probe_analog()), &[FxSlot { cmd, val: 0x88 }]);
+        v.push((format!("roller_{cmd:?}"), Box::new(make)));
     }
+    for level in 1..=4 {
+        let make = move || {
+            let mut p = stress::stress_song(level);
+            p.samples.push(make_demo_breakbeat(SAMPLE_RATE));
+            p
+        };
+        v.push((format!("stress{level}"), Box::new(make)));
+    }
+    for (name, inst) in stress::probe_instruments() {
+        let name = name.replace(' ', "_");
+        for (n, moving) in stress::moving(&inst).into_iter().enumerate() {
+            v.push((format!("moving{n}_{name}"), Box::new(move || stress::probe_song(Some(moving.clone()), &[]))));
+        }
+        v.push((format!("plain_{name}"), Box::new(move || stress::probe_song(Some(inst.clone()), &[]))));
+    }
+    v.push(("demo".into(), Box::new(domtracker_core::demo::demo_song)));
+    let mixed = || {
+        let mut p = domtracker_core::demo::demo_song();
+        (p.mixer.duck_by[1], p.mixer.duck_amount[1]) = (1, 0xC0);
+        p.mixer.track_muted[2] = true;
+        p
+    };
+    v.push(("demo_ducked".into(), Box::new(mixed)));
     v
 }
 
-/// Renders 10 s of each dump song in 1024-frame buffers, as the app would.
+/// Renders each dump song, 10 s of it or 4 s for one instrument, in 1024-frame buffers, as the app would.
+/// Each has a process of its own, as the synths with noise in them carry on from the last random number
+/// used on their thread: this way a song sounds the same whatever else is rendered, and several can be at once.
 fn dump(dir: &Path) {
     std::fs::create_dir_all(dir).unwrap();
-    for (name, p) in dump_songs() {
-        let mut engine = AudioEngine::new(SAMPLE_RATE);
-        engine.start_song(&p, 0);
-        let mut buf = vec![0.0f32; 2048];
-        let mut out = Vec::with_capacity(SAMPLE_RATE as usize * 10 * 2 * 4);
-        for _ in 0..(SAMPLE_RATE as usize * 10 / 1024) {
-            engine.render(&p, &mut buf);
-            out.extend(buf.iter().flat_map(|x| x.to_le_bytes()));
+    let songs = dump_songs();
+    let exe = std::env::current_exe().unwrap();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2));
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some((name, _)) = songs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    let done = std::process::Command::new(&exe).arg("--dump-song").arg(dir).arg(name).status().unwrap();
+                    assert!(done.success(), "{name} failed");
+                }
+            });
         }
-        std::fs::write(dir.join(format!("{name}.f32")), out).unwrap();
+    });
+    println!("dumped {} songs to {}", songs.len(), dir.display());
+}
+
+fn dump_song(dir: &Path, name: &str, p: &Project) {
+    let secs = if name.starts_with("plain") || name.starts_with("moving") { 4 } else { 10 };
+    let mut engine = AudioEngine::new(SAMPLE_RATE);
+    engine.start_song(p, 0);
+    let mut buf = vec![0.0f32; 2048];
+    let mut out = Vec::with_capacity(SAMPLE_RATE as usize * secs * 2 * 4);
+    for _ in 0..(SAMPLE_RATE as usize * secs / 1024) {
+        engine.render(p, &mut buf);
+        out.extend(buf.iter().flat_map(|x| x.to_le_bytes()));
     }
-    println!("dumped {} songs to {}", dump_songs().len(), dir.display());
+    std::fs::write(dir.join(format!("{name}.f32")), out).unwrap();
 }
 
 fn read_f32(path: &Path) -> Vec<f32> {
@@ -265,7 +302,7 @@ fn compare(a: &Path, b: &Path) {
 /// Times the pieces the engine runs on every sample even when nothing plays, each fed silence.
 fn parts(secs: f32) {
     use domtracker_core::model::MixerSettings;
-    use domtracker_dsp::fx_bus::FxBus;
+    use domtracker_dsp::fx_bus::{FxBus, Sends, BLOCK};
     use domtracker_dsp::roller_fx::RollerRack;
     use domtracker_dsp::voice::Voice;
     let frames = (secs as f64 * SAMPLE_RATE as f64) as usize;
@@ -276,35 +313,33 @@ fn parts(secs: f32) {
     let mut bus = FxBus::new(SAMPLE_RATE);
     let t = Instant::now();
     let mut sink = 0.0f32;
-    for _ in 0..frames {
-        let (l, r) = bus.process_sample(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 120.0, &mixer);
-        sink += l + r;
+    // As if something were sent to it, or it would rest
+    let sends = Sends { used: [true; 3], ..Default::default() };
+    let mut block = [[0.0f32; 2]; BLOCK];
+    for _ in 0..frames / BLOCK {
+        bus.render(&mut block, &sends, 120.0, &mixer);
+        sink += block[0][0];
     }
     println!("  {:<34}{:6.2}%", "send bus (chorus, delay, reverb)", pct(t));
 
     let mut racks: Vec<RollerRack> = (0..TRACK_COUNT).map(|_| RollerRack::new(SAMPLE_RATE)).collect();
     let t = Instant::now();
-    for i in 0..frames {
+    let (mut throws, beats) = ([[0.0f32; 4]; BLOCK], [0.0f64; BLOCK]);
+    for _ in 0..frames / BLOCK {
         for rack in racks.iter_mut() {
-            sink += rack.process_sample(0.0, 0.0, 120.0, i as f64 / 22050.0)[0];
+            rack.render(&mut block, &mut throws, 120.0, &beats);
         }
+        sink += block[0][0];
     }
     println!("  {:<34}{:6.2}%", "8 idle Roller racks", pct(t));
-    let mut one = RollerRack::new(SAMPLE_RATE);
-    let t = Instant::now();
-    for i in 0..frames {
-        for _ in 0..TRACK_COUNT {
-            sink += one.process_sample(0.0, 0.0, 120.0, i as f64 / 22050.0)[0];
-        }
-    }
-    println!("  {:<34}{:6.2}%", "1 idle Roller rack, 8 times", pct(t));
 
     let mut voices: Vec<Voice> = (0..TRACK_COUNT).map(|_| Voice::new(SAMPLE_RATE)).collect();
     let t = Instant::now();
-    for _ in 0..frames {
+    for _ in 0..frames / BLOCK {
         for v in voices.iter_mut() {
-            sink += v.next_frame(&project, 120.0, 6.0, 1.0)[0];
+            v.render(&project, 120.0, 6.0, 1.0, &mut block);
         }
+        sink += block[0][0];
     }
     println!("  {:<34}{:6.2}%", "8 silent voices", pct(t));
 
@@ -376,6 +411,13 @@ fn main() {
             }
             "--dump" => {
                 dump(Path::new(&args.next().expect("--dump needs a folder")));
+                return;
+            }
+            "--dump-song" => {
+                let dir = args.next().expect("--dump-song needs a folder");
+                let name = args.next().expect("--dump-song needs a song");
+                let (_, make) = dump_songs().into_iter().find(|s| s.0 == name).expect("no such song");
+                dump_song(Path::new(&dir), &name, &make());
                 return;
             }
             "--compare" => {

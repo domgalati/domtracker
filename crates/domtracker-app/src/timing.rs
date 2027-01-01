@@ -1,7 +1,7 @@
 //! Keeps pads on time: how far what you hear lags behind the sequencer, and when to draw so the
 //! buttons go unchecked for as short a time as possible.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long sound takes to come out after leaving the app, unless `DOMTRACKER_AUDIO_DELAY` says
 /// otherwise. The TrimUI Brick's sound hardware holds 21 to 37 ms.
@@ -51,9 +51,53 @@ impl Pacer {
     }
 }
 
+/// Remembers the picture on the screen, so that drawing the same one again can be skipped.
+#[derive(Default)]
+pub struct OnScreen {
+    pixels: Vec<u8>,
+    /// `None` if it has to be drawn again whatever it looks like.
+    at: Option<Instant>,
+}
+
+impl OnScreen {
+    /// It's drawn this often anyway, in case the screen lost it without saying so.
+    const REFRESH: Duration = Duration::from_secs(1);
+
+    /// Whether `pixels` has to be shown. If so, takes it that it will be.
+    pub fn replace(&mut self, pixels: &[u8], now: Instant) -> bool {
+        let fresh = self.at.is_some_and(|at| now.saturating_duration_since(at) < Self::REFRESH);
+        if fresh && self.pixels == pixels {
+            return false;
+        }
+        self.pixels.clear();
+        self.pixels.extend_from_slice(pixels);
+        self.at = Some(now);
+        true
+    }
+
+    /// The screen may no longer have it.
+    pub fn lost(&mut self) {
+        self.at = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_is_shown_once_until_it_changes_or_is_lost() {
+        let (mut screen, start) = (OnScreen::default(), Instant::now());
+        let after = |ms| start + Duration::from_millis(ms);
+        assert!(screen.replace(&[1, 2], start));
+        assert!(!screen.replace(&[1, 2], after(16)));
+        assert!(screen.replace(&[1, 3], after(32)));
+        assert!(!screen.replace(&[1, 3], after(48)));
+        screen.lost();
+        assert!(screen.replace(&[1, 3], after(64)));
+        assert!(!screen.replace(&[1, 3], after(1000)));
+        assert!(screen.replace(&[1, 3], after(1064)), "now and then it's drawn again anyway");
+    }
 
     #[test]
     fn what_is_heard_lags_by_the_buffers_and_the_device() {

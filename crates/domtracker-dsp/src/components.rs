@@ -4,35 +4,7 @@ use std::f32::consts::PI;
 
 use domtracker_core::model::{EnvShape, FilterMode, ModKind, Modulator};
 
-/// sin(2π·t) for t in turns, without the library call. Folds t into a quarter turn and uses the
-/// Taylor series to x^11, which is within 6e-8 of `f64::sin` there: far below what an f32
-/// sample can hold, and several times quicker on the handheld's ARM cores.
-#[inline]
-pub fn sin_turns(t: f64) -> f64 {
-    let mut r = t - t.round(); // -0.5..=0.5
-    if r > 0.25 {
-        r = 0.5 - r;
-    } else if r < -0.25 {
-        r = -0.5 - r;
-    }
-    let x = std::f64::consts::TAU * r;
-    let x2 = x * x;
-    x * (1.0
-        + x2 * (-1.0 / 6.0
-            + x2 * (1.0 / 120.0
-                + x2 * (-1.0 / 5040.0 + x2 * (1.0 / 362880.0 + x2 * (-1.0 / 39916800.0))))))
-}
-
-#[cfg(test)]
-#[test]
-fn sin_turns_matches_sin() {
-    let mut worst = 0.0f64;
-    for i in -40_000..=40_000 {
-        let t = i as f64 / 9_973.0; // a little over 4 turns either way, off the round numbers
-        worst = worst.max((sin_turns(t) - (std::f64::consts::TAU * t).sin()).abs());
-    }
-    assert!(worst < 1e-7, "sin_turns is off by {worst:e}");
-}
+use crate::math::{exp2, sin_turns, wrap};
 
 #[derive(Debug, Clone)]
 pub struct DcBlocker {
@@ -77,6 +49,10 @@ pub struct StereoFilter {
     tuned: Option<(f32, f32)>,
     /// The ladder's tuning on its way to `tuned`, the change per frame, and frames left.
     glide: (f32, f32, u32),
+    /// Each filter as last worked out from its tuning and resonance. That takes divisions, which are
+    /// slow on ARM, and most notes never change it.
+    svf: Svf,
+    ladder: Ladder,
 }
 
 impl StereoFilter {
@@ -88,9 +64,12 @@ impl StereoFilter {
         if let Some((_, g)) = self.tuned.filter(|t| t.0 == c) {
             return g;
         }
-        // Exponential mapping: 28 Hz .. 18500 Hz
-        let freq = (28.0 * (18500.0f32 / 28.0).powf(c)).min(sample_rate * 0.45);
-        let g = (PI * freq / sample_rate).tan();
+        // Exponential mapping: 28 Hz .. 18500 Hz, which is this many octaves
+        const OCTAVES: f64 = 9.367_882_728_233_432;
+        let freq = (28.0 * exp2(c as f64 * OCTAVES)).min(sample_rate as f64 * 0.45);
+        // tan(πx), as a sine over a cosine
+        let turns = freq / sample_rate as f64 * 0.5;
+        let g = (sin_turns(turns) / sin_turns(turns + 0.25)) as f32;
         self.tuned = Some((c, g));
         g
     }
@@ -138,7 +117,10 @@ impl StereoFilter {
         // The synths are mono up to here, so both sides are usually the same sum
         let mono = in_l == in_r && self.left == self.right;
         if mode == FilterMode::LowPass24 {
-            let ladder = Ladder::new(g, res_norm);
+            if self.ladder.key != (g, res_norm) {
+                self.ladder = Ladder::new(g, res_norm);
+            }
+            let ladder = self.ladder;
             let l = ladder.process(in_l, &mut self.left);
             if mono {
                 self.right = self.left;
@@ -147,10 +129,10 @@ impl StereoFilter {
             return (l, ladder.process(in_r, &mut self.right));
         }
 
-        let k = 2.0 - 1.92 * res_norm.clamp(0.0, 0.98);
-        let a1 = 1.0 / (1.0 + g * (g + k));
-        let a2 = g * a1;
-        let a3 = g * a2;
+        if self.svf.key != (g, res_norm) {
+            self.svf = Svf::new(g, res_norm);
+        }
+        let Svf { k, a1, a2, a3, .. } = self.svf;
 
         let proc_ch = |v0: f32, [ic1, ic2, ..]: &mut [f32; 4]| -> f32 {
             let v3 = v0 - *ic2;
@@ -185,8 +167,31 @@ fn flush_denormal(x: f32) -> f32 {
     if x.abs() < 1e-20 { 0.0 } else { x }
 }
 
+/// The state-variable filter's sums. All zeros, as it starts out, is a tuning no note can have.
+#[derive(Debug, Clone, Copy, Default)]
+struct Svf {
+    /// The tuning and resonance the rest come from.
+    key: (f32, f32),
+    k: f32,
+    a1: f32,
+    a2: f32,
+    a3: f32,
+}
+
+impl Svf {
+    fn new(g: f32, res_norm: f32) -> Self {
+        let k = 2.0 - 1.92 * res_norm.clamp(0.0, 0.98);
+        let a1 = 1.0 / (1.0 + g * (g + k));
+        let a2 = g * a1;
+        Self { key: (g, res_norm), k, a1, a2, a3: g * a2 }
+    }
+}
+
 /// Four one-pole lowpasses in a row with feedback around them, as in the Juno and SH-101.
+#[derive(Debug, Clone, Copy, Default)]
 struct Ladder {
+    /// The tuning and resonance the rest come from.
+    key: (f32, f32),
     /// Each pole's share of its input, and of its own state.
     a: f32,
     b: f32,
@@ -203,6 +208,7 @@ impl Ladder {
         // Just past 4, where it starts to whistle by itself
         let feedback = 4.1 * res_norm.clamp(0.0, 1.0);
         Self {
+            key: (g, res_norm),
             a,
             b,
             feedback,
@@ -393,7 +399,7 @@ impl Envelope {
 #[inline]
 pub fn lfo(kind: ModKind, phase: f32) -> f32 {
     match kind {
-        ModKind::LfoSine => (phase * 2.0 * PI).sin(),
+        ModKind::LfoSine => sin_turns(phase as f64) as f32,
         ModKind::LfoTri => 1.0 - 4.0 * (phase - 0.5).abs(),
         ModKind::LfoRampDown => 1.0 - 2.0 * phase,
         ModKind::LfoSquare if phase < 0.5 => 1.0,
@@ -429,21 +435,34 @@ impl ModRuntime {
     }
 
     #[inline]
-    pub fn next(&mut self, cfg: Modulator, sample_rate: f32) -> f32 {
-        if cfg.kind == ModKind::Off || cfg.amount == 0 {
-            return 0.0;
-        }
-        let amt = (cfg.amount as f32) / 127.0;
-        let raw = match cfg.kind {
+    pub fn next(&mut self, m: &ModSetup) -> f32 {
+        match m.kind {
             ModKind::Off => 0.0,
-            ModKind::Envelope => self.env.next(),
+            ModKind::Envelope => self.env.next() * m.amount,
             kind => {
-                let hz = 0.1 + ((cfg.rate as f32) / 255.0).powi(2) * 28.0;
-                self.phase = (self.phase + hz / sample_rate) % 1.0;
-                lfo(kind, self.phase)
+                self.phase = wrap(self.phase + m.step);
+                lfo(kind, self.phase) * m.amount
             }
-        };
-        raw * amt
+        }
+    }
+}
+
+/// A modulator's settings as its `ModRuntime` wants them. Worked out once a block, as it takes divisions.
+pub struct ModSetup {
+    kind: ModKind,
+    amount: f32,
+    /// How far an LFO moves each frame.
+    step: f32,
+}
+
+impl ModSetup {
+    pub fn new(cfg: Modulator, sample_rate: f32) -> Self {
+        let hz = 0.1 + ((cfg.rate as f32) / 255.0).powi(2) * 28.0;
+        Self {
+            kind: if cfg.amount == 0 { ModKind::Off } else { cfg.kind },
+            amount: cfg.amount as f32 / 127.0,
+            step: hz / sample_rate,
+        }
     }
 }
 

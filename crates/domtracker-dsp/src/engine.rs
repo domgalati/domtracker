@@ -8,7 +8,7 @@ use domtracker_core::io::write_wav_stereo_i16;
 use domtracker_core::model::{Jump, Project, SampleBuffer, EMPTY_U8, TRACK_COUNT};
 use domtracker_core::sequencer::{PlayMode, SeqEvent, Sequencer, TrackPlayhead};
 
-use crate::fx_bus::FxBus;
+use crate::fx_bus::{Frame, FxBus, Sends, BLOCK};
 use crate::roller_fx::RollerRack;
 use crate::voice::Voice;
 
@@ -35,23 +35,59 @@ pub struct AudioEngine {
     pub scope: [f32; SCOPE_LEN],
     scope_pos: usize,
     profile: Profile,
+    work: Box<Work>,
 }
 
-/// Times one frame in `EVERY`, so that measuring costs next to nothing.
+/// One track's part of a block.
+#[derive(Clone, Copy)]
+struct TrackBlock {
+    audio: [Frame; BLOCK],
+    /// What its effects send to the delay and reverb, left and right of each, if it's `throwing`.
+    throws: [[f32; 4]; BLOCK],
+    throwing: bool,
+    /// Nothing in it but zeros.
+    silent: bool,
+    /// No effect was on or fading out.
+    plain: bool,
+}
+
+/// The block being worked on. Kept from one to the next so it needn't be cleared first.
+struct Work {
+    tracks: [TrackBlock; TRACK_COUNT],
+    sends: Sends,
+    /// Where the song is at each frame, in beats.
+    beats: [f64; BLOCK],
+    levels: [[f32; BLOCK]; TRACK_COUNT],
+}
+
+impl Work {
+    fn new() -> Box<Self> {
+        let silent = TrackBlock {
+            audio: [[0.0; 2]; BLOCK],
+            throws: [[0.0; 4]; BLOCK],
+            throwing: false,
+            silent: true,
+            plain: true,
+        };
+        Box::new(Self {
+            tracks: [silent; TRACK_COUNT],
+            sends: Sends::default(),
+            beats: [0.0; BLOCK],
+            levels: [[0.0; BLOCK]; TRACK_COUNT],
+        })
+    }
+}
+
+/// What each track costs.
 #[derive(Default)]
 struct Profile {
     on: bool,
-    /// Moves on each block, so the timed frames aren't always the same ones of a synth's own blocks.
-    offset: usize,
-    timed: u64,
+    /// Frames timed.
+    frames: u64,
     /// What reading the clock takes, which is part of every time below.
     clock_ns: u64,
     /// Each track's synth, then its effects.
     ns: [[u64; 2]; TRACK_COUNT],
-}
-
-impl Profile {
-    const EVERY: usize = 16;
 }
 
 /// Long enough to avoid a click, short enough to feel instant.
@@ -99,34 +135,35 @@ impl Ducker {
 
     /// Hears every track before any of them is ducked, so their order makes no difference and
     /// two can duck each other.
-    fn process(&mut self, ducks: &[Option<(usize, f32)>; TRACK_COUNT], heard: &[u8], tracks: &mut [[f32; 6]; TRACK_COUNT]) {
+    fn process(&mut self, ducks: &[Option<(usize, f32)>; TRACK_COUNT], heard: &[u8], work: &mut Work, frames: usize) {
         for &t in heard {
             let t = t as usize;
-            let now = (tracks[t][0].abs().max(tracks[t][1].abs()) / DUCK_FULL_LEVEL).min(1.0);
-            if now >= self.level[t] {
-                (self.level[t], self.hold[t]) = (now, self.hold_frames);
-            } else if self.hold[t] > 0 {
-                self.hold[t] -= 1;
-            } else {
-                // The floor keeps silence from slowing the maths down
-                self.level[t] = if self.level[t] > 1e-5 { self.level[t] * self.recovery } else { 0.0 };
+            for (&[l, r], out) in work.tracks[t].audio[..frames].iter().zip(&mut work.levels[t]) {
+                let now = (l.abs().max(r.abs()) * (1.0 / DUCK_FULL_LEVEL)).min(1.0);
+                if now >= self.level[t] {
+                    (self.level[t], self.hold[t]) = (now, self.hold_frames);
+                } else if self.hold[t] > 0 {
+                    self.hold[t] -= 1;
+                } else {
+                    // The floor keeps silence from slowing the maths down
+                    self.level[t] = if self.level[t] > 1e-5 { self.level[t] * self.recovery } else { 0.0 };
+                }
+                *out = self.level[t];
             }
         }
-        for t in 0..TRACK_COUNT {
-            let want = ducks[t].map_or(1.0, |(by, amount)| 1.0 - amount * self.level[by]);
-            let gain = &mut self.gain[t];
-            if *gain == want {
-                if want == 1.0 {
-                    continue;
-                }
-            } else {
+        for (t, track) in work.tracks.iter_mut().enumerate() {
+            if ducks[t].is_none() && self.gain[t] == 1.0 {
+                continue;
+            }
+            for i in 0..frames {
+                let want = ducks[t].map_or(1.0, |(by, amount)| 1.0 - amount * work.levels[by][i]);
+                let gain = &mut self.gain[t];
                 *gain += (want - *gain) * self.attack;
                 if (want - *gain).abs() < 1e-5 {
                     *gain = want;
                 }
-            }
-            for s in &mut tracks[t] {
-                *s *= *gain;
+                track.audio[i].iter_mut().for_each(|s| *s *= *gain);
+                track.throws[i].iter_mut().for_each(|s| *s *= *gain);
             }
         }
     }
@@ -148,7 +185,8 @@ impl AudioEngine {
             voices: std::array::from_fn(|_| Voice::new(sample_rate)),
             roller: std::array::from_fn(|_| RollerRack::new(sample_rate)),
             fx_bus: FxBus::new(sample_rate),
-            events: Vec::with_capacity(64),
+            // Room for every track to change everything at once, so it never has to grow while playing
+            events: Vec::with_capacity(1024),
             beat_pos: 0.0,
             preview_buf: None,
             preview_pos: 0.0,
@@ -160,6 +198,7 @@ impl AudioEngine {
             scope: [0.0; SCOPE_LEN],
             scope_pos: 0,
             profile: Profile::default(),
+            work: Work::new(),
         }
     }
 
@@ -177,30 +216,37 @@ impl AudioEngine {
 
     /// The share of real time each track has taken since the last call: its synth, then its effects.
     pub fn take_track_loads(&mut self) -> [[f32; 2]; TRACK_COUNT] {
-        let Profile { on, offset, .. } = self.profile;
-        let p = std::mem::replace(&mut self.profile, Profile { on, offset, ..Profile::default() });
-        let frame_ns = 1e9 / self.sample_rate as f32;
-        p.ns.map(|track| track.map(|ns| ns.saturating_sub(p.clock_ns) as f32 / p.timed.max(1) as f32 / frame_ns))
+        let on = self.profile.on;
+        let p = std::mem::replace(&mut self.profile, Profile { on, ..Profile::default() });
+        let real_ns = p.frames.max(1) as f32 * 1e9 / self.sample_rate as f32;
+        p.ns.map(|track| track.map(|ns| ns.saturating_sub(p.clock_ns) as f32 / real_ns))
     }
 
-    /// Plays one frame of every track, as `render` does, and times each.
-    #[inline(never)]
-    fn timed_tracks(&mut self, project: &Project, bpm: f32, avg_ticks: f32, gains: &[f32; TRACK_COUNT]) -> [[f32; 6]; TRACK_COUNT] {
-        let p = &mut self.profile;
-        p.timed += 1;
-        let mut last = Instant::now();
+    /// Plays a block of every track, into `work`.
+    fn render_tracks(&mut self, project: &Project, bpm: f32, avg_ticks: f32, gains: &[f32; TRACK_COUNT], frames: usize) {
+        let Self { voices, roller, work, profile, .. } = self;
+        let mut last = profile.on.then(Instant::now);
         let mut lap = || {
-            let now = Instant::now();
-            (now - std::mem::replace(&mut last, now)).as_nanos() as u64
+            last.as_mut().map_or(0, |last| {
+                let now = Instant::now();
+                (now - std::mem::replace(last, now)).as_nanos() as u64
+            })
         };
-        p.clock_ns += lap();
-        std::array::from_fn(|t| {
-            let [l, r] = self.voices[t].next_frame(project, bpm, avg_ticks, gains[t]);
-            p.ns[t][0] += lap();
-            let out = self.roller[t].process_sample(l, r, bpm, self.beat_pos);
-            p.ns[t][1] += lap();
-            out
-        })
+        profile.clock_ns += lap();
+        // One track at a time, start to finish. A handheld's cache holds one synth and its effects, but
+        // not all eight, so taking turns on every frame would have it fetch them again each time
+        for (t, track) in work.tracks.iter_mut().enumerate() {
+            let audio = &mut track.audio[..frames];
+            let sounding = voices[t].render(project, bpm, avg_ticks, gains[t], audio);
+            profile.ns[t][0] += lap();
+            track.plain = roller[t].is_idle();
+            track.silent = track.plain && !sounding;
+            track.throwing = roller[t].render(audio, &mut track.throws[..frames], bpm, &work.beats[..frames]);
+            profile.ns[t][1] += lap();
+        }
+        if profile.on {
+            profile.frames += frames as u64;
+        }
     }
 
     pub fn playheads(&self) -> [TrackPlayhead; TRACK_COUNT] {
@@ -282,14 +328,17 @@ impl AudioEngine {
         }
     }
 
-    pub fn preview_sample(&mut self, buf: SampleBuffer) {
-        self.preview_buf = Some(buf);
+    /// Returns what was previewed before, for the caller to drop once it has let go of the engine:
+    /// freeing a long sample takes a while, and the sound can't wait.
+    pub fn preview_sample(&mut self, buf: SampleBuffer) -> Option<SampleBuffer> {
         self.preview_pos = 0.0;
+        self.preview_buf.replace(buf)
     }
 
-    pub fn stop_preview(&mut self) {
-        self.preview_buf = None;
+    /// Returns what was previewed, as `preview_sample` does.
+    pub fn stop_preview(&mut self) -> Option<SampleBuffer> {
         self.preview_pos = 0.0;
+        self.preview_buf.take()
     }
 
     fn dispatch_events(&mut self, project: &Project) {
@@ -376,7 +425,7 @@ impl AudioEngine {
     }
 
     /// Renders interleaved stereo `f32` audio into `out` (length must be even).
-    /// Steps in 64-frame sub-blocks for tight tick accuracy and low overhead.
+    /// Steps in blocks of up to `BLOCK` frames for tight tick accuracy and low overhead.
     pub fn render(&mut self, project: &Project, out: &mut [f32]) {
         let total_frames = out.len() / 2;
         let mute_targets: [f32; TRACK_COUNT] = std::array::from_fn(|t| mute_target(project, t));
@@ -412,113 +461,115 @@ impl AudioEngine {
 
         let mut frame = 0;
         while frame < total_frames {
-            let chunk = (total_frames - frame).min(64);
+            let chunk = (total_frames - frame).min(BLOCK);
             self.events.clear();
             self.sequencer.advance_frames(project, chunk, &mut self.events);
             self.dispatch_events(project);
             // Only events change these, so once a block is enough
             let sends: [[f32; 3]; TRACK_COUNT] = std::array::from_fn(|t| self.voices[t].sends(project));
 
-            self.profile.offset = (self.profile.offset + 5) % Profile::EVERY;
-            for i in 0..chunk {
-                let mut dry_l = 0.0f32;
-                let mut dry_r = 0.0f32;
-                let mut cho_l = 0.0f32;
-                let mut cho_r = 0.0f32;
-                let mut dly_l = 0.0f32;
-                let mut dly_r = 0.0f32;
-                let mut rvb_l = 0.0f32;
-                let mut rvb_r = 0.0f32;
-
-                let mut tracks: [[f32; 6]; TRACK_COUNT] = if self.profile.on && i % Profile::EVERY == self.profile.offset {
-                    self.timed_tracks(project, bpm, avg_ticks, &gains)
-                } else {
-                    std::array::from_fn(|t| {
-                        let [l, r] = self.voices[t].next_frame(project, bpm, avg_ticks, gains[t]);
-                        self.roller[t].process_sample(l, r, bpm, self.beat_pos)
-                    })
-                };
-                // Before the mutes, so a muted track still ducks others. Stems are made by soloing
-                // each track, and would lose their ducking otherwise.
-                if ducking {
-                    self.ducker.process(&ducks, heard, &mut tracks);
-                }
-
-                for (t, rfx) in tracks.iter_mut().enumerate() {
-                    // Mute after the Roller: Stutter, Freeze and friends replay captured audio,
-                    // so silencing only their input would leave them sounding.
-                    let delta = mute_targets[t] - self.mute_gain[t];
-                    self.mute_gain[t] += delta.clamp(-mute_step, mute_step);
-                    let mute = self.mute_gain[t];
-                    for s in rfx.iter_mut() {
-                        *s *= mute;
-                    }
-
-                    // Straight to the new note's sends, unless an effect may be holding an older sound
-                    if self.roller[t].is_idle() {
-                        self.send_gain[t] = sends[t];
-                    } else {
-                        for (g, want) in self.send_gain[t].iter_mut().zip(sends[t]) {
-                            *g += (want - *g) * send_step;
-                        }
-                    }
-                    let [cho, dly, rvb] = self.send_gain[t];
-
-                    let pk = rfx[0].abs().max(rfx[1].abs());
-                    if pk > self.track_peaks[t] {
-                        self.track_peaks[t] = pk;
-                    }
-                    dry_l += rfx[0];
-                    dry_r += rfx[1];
-                    cho_l += rfx[0] * cho;
-                    cho_r += rfx[1] * cho;
-                    dly_l += rfx[0] * dly + rfx[2];
-                    dly_r += rfx[1] * dly + rfx[3];
-                    rvb_l += rfx[0] * rvb + rfx[4];
-                    rvb_r += rfx[1] * rvb + rfx[5];
-                }
-
+            for beat in &mut self.work.beats[..chunk] {
+                *beat = self.beat_pos;
                 self.beat_pos += beats_per_sample;
+            }
+            self.render_tracks(project, bpm, avg_ticks, &gains, chunk);
+            // Before the mutes, so a muted track still ducks others. Stems are made by soloing
+            // each track, and would lose their ducking otherwise.
+            if ducking {
+                self.ducker.process(&ducks, heard, &mut self.work, chunk);
+            }
 
-                // Mix in-app Sample Browser live preview cleanly onto dry bus
-                if let Some(ref pbuf) = self.preview_buf {
-                    let frames = pbuf.frames();
-                    let idx = self.preview_pos as usize;
-                    if idx + 1 < frames {
-                        let frac = (self.preview_pos - idx as f64) as f32;
-                        let pl = pbuf.data[idx * 2] * (1.0 - frac) + pbuf.data[(idx + 1) * 2] * frac;
-                        let pr = pbuf.data[idx * 2 + 1] * (1.0 - frac)
-                            + pbuf.data[(idx + 1) * 2 + 1] * frac;
-                        dry_l += pl * 0.75;
-                        dry_r += pr * 0.75;
-                        self.preview_pos += (pbuf.sample_rate as f64) / (self.sample_rate as f64);
-                    } else {
-                        self.preview_buf = None;
-                    }
-                }
+            let mix = out[frame * 2..(frame + chunk) * 2].as_chunks_mut::<2>().0;
+            mix.fill([0.0; 2]);
+            self.work.sends.clear();
+            for t in 0..TRACK_COUNT {
+                self.mix_track(t, mute_targets[t], mute_step, sends[t], send_step, mix);
+            }
+            self.mix_preview(mix);
+            self.fx_bus.render(mix, &self.work.sends, bpm, &project.mixer);
 
-                let (ol, or) = self.fx_bus.process_sample(
-                    dry_l,
-                    dry_r,
-                    cho_l,
-                    cho_r,
-                    dly_l,
-                    dly_r,
-                    rvb_l,
-                    rvb_r,
-                    bpm,
-                    &project.mixer,
-                );
-                let out_idx = (frame + i) * 2;
-                out[out_idx] = ol;
-                out[out_idx + 1] = or;
-
-                if (frame + i) % 2 == 0 {
-                    self.scope[self.scope_pos] = (ol + or) * 0.5;
-                    self.scope_pos = (self.scope_pos + 1) % SCOPE_LEN;
-                }
+            for &[l, r] in mix.iter().skip(frame % 2).step_by(2) {
+                self.scope[self.scope_pos] = (l + r) * 0.5;
+                self.scope_pos = (self.scope_pos + 1) % SCOPE_LEN;
             }
             frame += chunk;
+        }
+    }
+
+    /// Adds a track's block to the mix and the sends.
+    fn mix_track(&mut self, t: usize, mute_to: f32, mute_step: f32, sends: [f32; 3], send_step: f32, mix: &mut [Frame]) {
+        let Work { tracks, sends: bus, .. } = &mut *self.work;
+        let track = &mut tracks[t];
+        let audio = &mut track.audio[..mix.len()];
+        let throws = &mut track.throws[..mix.len()];
+
+        // Mute after the Roller: Stutter, Freeze and friends replay captured audio,
+        // so silencing only their input would leave them sounding.
+        let mute = &mut self.mute_gain[t];
+        if *mute != 1.0 || mute_to != 1.0 {
+            for (frame, throw) in audio.iter_mut().zip(throws.iter_mut()) {
+                *mute += (mute_to - *mute).clamp(-mute_step, mute_step);
+                frame.iter_mut().chain(throw).for_each(|s| *s *= *mute);
+            }
+        }
+        if track.silent {
+            self.send_gain[t] = sends;
+            return;
+        }
+
+        let peak = audio.iter().fold(0.0f32, |m, [l, r]| m.max(l.abs()).max(r.abs()));
+        self.track_peaks[t] = self.track_peaks[t].max(peak);
+        for (out, frame) in mix.iter_mut().zip(audio.iter()) {
+            (out[0], out[1]) = (out[0] + frame[0], out[1] + frame[1]);
+        }
+
+        for (k, block) in [&mut bus.chorus, &mut bus.delay, &mut bus.reverb].into_iter().enumerate() {
+            let gain = &mut self.send_gain[t][k];
+            if track.plain {
+                // Straight to the new note's sends, as no effect can be holding an older sound
+                *gain = sends[k];
+                if *gain != 0.0 {
+                    bus.used[k] = true;
+                    for (out, frame) in block.iter_mut().zip(audio.iter()) {
+                        (out[0], out[1]) = (out[0] + frame[0] * *gain, out[1] + frame[1] * *gain);
+                    }
+                }
+            } else if *gain != 0.0 || sends[k] != 0.0 {
+                bus.used[k] = true;
+                for (out, frame) in block.iter_mut().zip(audio.iter()) {
+                    *gain += (sends[k] - *gain) * send_step;
+                    (out[0], out[1]) = (out[0] + frame[0] * *gain, out[1] + frame[1] * *gain);
+                }
+                // It would never quite get there, and would keep the send effects from resting
+                if (sends[k] - *gain).abs() < 1e-6 {
+                    *gain = sends[k];
+                }
+            }
+        }
+        if track.throwing {
+            (bus.used[1], bus.used[2]) = (true, true);
+            for (i, &[dl, dr, rl, rr]) in throws.iter().enumerate() {
+                (bus.delay[i][0], bus.delay[i][1]) = (bus.delay[i][0] + dl, bus.delay[i][1] + dr);
+                (bus.reverb[i][0], bus.reverb[i][1]) = (bus.reverb[i][0] + rl, bus.reverb[i][1] + rr);
+            }
+        }
+    }
+
+    /// Mixes in the sample being previewed, in the sample browser.
+    fn mix_preview(&mut self, mix: &mut [Frame]) {
+        let Some(buf) = &self.preview_buf else { return };
+        let step = buf.sample_rate as f64 / self.sample_rate as f64;
+        for out in mix {
+            let i = self.preview_pos as usize;
+            // Once it's over it stays here in silence, as freeing it is not a job for this thread
+            if i + 1 >= buf.frames() {
+                return;
+            }
+            let frac = (self.preview_pos - i as f64) as f32;
+            for ch in 0..2 {
+                out[ch] += (buf.data[i * 2 + ch] * (1.0 - frac) + buf.data[(i + 1) * 2 + ch] * frac) * 0.75;
+            }
+            self.preview_pos += step;
         }
     }
 }

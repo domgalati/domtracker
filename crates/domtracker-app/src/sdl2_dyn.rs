@@ -29,6 +29,9 @@ pub const SDL_PIXELFORMAT_ABGR8888: u32 = 0x1676_2004;
 pub const AUDIO_F32LSB: u16 = 0x8120;
 
 pub const SDL_QUIT: u32 = 0x100;
+pub const SDL_WINDOWEVENT: u32 = 0x200;
+pub const SDL_RENDER_TARGETS_RESET: u32 = 0x2000;
+pub const SDL_RENDER_DEVICE_RESET: u32 = 0x2001;
 pub const SDL_KEYDOWN: u32 = 0x300;
 pub const SDL_KEYUP: u32 = 0x301;
 pub const SDL_JOYHATMOTION: u32 = 0x602;

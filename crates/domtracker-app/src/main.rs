@@ -38,7 +38,7 @@ use crate::dev::DevMonitor;
 use crate::load::{LoadMeter, PeakHold};
 use crate::sdl2_dyn::*;
 use crate::session::{Autosave, ExportJob, SettingsFile, AUTOSAVE_FILE};
-use crate::timing::{frames_ahead, Pacer, DEVICE_DELAY};
+use crate::timing::{frames_ahead, OnScreen, Pacer, DEVICE_DELAY};
 
 const SAMPLE_RATE: u32 = 44100;
 const INPUT_POLL_MS: u32 = 3;
@@ -63,6 +63,23 @@ impl SharedState {
         let (at, frames) = self.last_buffer;
         frames_ahead(frames, at.elapsed(), self.device_delay, SAMPLE_RATE)
     }
+}
+
+/// Gives the engine a new song, and does what goes with it: `then` also gets the old one.
+///
+/// The old song is freed only after letting go of the lock. It can take a while, and the audio
+/// thread may be waiting.
+fn hand_over(shared: &Mutex<SharedState>, song: Project, then: impl FnOnce(&mut SharedState, &Project)) {
+    let mut g = shared.lock().unwrap();
+    let old = std::mem::replace(&mut g.project, song);
+    then(&mut g, &old);
+    drop(g);
+    drop(old);
+}
+
+/// Plays a song just opened at its own tempo.
+fn take_tempo(state: &mut SharedState, _old: &Project) {
+    state.engine.sequencer.bpm = state.project.bpm;
 }
 
 unsafe extern "C" fn audio_callback(userdata: *mut c_void, stream: *mut u8, len: c_int) {
@@ -300,14 +317,13 @@ fn apply_ui_action(
         }
         UiAction::PreviewWav { path } => match load_wav(&path) {
             Ok(sample) => {
-                let mut g = shared.lock().unwrap();
-                g.engine.preview_sample(sample);
+                // Dropped here, once the lock is free
+                let _old = shared.lock().unwrap().engine.preview_sample(sample);
             }
             Err(e) => ui.set_status(format!("WAV ERR: {e}")),
         },
         UiAction::StopPreview => {
-            let mut g = shared.lock().unwrap();
-            g.engine.stop_preview();
+            let _old = shared.lock().unwrap().engine.stop_preview();
         }
         UiAction::Bend { .. }
         | UiAction::LiveFx { .. } => {
@@ -370,13 +386,12 @@ fn apply_ui_action(
                 }
                 ui.record_change(before, ui_project);
                 let updated = ui_project.clone();
-                {
-                    let mut g = shared.lock().unwrap();
-                    g.project = updated;
-                    g.engine.stop_preview();
-                    let SharedState { project, engine, .. } = &mut *g;
+                let mut preview = None;
+                hand_over(shared, updated, |SharedState { project, engine, .. }, _| {
+                    preview = engine.stop_preview();
                     engine.audition_note(project, ui.song_track, instrument, 60, None);
-                }
+                });
+                drop(preview);
                 ui.set_status(format!("LOADED {} -> I{:02X}", sname, instrument));
             }
             Err(e) => ui.set_status(format!("LOAD WAV ERR: {e}")),
@@ -391,9 +406,7 @@ fn apply_ui_action(
                     loaded.samples = ui_project.samples.clone();
                 }
                 *ui_project = loaded.clone();
-                let mut g = shared.lock().unwrap();
-                g.project = loaded;
-                g.engine.sequencer.bpm = g.project.bpm;
+                hand_over(shared, loaded, take_tempo);
             }
             Err(e) => ui.set_status(format!("LOAD ERR: {e}")),
         },
@@ -401,11 +414,7 @@ fn apply_ui_action(
             Ok(loaded) => {
                 let name = loaded.name.clone();
                 *ui_project = loaded.clone();
-                {
-                    let mut g = shared.lock().unwrap();
-                    g.project = loaded;
-                    g.engine.sequencer.bpm = g.project.bpm;
-                }
+                hand_over(shared, loaded, take_tempo);
                 *project_path = path.clone();
                 ui.reset_history();
                 Autosave::remove();
@@ -503,11 +512,7 @@ fn apply_ui_action(
             Ok(loaded) => {
                 let name = loaded.name.clone();
                 *ui_project = loaded.clone();
-                {
-                    let mut g = shared.lock().unwrap();
-                    g.project = loaded;
-                    g.engine.sequencer.bpm = g.project.bpm;
-                }
+                hand_over(shared, loaded, take_tempo);
                 ui.reset_history();
                 *project_path = PathBuf::new(); // unknown origin, so saving over a file asks first
                 ui.dirty = true; // recovered work still needs a real save
@@ -521,10 +526,7 @@ fn apply_ui_action(
         },
         UiAction::ResetDemo => {
             *ui_project = demo_song();
-            let demo = ui_project.clone();
-            let mut g = shared.lock().unwrap();
-            g.project = demo;
-            g.engine.sequencer.bpm = g.project.bpm;
+            hand_over(shared, ui_project.clone(), take_tempo);
         }
         UiAction::Quit => {
             // Reached only once edits are saved or knowingly discarded, except while an older
@@ -557,22 +559,18 @@ fn dispatch_button(
     // Run UI state & any directory browsing completely OUTSIDE the real-time audio mutex!
     let mut action = ui.set_button(btn, down, ui_project);
     // Sync cheap Arc-shared project snapshot to audio thread only on key press/release
-    {
-        let snap = ui_project.clone();
-        let mut g = shared.lock().unwrap();
+    hand_over(shared, ui_project.clone(), |SharedState { project, engine, .. }, old| {
         // Only when the song's tempo was edited, or every button press would undo TMP commands
-        if snap.bpm != g.project.bpm {
-            g.engine.sequencer.bpm = snap.bpm;
+        if project.bpm != old.bpm {
+            engine.sequencer.bpm = project.bpm;
         }
-        g.project = snap;
         if !down && matches!(btn, Button::Edit | Button::Alt) {
-            let SharedState { project, engine, .. } = &mut *g;
             engine.release_audition(project);
         }
-        if g.engine.sequencer.mode != PlayMode::Stopped && ui.is_edit_preview(btn, &action) {
+        if engine.sequencer.mode != PlayMode::Stopped && ui.is_edit_preview(btn, &action) {
             action = UiAction::None;
         }
-    }
+    });
     apply_ui_action(action, ui_project, shared, project_path, ui, export, running);
 }
 
@@ -1421,6 +1419,7 @@ fn main() {
     let mut running = true;
     let mut prev_hat: u8 = 0;
     let mut pacer = Pacer::default();
+    let mut on_screen = OnScreen::default();
     let mut shown_at = Instant::now();
     let mut draw_at = shown_at;
     let mut frame_count: u32 = 0;
@@ -1436,6 +1435,8 @@ fn main() {
             while unsafe { (sdl.poll_event)(&mut ev) } != 0 {
                 match ev.event_type() {
                     SDL_QUIT => running = false,
+                    // Uncovered, resized or back from sleep: what was on the screen may be gone
+                    SDL_WINDOWEVENT | SDL_RENDER_TARGETS_RESET | SDL_RENDER_DEVICE_RESET => on_screen.lost(),
                     SDL_KEYDOWN | SDL_KEYUP => {
                         let down = ev.event_type() == SDL_KEYDOWN;
                         let sc = ev.key_scancode();
@@ -1582,23 +1583,28 @@ fn main() {
         ui.sys_stats.dev = dev.as_mut().zip(recent).map(|(d, recent)| d.update(&AUDIO_LOAD, recent, frame_ms, &heads));
         ui.render(&mut fb, &ui_project, play_mode, &heads, &peaks, &scope);
 
-        unsafe {
-            (sdl.update_texture)(
-                texture,
-                std::ptr::null(),
-                fb.pixels.as_ptr() as *const c_void,
-                (FB_W * 4) as c_int,
-            );
-            (sdl.set_render_draw_color)(renderer, 0, 0, 0, 255);
-            (sdl.render_clear)(renderer);
-            (sdl.render_copy)(renderer, texture, std::ptr::null(), std::ptr::null());
-            let showing = Instant::now();
-            (sdl.render_present)(renderer);
-            let ms = |d: Duration| d.as_secs_f32() * 1000.0;
-            pacer.shown(ms(showing.elapsed()), ms(shown_at.elapsed()));
+        // Most of the time nothing has moved, and then there's no need to wake the graphics chip
+        if on_screen.replace(&fb.pixels, Instant::now()) {
+            unsafe {
+                (sdl.update_texture)(
+                    texture,
+                    std::ptr::null(),
+                    fb.pixels.as_ptr() as *const c_void,
+                    (FB_W * 4) as c_int,
+                );
+                (sdl.set_render_draw_color)(renderer, 0, 0, 0, 255);
+                (sdl.render_clear)(renderer);
+                (sdl.render_copy)(renderer, texture, std::ptr::null(), std::ptr::null());
+                let showing = Instant::now();
+                (sdl.render_present)(renderer);
+                let ms = |d: Duration| d.as_secs_f32() * 1000.0;
+                pacer.shown(ms(showing.elapsed()), ms(shown_at.elapsed()));
+                shown_at = Instant::now();
+            }
+        } else {
             shown_at = Instant::now();
-            draw_at = shown_at + Duration::from_secs_f32(pacer.wait() / 1000.0);
         }
+        draw_at = shown_at + Duration::from_secs_f32(pacer.wait() / 1000.0);
 
         frame_count += 1;
         if let Some(limit) = max_frames {

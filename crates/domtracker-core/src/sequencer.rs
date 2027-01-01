@@ -400,7 +400,7 @@ impl Sequencer {
             tracks: std::array::from_fn(|_| TrackRuntime::default()),
             perform: std::array::from_fn(|_| PerformTrack::default()),
             launches: [None; TRACK_COUNT],
-            scratch: Vec::with_capacity(64),
+            scratch: Vec::with_capacity(1024),
             rng_state: 0xD0A7_CAFE_1337_5EED,
             bend_rng_state: 0x5EED_1337_CAFE_D0A7,
             global_tick: 0,
