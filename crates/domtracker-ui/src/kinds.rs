@@ -18,10 +18,6 @@ fn describe(kind: InstrumentKind) -> (&'static str, &'static str) {
             "RESONATOR",
             "A RESONATOR, STRUCK OR\nPLUCKED BY EACH NOTE.\nFROM MUTABLE\nINSTRUMENTS RINGS.\n\nMODELS: MODAL, STRING,\nSYMPATHETIC STRINGS.",
         ),
-        InstrumentKind::Wavsynth => (
-            "BASIC WAVES",
-            "ONE OSCILLATOR WITH\nEIGHT WAVES: PULSE,\nSAW, TRIANGLE, SINE,\nNOISE, SUPERSAW, RING\nMOD AND WAVEFOLDER.",
-        ),
         InstrumentKind::Analog => (
             "3 OSC + SUB",
             "THREE OSCILLATORS WITH\nTHEIR OWN WAVE, LEVEL\nAND TUNING, PLUS A\nSQUARE SUB.\n\nFM FROM 3 TO 2, AND\nFROM 2 TO 1.",

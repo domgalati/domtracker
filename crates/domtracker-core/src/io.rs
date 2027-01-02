@@ -89,7 +89,7 @@ pub fn make_demo_breakbeat(sample_rate: u32) -> SampleBuffer {
     SampleBuffer::from_mono(DEMO_BREAK_NAME, sample_rate, &mono)
 }
 
-/// The demo from before `demo::demo_song`, kept for tests, benchmarks and pictures: showcases Braids, Wavsynth, Beat-Synced Breakbeat Sampler,
+/// The demo from before `demo::demo_song`, kept for tests, benchmarks and pictures: showcases Braids, Analog, Beat-Synced Breakbeat Sampler,
 /// and Renoise/M8 FX commands (ARP, TMB, PRB, OFS, RET, REV).
 pub fn create_demo_project(sample_rate: u32) -> Project {
     let mut p = Project::default();
@@ -150,13 +150,17 @@ pub fn create_demo_project(sample_rate: u32) -> Project {
         ..Default::default()
     };
 
-    // Instrument 02: Wavsynth Chiptune Arp
+    // Instrument 02: Analog Pulse Arp
     p.instruments[2] = Instrument {
-        name: "WV-PULS".to_string(),
-        kind: InstrumentKind::Wavsynth,
-        shape: 0, // Pulse
+        name: "AN-PULS".to_string(),
+        kind: InstrumentKind::Analog,
+        oscs: [
+            Osc { wave: OscWave::Pulse, level: 0xFF, tune: 0, fine: 0 },
+            Osc { wave: OscWave::Saw, level: 0, tune: 0, fine: 0 },
+            Osc { wave: OscWave::Saw, level: 0, tune: 0, fine: 0 },
+        ],
         timbre: 0x40,
-        color: 0x20,
+        color: 0x00,
         env_attack: 0x01,
         env_hold: 0x06,
         env_decay: 0x55,
@@ -238,7 +242,7 @@ pub fn create_demo_project(sample_rate: u32) -> Project {
         p.phrases[2].rows[step].fx[0] = fx0;
     }
 
-    // Track 2: Wavsynth Arp Chord (Chain 02 -> Phrase 03)
+    // Track 2: Analog Arp Chord (Chain 02 -> Phrase 03)
     p.song[0][2] = 2;
     p.chains[2].rows[0].phrase = 3;
     for &step in &[0usize, 4, 8, 12] {
@@ -474,7 +478,6 @@ pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
         let kind_id = match inst.kind {
             InstrumentKind::None => 0,
             InstrumentKind::Macrosynth => 1,
-            InstrumentKind::Wavsynth => 2,
             InstrumentKind::Sampler => 3,
             InstrumentKind::Chiptune => 4,
             InstrumentKind::Analog => 5,
@@ -785,7 +788,6 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
                         let inst = &mut p.instruments[ii];
                         inst.kind = match parts[2].parse::<u8>().unwrap_or(0) {
                             1 => InstrumentKind::Macrosynth,
-                            2 => InstrumentKind::Wavsynth,
                             3 => InstrumentKind::Sampler,
                             4 => InstrumentKind::Chiptune,
                             5 => InstrumentKind::Analog,

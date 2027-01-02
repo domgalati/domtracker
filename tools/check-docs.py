@@ -41,9 +41,6 @@ PICTURES = {
     "shapes": "shapes",
 }
 
-# Drawn like settings, but headings beside them
-HEADINGS = {"WAVSYNTH"}
-
 # The scope in the header draws live audio, which may differ by a pixel between computers
 SCOPE = (100, 0, 225, 20)
 
@@ -137,7 +134,7 @@ def check_settings():
     manual = (ROOT / "docs/MANUAL.md").read_text(encoding="utf-8")
     return [
         f"docs/MANUAL.md: doesn't mention the setting `{name}`"
-        for name in sorted(names - HEADINGS)
+        for name in sorted(names)
         if f"`{name}`" not in manual
     ]
 

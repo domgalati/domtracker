@@ -78,7 +78,7 @@ fn busy_song(kind: InstrumentKind, first_shape: u8) -> Project {
 #[test]
 fn playing_never_touches_the_allocator() {
     use InstrumentKind::*;
-    let kinds = [(Macrosynth, 0), (Macrosynth, 24), (Macrosynth, 40), (Macrosynth, 48), (Macrosynth, 53), (Wavsynth, 0),
+    let kinds = [(Macrosynth, 0), (Macrosynth, 24), (Macrosynth, 40), (Macrosynth, 48), (Macrosynth, 53),
         (Chiptune, 0), (Rings, 0), (Analog, 0), (Sampler, 0)];
     for (kind, shape) in kinds {
         let p = busy_song(kind, shape);

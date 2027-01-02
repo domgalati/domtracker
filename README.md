@@ -52,14 +52,13 @@ Tables run a tiny sequence inside a note, and any track can have its own groove.
   <img src="docs/images/mod.png" width="48%" alt="The MOD page: an envelope and an LFO, both moving a filter">
 </p>
 
-### Six kinds of instrument
+### Five kinds of instrument
 There are 8 tracks, and any of them can play any sound.
 
 - **MACROSYN:** 61 synth models from Mutable Instruments Braids and Plaits, two well-known Eurorack modules. They include whole chords on one track, 96 six-operator FM patches, and speech.
 - **RINGS:** bells and plucked strings that ring over each other, from Mutable Instruments Rings.
 - **ANALOG:** three oscillators and a sub, in the style of a Juno or SH-101, with FM between them. Tune them apart to play whole chords on one track.
 - **CHIPTUNE:** the NES and Game Boy sound channels, plus the saw from the VRC6 cartridge chip.
-- **WAVSYNTH:** simple waves for basses, leads and pads, including a supersaw and a wavefolder.
 - **SAMPLER:** your own `.wav` files, sliced, looped, reversed or matched to the tempo.
 
 Each one has its own envelope, filter, effect sends and two modulators.

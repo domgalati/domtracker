@@ -6,7 +6,6 @@
 use domtracker_core::model::{Osc, OscWave};
 
 use crate::math::{exp2, sin_turns, wrap};
-use crate::wavsynth::poly_blep;
 
 #[derive(Debug, Clone)]
 pub struct AnalogOscs {
@@ -48,6 +47,7 @@ pub fn shape(wave: OscWave, phase: f32, width: f32) -> f32 {
         OscWave::Saw => 2.0 * phase - 1.0,
         OscWave::Pulse if phase < duty(width) => 1.0,
         OscWave::Pulse => -1.0,
+        OscWave::Triangle => 1.0 - 4.0 * (phase - 0.5).abs(),
         OscWave::Sine => sin_turns(phase as f64) as f32,
         // Any jagged line will do
         OscWave::Noise => ((phase * 997.0).sin() * 4375.8).fract(),
@@ -149,6 +149,7 @@ impl AnalogOscs {
             let v = match osc.wave {
                 OscWave::Saw => 2.0 * phase - 1.0 - poly_blep(phase, dt),
                 OscWave::Pulse => square(phase, dt, duty(width)),
+                OscWave::Triangle => triangle(phase, dt),
                 OscWave::Sine => shape(OscWave::Sine, phase, 0.0),
                 OscWave::Noise => {
                     self.rng ^= self.rng << 13;
@@ -162,6 +163,35 @@ impl AnalogOscs {
         }
         sum * 0.42
     }
+}
+
+/// Smooths the step at the start of a cycle, to tame aliasing.
+#[inline]
+fn poly_blep(t: f32, dt: f32) -> f32 {
+    if dt <= 0.0 {
+        return 0.0;
+    }
+    if t < dt {
+        let x = t / dt;
+        x + x - x * x - 1.0
+    } else if t > 1.0 - dt {
+        let x = (t - 1.0) / dt;
+        x * x + x + x + 1.0
+    } else {
+        0.0
+    }
+}
+
+/// A triangle with its two corners rounded off, as `poly_blep` does for steps.
+#[inline]
+fn triangle(phase: f32, dt: f32) -> f32 {
+    // 1 at the start of a cycle, falling to 0 a sample either side of it
+    let round = |t: f32| {
+        let near = (1.0 - t.min(1.0 - t) / dt).max(0.0);
+        near * near * near
+    };
+    let half_on = if phase < 0.5 { phase + 0.5 } else { phase - 0.5 };
+    shape(OscWave::Triangle, phase, 0.0) + (round(phase) - round(half_on)) * dt * (8.0 / 6.0)
 }
 
 /// A pulse with smoothed edges. Moving its width doesn't shift the middle, so it can't thump.
@@ -230,7 +260,7 @@ mod tests {
         assert_eq!(plain, play_fm(oscs, [0.0, 1.0], 69.0, 0.5, 0.0, 48000));
 
         // With every wave at every depth, what's there is in tune: energy sits on 110 Hz's harmonics
-        for wave in [OscWave::Saw, OscWave::Pulse, OscWave::Sine] {
+        for wave in [OscWave::Saw, OscWave::Pulse, OscWave::Triangle, OscWave::Sine] {
             for (a, b) in [(0.3, 0.0), (1.0, 0.0), (0.5, 0.5), (1.0, 1.0)] {
                 let oscs = [osc(OscWave::Sine, 255, 0), osc(wave, 0, 0), osc(wave, 0, 12)];
                 let x = play_fm(oscs, [a, b], 45.0, 0.3, 0.0, 96000);
@@ -244,7 +274,7 @@ mod tests {
 
     #[test]
     fn fm_stays_bounded_and_lets_go() {
-        for wave in [OscWave::Saw, OscWave::Pulse, OscWave::Sine, OscWave::Noise] {
+        for wave in OscWave::ALL {
             for midi in [0.0, 60.0, 127.0] {
                 for tune in [-36, 0, 36] {
                     let x = play_fm([osc(wave, 255, tune); 3], [1.0; 2], midi, 0.0, 1.0, 20000);
@@ -263,7 +293,7 @@ mod tests {
 
     #[test]
     fn waves_are_centred_bounded_and_mostly_free_of_aliasing() {
-        for wave in [OscWave::Saw, OscWave::Pulse, OscWave::Sine, OscWave::Noise] {
+        for wave in OscWave::ALL {
             for width in [0.0, 0.5, 1.0] {
                 for midi in [24.0, 60.0, 96.0, 127.0] {
                     let x = play([osc(wave, 255, 0); 3], midi, width, 1.0, 48000);
@@ -278,6 +308,22 @@ mod tests {
         alone[0].level = 255;
         let x = play(alone, 105.0, 0.5, 0.0, 48000);
         assert!(tone(&x, 2240.0) < tone(&x, 3520.0) / 100.0);
+    }
+
+    #[test]
+    fn a_triangle_has_soft_odd_harmonics_and_hardly_aliases() {
+        let mut alone = [osc(OscWave::Triangle, 0, 0); 3];
+        alone[0].level = 255;
+        let x = play(alone, 57.0, 0.5, 0.0, 48000);
+        let first = tone(&x, 220.0);
+        for h in [3.0, 5.0, 7.0] {
+            let want = first / (h * h);
+            assert!((tone(&x, 220.0 * h) / want - 1.0).abs() < 0.02, "harmonic {h}");
+            assert!(tone(&x, 220.0 * (h - 1.0)) < first / 5000.0, "harmonic {}", h - 1.0);
+        }
+        // A 3520 Hz triangle's 13th harmonic would fold down to 2240 Hz. Hard corners leave four times this
+        let x = play(alone, 105.0, 0.5, 0.0, 48000);
+        assert!(tone(&x, 2240.0) < tone(&x, 3520.0) / 400.0, "{}", tone(&x, 2240.0) / tone(&x, 3520.0));
     }
 
     use crate::engine::AudioEngine;
@@ -364,9 +410,9 @@ mod tests {
 
         // Without commands, and with ones for another kind of instrument, nothing changes
         let mut sampler = song(&[0], &[(0, FxCmd::Lv1, 0)]);
-        sampler.instruments[0].kind = InstrumentKind::Wavsynth;
+        sampler.instruments[0].kind = InstrumentKind::Chiptune;
         let mut plain = song(&[0], &[]);
-        plain.instruments[0].kind = InstrumentKind::Wavsynth;
+        plain.instruments[0].kind = InstrumentKind::Chiptune;
         assert_eq!(hear(&sampler, 2), hear(&plain, 2));
     }
 

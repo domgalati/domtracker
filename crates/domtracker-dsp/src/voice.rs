@@ -1,4 +1,4 @@
-//! Per-track stereo voice supporting Macrosynth (Braids and Plaits), Rings, Wavsynth, Analog, Chiptune, and Renoise Beat-Sync Sampler.
+//! Per-track stereo voice supporting Macrosynth (Braids and Plaits), Rings, Analog, Chiptune, and Renoise Beat-Sync Sampler.
 
 use mutable_sys::{plaits_model, MacroOscillator, BLOCK_SIZE};
 use domtracker_core::fx::OscParam;
@@ -13,7 +13,6 @@ use crate::components::{DcBlocker, Envelope, ModRuntime, ModSetup, StereoFilter}
 use crate::math::{exp2, sin_turns};
 use crate::plaits::PlaitsOsc;
 use crate::rings::RingsOsc;
-use crate::wavsynth::WavsynthOsc;
 
 /// The slice a sample last went to, if it has settings of its own.
 #[derive(Clone, Copy)]
@@ -174,7 +173,6 @@ pub struct Voice {
     braids_fifo: [i16; BLOCK_SIZE],
     braids_pos: usize,
     plaits: PlaitsOsc,
-    wavsynth: WavsynthOsc,
     chip: ChipOsc,
     analog: AnalogOscs,
     rings: RingsOsc,
@@ -222,7 +220,6 @@ impl Voice {
             braids_fifo: [0; BLOCK_SIZE],
             braids_pos: BLOCK_SIZE,
             plaits: PlaitsOsc::new(sample_rate),
-            wavsynth: WavsynthOsc::default(),
             chip: ChipOsc::default(),
             analog: AnalogOscs::default(),
             rings: RingsOsc::new(sample_rate),
@@ -293,9 +290,6 @@ impl Voice {
                 self.braids.strike();
                 self.braids_pos = BLOCK_SIZE;
                 self.plaits.note(plaits_sounding);
-            }
-            InstrumentKind::Wavsynth => {
-                self.wavsynth.reset();
             }
             InstrumentKind::Chiptune => {
                 self.chip.reset(inst.shape);
@@ -628,11 +622,6 @@ impl Voice {
                     let clean = self.dc.process(s) * 0.55;
                     (clean, clean)
                 }
-            }
-            InstrumentKind::Wavsynth => {
-                let freq = (440.0 * self.speed((midi - 69.0) / 12.0)) as f32;
-                let s = self.wavsynth.next(shape, freq, timbre, color, sr_f);
-                (s, s)
             }
             InstrumentKind::Rings => {
                 let at = |v: u8| v as f32 / 255.0;

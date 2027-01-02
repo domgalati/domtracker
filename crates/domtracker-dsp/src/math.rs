@@ -31,12 +31,6 @@ pub fn sin_turns_f32(t: f64) -> f32 {
     x * (1.0 + x2 * (-1.0 / 6.0 + x2 * (1.0 / 120.0 + x2 * (-1.0 / 5040.0 + x2 * (1.0 / 362880.0 - x2 / 39916800.0)))))
 }
 
-/// sin(x) for x in radians, by way of `sin_turns`.
-#[inline]
-pub fn sin(x: f32) -> f32 {
-    sin_turns(x as f64 * (1.0 / std::f64::consts::TAU)) as f32
-}
-
 /// 2^x, within one part in 10^10, and exact for whole numbers. That is far less than a millionth of a
 /// cent, so nothing tuned with it can be heard to drift.
 #[inline]
@@ -106,8 +100,6 @@ mod tests {
         let tau = std::f64::consts::TAU;
         let turns = worst(-4.01, 4.01, sin_turns, |t| (tau * t).sin());
         assert!(turns < 1e-7, "sin_turns is off by {turns:e}");
-        let radians = worst(-30.0, 30.0, |x| sin(x as f32) as f64, |x| (x as f32 as f64).sin());
-        assert!(radians < 2e-7, "sin is off by {radians:e}");
     }
 
     #[test]

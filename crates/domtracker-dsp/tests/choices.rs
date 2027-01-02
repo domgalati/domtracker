@@ -33,7 +33,7 @@ fn with(inst: &Instrument, control: Control, v: u8) -> Instrument {
 /// Every control in the app that has choices.
 fn all() -> Vec<(Instrument, Control, usize)> {
     let mut all = vec![];
-    for (kind, shapes) in [(InstrumentKind::Macrosynth, 61), (InstrumentKind::Wavsynth, 8), (InstrumentKind::Chiptune, 8)] {
+    for (kind, shapes) in [(InstrumentKind::Macrosynth, 61), (InstrumentKind::Chiptune, 8)] {
         for shape in 0..shapes {
             for control in [Control::Timbre, Control::Color, Control::Harmonic] {
                 for harmonic in if shape == 0x36 { vec![0x20, 127, 153, 178, 204, 255] } else { vec![0x80] } {

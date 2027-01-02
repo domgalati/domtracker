@@ -254,8 +254,7 @@ On `INST`, `Left/Right` chooses an instrument, `Up/Down` chooses a row and `Edit
 
 * **MACROSYN**: 61 models from Mutable Instruments Braids and Plaits. See [below](#macrosyn-models-from-braids-and-plaits).
 * **RINGS**: bells and plucked strings, from Mutable Instruments Rings. See [below](#rings-bells-and-plucked-strings).
-* **WAVSYNTH**: `PULSE`, `SAW`, `TRI`, `SINE`, `NOISE`, `SUPRSAW`, `RING` and `FOLD`.
-* **ANALOG**: three oscillators and a sub, for pads and basses. See [below](#analog-pads-and-basses).
+* **ANALOG**: three oscillators and a sub, for pads, basses and plain waves. See [below](#analog-pads-and-basses).
 * **CHIPTUNE**: the Game Boy and NES sound channels: `GBPULSE`, `GBWAVE`, `GBNOISE`, `NESPULSE`, `NESTRI`, `NESNOISE`, `NESDPCM` (built-in 1-bit drums) and `NESSAW` (the VRC6 cartridge chip; a stock NES has no saw). The two parameter rows are named for the channel, such as `DUTY` and `SWEEP`. `TMB` and `CLR` control them, and `SHP` switches channel.
 * **SAMPLER**: PCM or float `.wav` files. With `BEATSYNC` set to `REPITCH`, a loop of `SYNCLINE` steps follows the song's tempo. `SLICES` cuts it into equal parts for `SLC` to jump between; the LAB can cut it at the drum hits instead.
 
@@ -273,7 +272,7 @@ Every kind of instrument has these:
 | `CHORUS`, `DELAY`, `REVERB` | How much goes to the shared effects on `MIXER` |
 | `TABLE` | The table its notes run, if any. `Edit` repeats the last one you used, `Shift + Edit` picks an unused one, and `Opt + Edit` removes it |
 
-The synths also have a sound to choose (`SHAPE`, `MODEL`, `WAVE` or `CHANNEL`), two controls or more for shaping it, and `TRANSPOS`, which shifts the instrument by up to 48 semitones either way.
+The synths also have a sound to choose (`SHAPE`, `MODEL`, `OSCS` or `CHANNEL`), two controls or more for shaping it, and `TRANSPOS`, which shifts the instrument by up to 48 semitones either way.
 
 The box on the right of `INST` says what each of these controls does to the current shape. `TIMBRE` is the `NOTCH WIDTH` of `CSAW`, for example, and the `MODULATOR LEVEL` of `FM KEYS`.
 
@@ -389,13 +388,13 @@ Three oscillators play together through one filter, in the style of a Juno or SH
 
 | Rows | What they do |
 | --- | --- |
-| `WAVE` | `SAW`, `PULSE`, `SINE` or `NOISE` |
+| `WAVE` | `SAW`, `PULSE`, `TRI`, `SINE` or `NOISE` |
 | `LEVEL` | How loud it is in the mix. `00` turns it off |
 | `TUNE`, `FINE` | Semitones and cents above or below the note |
 | `FM 2>1` | How far oscillator 2 bends oscillator 1: a little growls, a lot clangs |
 | `FM 3>2` | How far oscillator 3 bends oscillator 2. With `FM 2>1` up too, it reaches oscillator 1 |
 
-On the main page, `WIDTH` is the pulse width of every `PULSE` oscillator (`80` is a square), and `SUB` is the level of a square one octave below oscillator 1. In a phrase, `TMB` sets the width, `CLR` the sub, and `SHP 00` to `SHP 03` the wave of oscillator 1. The other oscillator settings have [commands](#oscs-the-oscillators-of-analog) too.
+On the main page, `WIDTH` is the pulse width of every `PULSE` oscillator (`80` is a square), and `SUB` is the level of a square one octave below oscillator 1. In a phrase, `TMB` sets the width, `CLR` the sub, and `SHP 00` to `SHP 04` the wave of oscillator 1. The other oscillator settings have [commands](#oscs-the-oscillators-of-analog) too.
 
 * **Pad:** use two or three oscillators, a few cents apart. Give it a slow `ATTACK`, some `SUSTAIN` and a long `RELEASE`, then point a slow `LFO TRI` at `WIDTH` and turn up `CHORUS`.
 * **Chords from one track:** tune the oscillators to `+00`, `+04` and `+07` for major, or `+00`, `+03` and `+07` for minor. The shape is the same on every note, and a new note cuts off the last one's tail.
@@ -807,7 +806,7 @@ In the picker, this group has the name of the step's instrument, such as `MACROS
 | `SLC XX` | Samplers: plays from slice XX |
 | `REV XX` | Samplers: `00` plays backwards and `01` forwards. `02` turns a sample round while it's playing, so use it on a step without a note |
 | `BSY XX` | Samplers: makes this note's sample last XX steps, whatever `BEATSYNC` says. `BSY 00` plays it at its own speed. Only works on a step with a note |
-| `SHP XX` | Synths: chooses the model, wave or channel by number. `MACROSYN` has `00` to `3C`, `WAVSYNTH` and `CHIPTUNE` `00` to `07`, `RINGS` `00` to `02`, in the order `INST` lists them. On `ANALOG` it's the wave of oscillator 1 |
+| `SHP XX` | Synths: chooses the model or channel by number. `MACROSYN` has `00` to `3C`, `CHIPTUNE` `00` to `07`, `RINGS` `00` to `02`, in the order `INST` lists them. On `ANALOG` it's the wave of oscillator 1 |
 | `TMB XX` | Synths: sets the first of the two sound controls. On `INST` it may have another name, such as `WIDTH` or `DUTY` |
 | `CLR XX` | Synths: sets the second one |
 | `HRM XX` | `MACROSYN`: sets `HARMONIC`, such as the [chord](#macrosyn-models-from-braids-and-plaits). Only the models from Plaits have it |
@@ -831,7 +830,7 @@ Only for `ANALOG` instruments. These replace the settings on the `OSCS` page unt
 | `TN1 XX` | Sets its `TUNE`, in semitones from `80`: `87` is `+07`, and `74` is an octave down. It goes up to 36 either way |
 | `FN1 XX` | Sets its `FINE`, in cents from `80`. It goes up to 50 either way |
 | `FM1 XX` | Sets `FM 2>1`, how far oscillator 2 bends oscillator 1 |
-| `WV2 XX` | Sets the `WAVE` of oscillator 2: `00` saw, `01` pulse, `02` sine, `03` noise |
+| `WV2 XX` | Sets the `WAVE` of oscillator 2: `00` saw, `01` pulse, `02` triangle, `03` sine, `04` noise |
 | `LV2 XX` | Sets its `LEVEL` |
 | `TN2 XX` | Sets its `TUNE` |
 | `FN2 XX` | Sets its `FINE` |

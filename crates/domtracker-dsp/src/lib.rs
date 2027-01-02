@@ -9,7 +9,6 @@ pub mod plaits;
 pub mod rings;
 pub mod roller_fx;
 pub mod voice;
-pub mod wavsynth;
 
 #[cfg(test)]
 mod tests {
@@ -354,7 +353,7 @@ mod tests {
         use domtracker_core::perform::{Bend, FxMove, Quantize};
         let mut p = Project::default();
         p.bpm = 120.0;
-        p.instruments[0].kind = InstrumentKind::Wavsynth;
+        p.instruments[0].kind = InstrumentKind::Chiptune;
         let row = &mut p.phrases[0].rows[4];
         (row.note, row.instrument, row.velocity) = (60, 0, 0xFF);
         row.fx[0] = FxSlot::new(FxCmd::Kil, 0x02);
@@ -429,7 +428,7 @@ mod tests {
         use domtracker_core::model::{InstrumentKind, Project};
         let play = |hidden_notes: bool, reverb: u8| {
             let mut p = Project::default();
-            p.instruments[0].kind = InstrumentKind::Wavsynth;
+            p.instruments[0].kind = InstrumentKind::Chiptune;
             p.instruments[0].reverb_send = reverb;
             let rows = &mut p.phrases[0].rows;
             (rows[0].note, rows[0].instrument) = (48, 0);
@@ -459,7 +458,7 @@ mod tests {
         use domtracker_core::model::{InstrumentKind, Project};
         let mut p = Project::default();
         for i in 0..2 {
-            p.instruments[i].kind = InstrumentKind::Wavsynth;
+            p.instruments[i].kind = InstrumentKind::Chiptune;
             p.instruments[i].reverb_send = 0;
         }
         (p.instruments[0].env_decay, p.instruments[0].env_sustain) = (0x18, 0);

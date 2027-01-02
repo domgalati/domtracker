@@ -197,7 +197,6 @@ pub enum InstrumentKind {
     #[default]
     None,
     Macrosynth, // Mutable Instruments Braids (48 models) and Plaits (13)
-    Wavsynth,   // Pure Rust chiptune/analog wave synth
     Chiptune,   // NES and Game Boy sound channels
     Sampler,    // WAV sampler with Renoise-style Beat Sync
     Analog,     // Three oscillators and a sub, for pads and basses
@@ -209,7 +208,6 @@ impl InstrumentKind {
         match self {
             InstrumentKind::None => "NONE",
             InstrumentKind::Macrosynth => "MACROSYN",
-            InstrumentKind::Wavsynth => "WAVSYNTH",
             InstrumentKind::Chiptune => "CHIPTUNE",
             InstrumentKind::Sampler => "SAMPLER",
             InstrumentKind::Analog => "ANALOG",
@@ -218,11 +216,10 @@ impl InstrumentKind {
     }
 
     /// In the order the picker lists them.
-    pub const ALL: [InstrumentKind; 7] = [
+    pub const ALL: [InstrumentKind; 6] = [
         InstrumentKind::None,
         InstrumentKind::Macrosynth,
         InstrumentKind::Rings,
-        InstrumentKind::Wavsynth,
         InstrumentKind::Analog,
         InstrumentKind::Chiptune,
         InstrumentKind::Sampler,
@@ -239,17 +236,20 @@ pub enum OscWave {
     #[default]
     Saw,
     Pulse,
+    Triangle,
     Sine,
     Noise,
 }
 
 impl OscWave {
-    pub const ALL: [OscWave; 4] = [OscWave::Saw, OscWave::Pulse, OscWave::Sine, OscWave::Noise];
+    pub const ALL: [OscWave; 5] =
+        [OscWave::Saw, OscWave::Pulse, OscWave::Triangle, OscWave::Sine, OscWave::Noise];
 
     pub fn name(self) -> &'static str {
         match self {
             OscWave::Saw => "SAW",
             OscWave::Pulse => "PULSE",
+            OscWave::Triangle => "TRI",
             OscWave::Sine => "SINE",
             OscWave::Noise => "NOISE",
         }
@@ -564,9 +564,9 @@ impl SliceShape {
 pub struct Instrument {
     pub name: String,
     pub kind: InstrumentKind,
-    // Synth parameters (Macrosynth / Wavsynth / Chiptune; Analog uses timbre as its pulse width
+    // Synth parameters (Macrosynth / Chiptune; Analog uses timbre as its pulse width
     // and color as its sub level, and Rings uses them as its structure and brightness)
-    pub shape: u8,    // 0..47 for Braids, then 48..60 for Plaits; 0..7 for Wavsynth and Chiptune; 0..2 for Rings
+    pub shape: u8,    // 0..47 for Braids, then 48..60 for Plaits; 0..7 for Chiptune; 0..2 for Rings
     pub timbre: u8,   // 0..=255
     pub color: u8,    // 0..=255
     /// The Plaits models of Macrosynth only: such as the chord or patch

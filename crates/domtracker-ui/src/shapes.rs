@@ -1,4 +1,4 @@
-//! The shape menu: hold Edit on SHAPE, WAVE, MODEL or CHANNEL to compare them by how they work.
+//! The shape menu: hold Edit on SHAPE, MODEL or CHANNEL to compare them by how they work.
 //!
 //! The specs come from the code that plays each one. Ranges run from a control at 00 to FF.
 
@@ -6,7 +6,6 @@ use domtracker_core::model::{FilterMode, Instrument, InstrumentKind, ModKind, Pr
 use domtracker_dsp::chip::{chip_params, CHIP_SHAPES};
 use domtracker_dsp::rings::RINGS_MODELS;
 use domtracker_dsp::voice::Voice;
-use domtracker_dsp::wavsynth::WAVSYNTH_SHAPES;
 use domtracker_dsp::choices::Control;
 use mutable_sys::plaits::{speech_bank, speech_method, speech_word, speech_words};
 use mutable_sys::{plaits_model, MACRO_NAMES};
@@ -106,16 +105,6 @@ fn spec(kind: InstrumentKind, shape: u8) -> Spec {
             1 => ("1 DELAY-LINE STRING + DISPERSION", &["DISPERSION, LOWEST NEAR 40", "LOOP LOWPASS CUTOFF", "DECAY TIME", "PLUCK POSITION. 80 CANCELS EVENS"]),
             _ => ("4 DELAY-LINE STRINGS, 1 PLUCKED", &["TUNING OF THE OTHER STRINGS", "LOOP LOWPASS CUTOFF", "DECAY TIME", "PLUCK POSITION. 80 CANCELS EVENS"]),
         },
-        InstrumentKind::Wavsynth => match shape % 8 {
-            0 => ("PULSE, BAND-LIMITED", &["PULSE WIDTH 6-94%", ""]),
-            1 => ("SAW + SQUARE SUB, BAND-LIMITED", &["", "SUB LEVEL, -1 OCT"]),
-            2 => ("TRIANGLE > SINE FOLDER", &["FOLD GAIN X1-X4.5", ""]),
-            3 => ("2-OP FM, SINES", &["FM INDEX 0-4.5 RAD", "MODULATOR RATIO 1-8, WHOLE"]),
-            4 => ("SAMPLE-AND-HOLD NOISE, UNPITCHED", &["", "CLOCK 100-8% OF SAMPLE RATE"]),
-            5 => ("3 SAWS, BAND-LIMITED", &["DETUNE +-3 TO +-46 CENTS", ""]),
-            6 => ("2 SINES, RING-MODULATED", &["SINE 2 RATIO X0.5-X6", "CARRIER > RING-MOD MIX"]),
-            _ => ("SINE > SINE FOLDER + TANH", &["FOLD GAIN X1-X7", "TANH LEVEL 0-100%"]),
-        },
         InstrumentKind::Chiptune => match shape % 8 {
             0 => ("GAME BOY CH 1: PULSE, 8 STEPS\n11-BIT TIMER", &["DUTY 12.5, 25, 50, 75%", "SWEEP SHIFT -7 TO +7, 64 HZ"]),
             1 => ("GAME BOY CH 3: 32 STEPS, 4-BIT\n11-BIT TIMER", &["1 OF 8 WAVES", "LEVEL 100, 50, 25%"]),
@@ -195,16 +184,6 @@ fn short(inst: &Instrument) -> &'static [&'static str] {
             1 => &["DISPERSION", "LOOP LOWPASS", "DECAY TIME", "PLUCK POSITION"],
             _ => &["STRING TUNING", "LOOP LOWPASS", "DECAY TIME", "PLUCK POSITION"],
         },
-        InstrumentKind::Wavsynth => match shape % 8 {
-            0 => &["PULSE WIDTH", ""],
-            1 => &["", "SUB LEVEL, -1 OCT"],
-            2 => &["FOLD GAIN", ""],
-            3 => &["FM INDEX", "FM RATIO"],
-            4 => &["", "NOISE CLOCK"],
-            5 => &["DETUNE", ""],
-            6 => &["SINE 2 RATIO", "RING-MOD MIX"],
-            _ => &["FOLD GAIN", "TANH LEVEL"],
-        },
         InstrumentKind::Analog => &["PULSE WIDTH", "SUB LEVEL, -1 OCT", "OSC 1 FM DEPTH", "OSC 2 FM DEPTH"],
         InstrumentKind::Chiptune => match shape % 8 {
             0 | 3 => &["PULSE WIDTH", "PITCH SWEEP"],
@@ -225,7 +204,6 @@ pub(crate) fn names(kind: InstrumentKind) -> &'static [&'static str] {
     match kind {
         InstrumentKind::Macrosynth => &MACRO_NAMES,
         InstrumentKind::Rings => &RINGS_MODELS,
-        InstrumentKind::Wavsynth => &WAVSYNTH_SHAPES,
         InstrumentKind::Chiptune => &CHIP_SHAPES,
         _ => &[],
     }
@@ -304,7 +282,6 @@ impl Preview {
                 let group = GROUPS[group_of(inst.kind, inst.shape)].0;
                 matches!(group, "DRUM" | "NOISE") || inst.shape == 0x2F
             }
-            InstrumentKind::Wavsynth => inst.shape == 4,
             InstrumentKind::Chiptune => matches!(inst.shape, 2 | 5 | 6),
             _ => false,
         };
@@ -563,9 +540,10 @@ impl UiState {
 mod tests {
     use super::*;
     use domtracker_core::io::create_demo_project;
+    use domtracker_core::model::{Osc, OscWave};
 
-    const KINDS: [InstrumentKind; 4] =
-        [InstrumentKind::Macrosynth, InstrumentKind::Rings, InstrumentKind::Wavsynth, InstrumentKind::Chiptune];
+    const KINDS: [InstrumentKind; 3] =
+        [InstrumentKind::Macrosynth, InstrumentKind::Rings, InstrumentKind::Chiptune];
 
     #[test]
     fn every_model_is_in_one_group_that_fits() {
@@ -620,18 +598,17 @@ mod tests {
             let p = Preview::of(inst);
             (p.scope, p.rms)
         };
-        for kind in [InstrumentKind::Wavsynth, InstrumentKind::Chiptune] {
-            for shape in 0..8 {
-                for which in 0..2 {
-                    let at = |v: u8| {
-                        let mut i = Instrument { kind, shape, timbre: 0x40, color: 0x80, ..Default::default() };
-                        *if which == 0 { &mut i.timbre } else { &mut i.color } = v;
-                        render(&i)
-                    };
-                    let same = [0x00, 0x60, 0xFF].map(at).windows(2).all(|w| w[0] == w[1]);
-                    let none = spec(kind, shape).controls[which].is_empty();
-                    assert_eq!(same, none, "{} control {which}", names(kind)[shape as usize]);
-                }
+        let kind = InstrumentKind::Chiptune;
+        for shape in 0..8 {
+            for which in 0..2 {
+                let at = |v: u8| {
+                    let mut i = Instrument { kind, shape, timbre: 0x40, color: 0x80, ..Default::default() };
+                    *if which == 0 { &mut i.timbre } else { &mut i.color } = v;
+                    render(&i)
+                };
+                let same = [0x00, 0x60, 0xFF].map(at).windows(2).all(|w| w[0] == w[1]);
+                let none = spec(kind, shape).controls[which].is_empty();
+                assert_eq!(same, none, "{} control {which}", names(kind)[shape as usize]);
             }
         }
     }
@@ -639,7 +616,9 @@ mod tests {
     #[test]
     fn previews_show_the_sound() {
         // A sine: one strong band at 131 Hz
-        let sine = Instrument { kind: InstrumentKind::Wavsynth, shape: 3, timbre: 0, ..Default::default() };
+        let osc = |level| Osc { wave: OscWave::Sine, level, tune: 0, fine: 0 };
+        let oscs = [osc(0xFF), osc(0), osc(0)];
+        let sine = Instrument { kind: InstrumentKind::Analog, oscs, color: 0, ..Default::default() };
         let p = Preview::of(&sine);
         let strongest = p.bands.iter().position(|&b| b == 0.0).unwrap();
         assert_eq!(strongest, ((130.81f32 / 40.0).ln() / 400f32.ln() * BANDS as f32) as usize);

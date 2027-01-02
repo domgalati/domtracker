@@ -110,8 +110,8 @@ pub enum FxCmd {
     Rvb, // RVB xx: reverb send level
     // --- Synth / Braids ---
     Shp, // SHP xx: synth shape / Braids model (00..2F)
-    Tmb, // TMB xx: Braids timbre / wavsynth shape
-    Clr, // CLR xx: Braids color / wavsynth mod
+    Tmb, // TMB xx: the first sound control, such as Braids timbre
+    Clr, // CLR xx: the second sound control, such as Braids color
     Hrm, // HRM xx: Plaits harmonics, such as its chord or patch
     Tsl, // TSL xx: timbre slide (0x80 = 0)
     Csl, // CSL xx: color slide (0x80 = 0)
@@ -898,7 +898,7 @@ impl FxCmd {
             FxCmd::Lv2 | FxCmd::Lv3 => "00 IS OFF, THOUGH ITS\nFM STILL WORKS",
             FxCmd::Tn1 | FxCmd::Tn2 | FxCmd::Tn3 => "80 IS +00\nONE PER SEMITONE",
             FxCmd::Fn1 | FxCmd::Fn2 | FxCmd::Fn3 => "80 IS +00\nONE PER CENT",
-            FxCmd::Wv2 | FxCmd::Wv3 => "00 SAW, 01 PULSE\n02 SINE, 03 NOISE",
+            FxCmd::Wv2 | FxCmd::Wv3 => "0 SAW, 1 PULSE, 2 TRI\n3 SINE, 4 NOISE",
             FxCmd::Fm1 => "HOW FAR OSCILLATOR 2\nBENDS OSCILLATOR 1",
             FxCmd::Fm2 => "HOW FAR OSCILLATOR 3\nBENDS OSCILLATOR 2",
             FxCmd::Tps | FxCmd::Tpu => "LENGTH IN 1/16 NOTES",

@@ -12,7 +12,6 @@ use domtracker_core::sequencer::{PlayMode, TrackPlayhead};
 use domtracker_dsp::engine::SCOPE_LEN;
 use domtracker_dsp::chip::{chip_params, CHIP_SHAPES};
 use domtracker_dsp::rings::RINGS_MODELS;
-use domtracker_dsp::wavsynth::WAVSYNTH_SHAPES;
 
 use crate::edit::{ConfirmKind, CONFIRM_HOLD_MS};
 use crate::framebuffer::{Color, Framebuffer, Theme, FB_H, FB_W};
@@ -95,7 +94,6 @@ fn fx_name(cmd: FxCmd, inst: Option<&Instrument>) -> Cow<'static, str> {
         FxCmd::Shp => match inst.kind {
             InstrumentKind::Analog => Some("OSC 1 WAVE"),
             InstrumentKind::Rings => Some("MODEL"),
-            InstrumentKind::Wavsynth => Some("WAVE"),
             InstrumentKind::Chiptune => Some("CHANNEL"),
             _ => None,
         },
@@ -735,9 +733,6 @@ impl UiState {
                         InstrumentKind::Macrosynth => {
                             MACRO_NAMES[(inst.shape as usize) % MACRO_NAMES.len()]
                         }
-                        InstrumentKind::Wavsynth => {
-                            WAVSYNTH_SHAPES[(inst.shape as usize) % WAVSYNTH_SHAPES.len()]
-                        }
                         InstrumentKind::Chiptune => CHIP_SHAPES[(inst.shape as usize) % CHIP_SHAPES.len()],
                         InstrumentKind::Analog => "ANALOG",
                         InstrumentKind::Rings => RINGS_MODELS[inst.shape as usize % RINGS_MODELS.len()],
@@ -941,12 +936,6 @@ impl UiState {
                     fb.draw_str_px(230, 113, "CLR", t.dim, None);
                     fb.draw_blocks(252, 114, 9, inst.color as f32 / 255.0, 5, 5, t.cyan, t.border);
                 }
-                InstrumentKind::Wavsynth => {
-                    let sh = WAVSYNTH_SHAPES[(inst.shape as usize) % WAVSYNTH_SHAPES.len()];
-                    fb.draw_str_px(230, 46, "WAVSYNTH", t.dim, None);
-                    fb.draw_str_px(230, 56, sh, t.accent, None);
-                    self.draw_env_curve(fb, inst.env(), 230, 68, 78, 36, t);
-                }
                 InstrumentKind::Analog => {
                     fb.draw_str_px(230, 46, "ANALOG", t.dim, None);
                     fb.draw_str_px(230, 56, &osc_summary(&inst.oscs), t.accent, None);
@@ -1057,14 +1046,6 @@ impl UiState {
                         "{:02X} {}",
                         inst.shape,
                         MACRO_NAMES[(inst.shape as usize) % MACRO_NAMES.len()]
-                    ),
-                ),
-                InstrumentKind::Wavsynth => (
-                    "WAVE",
-                    format!(
-                        "{:02X} {}",
-                        inst.shape,
-                        WAVSYNTH_SHAPES[(inst.shape as usize) % WAVSYNTH_SHAPES.len()]
                     ),
                 ),
                 InstrumentKind::Analog => ("OSCS", self.hint(&format!("{} [{{E}}]", osc_summary(&inst.oscs)))),
@@ -1220,7 +1201,6 @@ impl UiState {
                 self.draw_env_curve(fb, inst.env(), 205, 158, 102, 38, t);
             }
             InstrumentKind::Macrosynth
-            | InstrumentKind::Wavsynth
             | InstrumentKind::Analog
             | InstrumentKind::Rings
             | InstrumentKind::Chiptune => {
@@ -1231,8 +1211,7 @@ impl UiState {
                     }
                     InstrumentKind::Analog => ("ANALOG", osc_summary(&inst.oscs)),
                     InstrumentKind::Rings => ("RINGS", RINGS_MODELS[shape % RINGS_MODELS.len()].to_string()),
-                    InstrumentKind::Chiptune => ("CHIPTUNE", CHIP_SHAPES[shape % CHIP_SHAPES.len()].to_string()),
-                    _ => ("WAVSYNTH", WAVSYNTH_SHAPES[shape % WAVSYNTH_SHAPES.len()].to_string()),
+                    _ => ("CHIPTUNE", CHIP_SHAPES[shape % CHIP_SHAPES.len()].to_string()),
                 };
                 fb.draw_str_px(205, 31, hdr, t.cyan, None);
                 fb.fill_rect(205, 41, 102, 1, t.border);

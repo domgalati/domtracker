@@ -207,7 +207,7 @@ mod tests {
         use crate::model::InstrumentKind;
         let mut p = crate::model::Project::default();
         let mut kind = InstrumentKind::None;
-        for i in 0..7 {
+        for i in 0..InstrumentKind::ALL.len() {
             p.instruments[i].kind = kind;
             p.instruments[i].shape = 5;
             kind = kind.step(1);
@@ -217,7 +217,7 @@ mod tests {
         crate::io::save_project(&p, &path).unwrap();
         let q = crate::io::load_project(&path).unwrap();
         let _ = std::fs::remove_file(&path);
-        for i in 1..7 {
+        for i in 1..InstrumentKind::ALL.len() {
             assert_eq!(q.instruments[i].kind, p.instruments[i].kind);
             assert_eq!(q.instruments[i].shape, 5);
         }
@@ -234,7 +234,7 @@ mod tests {
         }
         // The picker has room for 14 rows, and scrolls only when there's no instrument to go by
         use super::model::InstrumentKind::*;
-        for kind in [Macrosynth, Rings, Wavsynth, Analog, Chiptune, Sampler] {
+        for kind in [Macrosynth, Rings, Analog, Chiptune, Sampler] {
             for group in super::fx::FxCategory::ALL {
                 let fits = |c: &&FxCmd| c.category_for(Some(kind)) == group && c.check_available(Some(kind), false).is_ok();
                 let n = FxCmd::ALL.iter().filter(fits).count();
@@ -285,7 +285,7 @@ mod tests {
     fn centered_effects_go_up_above_80_and_down_below() {
         let play = |cmd, val| {
             let mut p = Project::default();
-            p.instruments[0].kind = crate::model::InstrumentKind::Wavsynth;
+            p.instruments[0].kind = crate::model::InstrumentKind::Analog;
             let row = &mut p.phrases[0].rows[0];
             (row.note, row.instrument, row.fx[0]) = (60, 0, FxSlot::new(cmd, val));
             let mut seq = Sequencer::new(48000);
@@ -986,7 +986,7 @@ mod tests {
             p.song[i][0] = i as u8;
         }
         p.song[0][1] = 0;
-        p.instruments[0].kind = super::model::InstrumentKind::Wavsynth;
+        p.instruments[0].kind = super::model::InstrumentKind::Analog;
         (p, Sequencer::new(48000))
     }
 
@@ -1187,7 +1187,7 @@ mod tests {
     fn a_table_brings_the_pitch_back_to_the_note() {
         use super::fx::FxSlot;
         let mut p = Project::default();
-        p.instruments[0].kind = super::model::InstrumentKind::Wavsynth;
+        p.instruments[0].kind = super::model::InstrumentKind::Analog;
         p.instruments[0].default_table = 0;
         (p.phrases[0].rows[0].note, p.phrases[0].rows[0].instrument) = (60, 0);
         for (row, trn) in p.tables[0].rows.iter_mut().zip([0, 4, 7]) {
@@ -1216,7 +1216,7 @@ mod tests {
     #[test]
     fn tremolo_swings_the_volume_and_puts_it_back() {
         let mut p = Project::default();
-        p.instruments[0].kind = super::model::InstrumentKind::Wavsynth;
+        p.instruments[0].kind = super::model::InstrumentKind::Analog;
         p.instruments[0].volume = 255;
         let rows = &mut p.phrases[0].rows;
         (rows[0].note, rows[0].instrument) = (60, 0);
@@ -1312,7 +1312,7 @@ mod tests {
         let mut p = create_demo_project(44100);
         let mut mode = FilterMode::Off;
         for i in 0..6 {
-            p.instruments[i].kind = super::model::InstrumentKind::Wavsynth;
+            p.instruments[i].kind = super::model::InstrumentKind::Analog;
             p.instruments[i].filter_mode = mode;
             mode = mode.step(1);
         }

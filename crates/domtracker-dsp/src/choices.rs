@@ -81,7 +81,6 @@ fn choice(inst: &Instrument, control: Control, v: u8) -> Option<usize> {
             (shape, Control::Harmonic) => of(plaits_model(shape)?.choice_count()?),
             _ => None,
         },
-        (InstrumentKind::Wavsynth, Control::Color) if inst.shape % 8 == 3 => Some(wide * 7 / 255),
         (InstrumentKind::Chiptune, Control::Timbre | Control::Color) => {
             let at = |v: u8| chip_params(inst.shape, v, v)[control as usize].as_ref().map(|p| p.1.clone());
             let here = at(v)?;

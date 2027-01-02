@@ -45,6 +45,10 @@ fn stress_instruments() -> [Instrument; TRACK_COUNT] {
     }
     pad.env_attack = 0x40;
     pad.filter_mode = FilterMode::LpHp;
+    let mut fm = bass.clone();
+    fm.name = "AN-FM".into();
+    fm.oscs = [OscWave::Triangle, OscWave::Sine, OscWave::Sine].map(|wave| Osc { wave, level: 0xB0, tune: 12, fine: 0 });
+    fm.fm = [0x60, 0x40];
     let mut brk = heavy("BREAK", InstrumentKind::Sampler, 0);
     brk.sample_slot = Some(0);
     // The built-in break's name, so the song file asks for it to be made again on loading
@@ -58,7 +62,7 @@ fn stress_instruments() -> [Instrument; TRACK_COUNT] {
         pad,
         heavy("BR-ZBPF", InstrumentKind::Macrosynth, 19),
         heavy("BR-ZPKF", InstrumentKind::Macrosynth, 18),
-        heavy("WV-3", InstrumentKind::Wavsynth, 3),
+        fm,
         heavy("CH-1", InstrumentKind::Chiptune, 1),
         brk,
         heavy("BR-MORPH", InstrumentKind::Macrosynth, 1),
@@ -163,7 +167,6 @@ pub fn probe_instruments() -> Vec<(String, Instrument)> {
         v.push((format!("braids {s:02}"), sustained(InstrumentKind::Macrosynth, s)));
     }
     for s in 0..8u8 {
-        v.push((format!("wavsynth {s}"), sustained(InstrumentKind::Wavsynth, s)));
         v.push((format!("chiptune {s}"), sustained(InstrumentKind::Chiptune, s)));
     }
     for s in 0..3u8 {

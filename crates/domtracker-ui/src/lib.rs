@@ -93,7 +93,7 @@ mod tests {
         assert!(FxCmd::Ofs.check_available(Some(InstrumentKind::Macrosynth), false).is_err());
         assert!(FxCmd::Ofs.check_available(Some(InstrumentKind::Sampler), false).is_ok());
         assert!(FxCmd::Tmb.check_available(Some(InstrumentKind::Sampler), false).is_err());
-        assert!(FxCmd::Trg.check_available(Some(InstrumentKind::Wavsynth), false).is_err());
+        assert!(FxCmd::Trg.check_available(Some(InstrumentKind::Chiptune), false).is_err());
         assert!(FxCmd::Trg.check_available(Some(InstrumentKind::Macrosynth), false).is_ok());
         assert!(FxCmd::Prb.check_available(Some(InstrumentKind::Macrosynth), true).is_err());
 

@@ -208,7 +208,7 @@ mod tests {
     #[test]
     fn every_track_keeps_time_through_silence_and_short_patterns() {
         let mut p = Project::default();
-        p.instruments[0].kind = crate::model::InstrumentKind::Wavsynth;
+        p.instruments[0].kind = crate::model::InstrumentKind::Analog;
         // Track 2 is silent until the last pattern, which every track should reach together
         let mut quiet = section(2, 21, 40);
         quiet.tracks[1][0] = PhraseRow::default();

@@ -820,7 +820,6 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
         ("shapes_analog", InstrumentKind::Macrosynth, 0x01, [0x60, 0x20, 0x00]),
         ("shapes_speech", InstrumentKind::Macrosynth, 0x36, [0x80, 0x40, 0xC0]),
         ("shapes_drum", InstrumentKind::Macrosynth, 0x22, [0x80, 0x60, 0x00]),
-        ("shapes_wav", InstrumentKind::Wavsynth, 0x05, [0x60, 0x80, 0x00]),
         ("shapes_chip", InstrumentKind::Chiptune, 0x04, [0x60, 0x80, 0x00]),
         ("shapes_rings", InstrumentKind::Rings, 0x00, [0x60, 0x80, 0x00]),
     ] {

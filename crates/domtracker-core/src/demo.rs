@@ -133,15 +133,20 @@ fn instruments() -> [Instrument; 10] {
             ..named("SNARE", Macrosynth)
         },
         Instrument {
-            shape: 4, // NOISE
+            oscs: [
+                Osc { wave: OscWave::Noise, level: 0xFF, tune: 0, fine: 0 },
+                Osc { wave: OscWave::Saw, level: 0, tune: 0, fine: 0 },
+                Osc { wave: OscWave::Saw, level: 0, tune: 0, fine: 0 },
+            ],
+            color: 0, // no sub
             env_attack: 0,
             env_hold: 0,
             env_decay: 0x28,
             filter_mode: FilterMode::HighPass,
-            cutoff: 0xD0,
-            volume: 0x60,
+            cutoff: 0xC0,
+            volume: 0x6C,
             pan: 0x98,
-            ..named("HAT", Wavsynth)
+            ..named("HAT", Analog)
         },
         Instrument {
             shape: 1, // STRING
