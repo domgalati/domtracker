@@ -44,3 +44,15 @@ There is no EQ today, only each instrument's filter.
 - [ ] Render the same sounds through both reverbs, for Dom to compare.
 - [ ] Time both on the Brick, CreamCoat at full and at half.
 - [ ] Decide with Dom whether it replaces today's reverb, and which controls go on `MIXER`.
+
+## Full MIDI support
+
+There is no MIDI today.
+
+- [ ] Check that the TrimUI Brick, on Knulli, sees a USB MIDI adapter.
+- [ ] Send clock, start and stop, so other gear can follow DomTracker.
+- [ ] Follow another device's clock, start and stop.
+- [ ] Play external gear: a MIDI instrument type, with channel, velocity and CCs.
+- [ ] Take notes from a MIDI keyboard, to play instruments and enter notes.
+- [ ] Support Linux and the Brick, then Windows and macOS.
+- [ ] Update the manual and changelog.
