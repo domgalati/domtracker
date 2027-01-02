@@ -483,5 +483,8 @@ mod tests {
         let (p, report) = load_project_report(&dir.0.join("moved/songs/A.dtr")).unwrap();
         assert!(report.missing.is_empty(), "the one further away keeps its full path: {report:?}");
         assert!(p.instruments[..3].iter().all(|i| i.sample_slot.is_some()));
+        // Worked out in full, without any `..` in it
+        let wav = dir.0.join("moved").join("samples").join("b.wav");
+        assert_eq!(p.instruments[1].sample_path.as_deref(), wav.to_str());
     }
 }

@@ -879,8 +879,10 @@ pub fn load_project_report(path: &Path) -> io::Result<(Project, LoadReport)> {
                                 let candidate = Path::new(&path_str);
                                 let resolved = if candidate.is_absolute() {
                                     candidate.to_path_buf()
+                                } else if candidate.has_root() {
+                                    base_dir.join(candidate) // from another kind of computer
                                 } else {
-                                    base_dir.join(candidate)
+                                    full_path(&base_dir.join(candidate))
                                 };
                                 if let Ok(buf) = load_wav(&resolved) {
                                     let sname = buf.name.clone();
