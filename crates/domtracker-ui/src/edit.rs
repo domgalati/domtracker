@@ -25,6 +25,13 @@ pub struct History {
     gesture_open: bool,
 }
 
+impl History {
+    /// Gives the song this name in every step.
+    pub(crate) fn rename(&mut self, name: &str) {
+        self.undo.iter_mut().chain(&mut self.redo).for_each(|p| p.name = name.to_string());
+    }
+}
+
 impl UiState {
     /// Records the state before a change. Returns without effect if nothing really changed.
     pub fn record_change(&mut self, before: Project, after: &Project) {
@@ -66,6 +73,10 @@ impl UiState {
         self.history = History::default();
         self.selection = None;
         self.dirty = false;
+        // Nor does anything there was to say about it
+        (self.confirm, self.search) = (None, None);
+        self.waiting.clear();
+        (self.newer_song, self.newer_save_ok) = (None, false);
     }
 
     pub(crate) fn undo(&mut self, project: &mut Project, redo: bool) {
@@ -675,6 +686,13 @@ pub enum ConfirmKind {
     Recover,
     /// Something to read, with nothing to decide.
     Notice(Vec<String>),
+    /// Samples that couldn't be loaded, with the offer to look for them. See opening.rs.
+    Missing { lines: Vec<String>, inst: Option<u8> },
+    /// Shown while a search for them runs.
+    Searching,
+    /// Saving a song from a newer version can lose parts, so Edit must be held. `copy` is another name
+    /// for it, which leaves the original alone.
+    NewerSave { copy: String, next: Box<UiAction> },
 }
 
 #[derive(Debug, Clone)]
@@ -692,42 +710,59 @@ impl UiState {
         if !self.dirty {
             return action;
         }
-        self.confirm = Some(Confirm {
-            kind: ConfirmKind::Discard(Box::new(action)),
-            title,
-            held_ms: 0,
-            armed: !self.held.edit,
-        });
+        self.ask(title, ConfirmKind::Discard(Box::new(action)));
         UiAction::None
+    }
+
+    /// Opens a dialog that can't wait. One that's already open comes back after it.
+    pub(crate) fn ask(&mut self, title: &'static str, kind: ConfirmKind) {
+        let new = Confirm { kind, title, held_ms: 0, armed: !self.held.edit };
+        if let Some(open) = self.confirm.replace(new) {
+            self.waiting.push_front(open);
+        }
+    }
+
+    /// Opens a dialog, or keeps it until the ones before it have been answered.
+    pub(crate) fn show(&mut self, title: &'static str, kind: ConfirmKind) {
+        let new = Confirm { kind, title, held_ms: 0, armed: !self.held.edit };
+        match self.confirm {
+            Some(_) => self.waiting.push_back(new),
+            None => self.confirm = Some(new),
+        }
+    }
+
+    /// Goes on to the next dialog, if there is one.
+    fn close_confirm(&mut self) {
+        if matches!(&self.confirm, Some(c) if matches!(c.kind, ConfirmKind::Searching)) {
+            self.search = None; // which stops it
+        }
+        self.confirm = self.waiting.pop_front();
+        if let Some(next) = &mut self.confirm {
+            (next.armed, next.held_ms) = (!self.held.edit, 0);
+        }
+    }
+
+    /// Takes away the dialog of a search that's done, wherever it is.
+    pub(crate) fn close_search(&mut self) {
+        self.search = None;
+        self.waiting.retain(|c| !matches!(c.kind, ConfirmKind::Searching));
+        if matches!(&self.confirm, Some(c) if matches!(c.kind, ConfirmKind::Searching)) {
+            self.close_confirm();
+        }
     }
 
     /// Asks before saving over another song. `next` runs after the save.
     pub fn ask_overwrite(&mut self, file: String, next: Box<UiAction>) {
-        self.confirm = Some(Confirm {
-            kind: ConfirmKind::Overwrite { file, next },
-            title: "REPLACE EXISTING SONG?",
-            held_ms: 0,
-            armed: !self.held.edit,
-        });
+        self.ask("REPLACE EXISTING SONG?", ConfirmKind::Overwrite { file, next });
     }
 
     pub fn offer_recovery(&mut self) {
-        self.confirm = Some(Confirm {
-            kind: ConfirmKind::Recover,
-            title: "RECOVER UNSAVED SONG?",
-            held_ms: 0,
-            armed: true,
-        });
+        self.ask("RECOVER UNSAVED SONG?", ConfirmKind::Recover);
     }
 
     /// Shows `lines` of up to 36 characters until they are dismissed. There is room for 6.
     pub fn notify(&mut self, title: &'static str, lines: Vec<String>) {
-        self.confirm = Some(Confirm {
-            kind: ConfirmKind::Notice(lines),
-            title,
-            held_ms: 0,
-            armed: !self.held.edit,
-        });
+        self.show(title, ConfirmKind::Notice(lines));
     }
 
     pub fn recovery_pending(&self) -> bool {
@@ -739,7 +774,8 @@ impl UiState {
         if self.recovery_pending() {
             return UiAction::Quit; // leaves the autosave in place for next time
         }
-        if self.confirm.take().is_some() {
+        if self.confirm.is_some() {
+            self.close_confirm();
             return UiAction::None;
         }
         if self.game.take().is_some() {
@@ -762,25 +798,40 @@ impl UiState {
         }
         match (&c.kind, btn) {
             (ConfirmKind::Recover, Button::Edit) if c.armed => {
-                self.confirm = None;
+                self.close_confirm();
                 UiAction::RecoverAutosave
             }
             (ConfirmKind::Recover, Button::Opt) => {
-                self.confirm = None;
+                self.close_confirm();
                 UiAction::DismissAutosave
             }
             (ConfirmKind::Notice(_), Button::Edit) if c.armed => {
-                self.confirm = None;
+                self.close_confirm();
                 UiAction::None
             }
-            (ConfirmKind::Discard(_) | ConfirmKind::Overwrite { .. } | ConfirmKind::Notice(_), Button::Opt) => {
-                self.confirm = None;
+            (ConfirmKind::Missing { .. }, Button::Edit) if c.armed => {
+                self.close_confirm();
+                self.open_folder_browser();
+                UiAction::None
+            }
+            (&ConfirmKind::Missing { inst: Some(inst), .. }, Button::Alt) => {
+                self.close_confirm();
+                self.open_sample_browser(inst, None);
+                UiAction::None
+            }
+            (_, Button::Opt) => {
+                self.close_confirm();
                 UiAction::None
             }
             (ConfirmKind::Discard(next), Button::Alt) => {
                 let next = next.clone();
-                self.confirm = None;
+                self.close_confirm();
                 UiAction::SaveThen(next)
+            }
+            (ConfirmKind::NewerSave { copy, next }, Button::Alt) => {
+                let action = UiAction::SaveCopyThen { name: copy.clone(), next: next.clone() };
+                self.close_confirm();
+                action
             }
             _ => UiAction::None,
         }
@@ -792,7 +843,11 @@ impl UiState {
         let accepted = match &c.kind {
             ConfirmKind::Discard(next) => (**next).clone(),
             ConfirmKind::Overwrite { next, .. } => UiAction::OverwriteThen(next.clone()),
-            ConfirmKind::Recover | ConfirmKind::Notice(_) => return UiAction::None,
+            ConfirmKind::NewerSave { next, .. } => UiAction::SaveNewerThen(next.clone()),
+            ConfirmKind::Recover
+            | ConfirmKind::Notice(_)
+            | ConfirmKind::Missing { .. }
+            | ConfirmKind::Searching => return UiAction::None,
         };
         if !(holding && c.armed) {
             return UiAction::None;
@@ -801,7 +856,7 @@ impl UiState {
         if c.held_ms < CONFIRM_HOLD_MS {
             return UiAction::None;
         }
-        self.confirm = None;
+        self.close_confirm();
         accepted
     }
 

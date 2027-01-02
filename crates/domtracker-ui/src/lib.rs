@@ -9,6 +9,7 @@ pub mod peaks;
 mod loops;
 pub mod map;
 mod mods;
+mod opening;
 mod oscs;
 pub mod dev;
 pub mod perform;

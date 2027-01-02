@@ -22,10 +22,11 @@ use domtracker_core::fx::{FxCmd, FxSlot};
 use domtracker_core::import::{self, convert::Report};
 use domtracker_core::demo::demo_song;
 use domtracker_core::io::{
-    bundle_project, create_demo_project, load_project, load_wav, save_project, write_wav_stereo_i16,
+    bundle_project, create_demo_project, load_wav, save_project, write_wav_stereo_i16, LoadReport,
 };
 use domtracker_core::model::{BeatSyncMode, InstrumentKind, Jump, ModDest, OscWave, Project, SamplePlayMode, SliceShape, EMPTY_U8, TRACK_COUNT};
 use domtracker_core::perform::{Bend, FxMove};
+use domtracker_core::relink::{self, open_song};
 use domtracker_core::sequencer::PlayMode;
 use domtracker_dsp::engine::AudioEngine;
 use domtracker_ui::dev::DevStats;
@@ -231,6 +232,21 @@ fn belongs_to_other_song(target: &std::path::Path, current: &std::path::Path) ->
     }
 }
 
+/// A name like this one that no song or bundle in the songs folder has yet.
+fn copy_name(name: &str) -> String {
+    let taken = |name: &String| {
+        ["", "_bundle"].iter().any(|end| std::path::Path::new(&format!("{name}{end}")).exists())
+            || std::path::Path::new(&format!("{name}.dtr")).exists()
+    };
+    let numbered = |n: u32| {
+        let end = format!("_{n}");
+        // Names can have 12 characters
+        let start: String = sanitize_filename(name).chars().take(12 - end.len()).collect();
+        start + &end
+    };
+    (2..=9999).map(numbered).find(|name| !taken(name)).unwrap_or_else(|| numbered(2))
+}
+
 /// The most important parts of an import's report, to fit a dialog.
 fn import_notice(report: &Report) -> Vec<String> {
     let mut lines = vec![report.summary(), String::new()];
@@ -411,19 +427,12 @@ fn apply_ui_action(
             UiAction::SaveThen(Box::new(UiAction::None)),
             ui_project, shared, project_path, ui, export, running,
         ),
-        UiAction::LoadProject => match load_project(project_path) {
-            Ok(mut loaded) => {
-                if loaded.samples.is_empty() {
-                    loaded.samples = ui_project.samples.clone();
-                }
-                *ui_project = loaded.clone();
-                ui.sys_stats.restart_project_time();
-                hand_over(shared, loaded, take_tempo);
-            }
-            Err(e) => ui.set_status(format!("LOAD ERR: {e}")),
-        },
-        UiAction::LoadProjectFile { path } => match load_project(&path) {
-            Ok(loaded) => {
+        UiAction::LoadProject => apply_ui_action(
+            UiAction::LoadProjectFile { path: project_path.clone() },
+            ui_project, shared, project_path, ui, export, running,
+        ),
+        UiAction::LoadProjectFile { path } => match open_song(&path) {
+            Ok((loaded, report)) => {
                 let name = loaded.name.clone();
                 *ui_project = loaded.clone();
                 ui.sys_stats.restart_project_time();
@@ -431,6 +440,7 @@ fn apply_ui_action(
                 *project_path = path.clone();
                 ui.reset_history();
                 Autosave::remove();
+                ui.song_opened(&report);
                 ui.set_status(format!("LOADED {name}"));
             }
             Err(e) => ui.set_status(format!("LOAD ERR: {e}")),
@@ -447,13 +457,19 @@ fn apply_ui_action(
             }
             Err(e) => ui.set_status(format!("CAN'T IMPORT: {e}")),
         },
+        UiAction::BundleProject if ui.must_ask_to_save() => {
+            ui.ask_newer_save(copy_name(&ui_project.name), UiAction::BundleProject);
+        }
         UiAction::BundleProject => {
             let mut snapshot = ui_project.clone();
             snapshot.playtime_secs = ui.sys_stats.project_secs(ui_project);
             let dir_name = format!("{}_bundle", sanitize_filename(&snapshot.name));
             let bundle_dir = PathBuf::from(&dir_name);
             match bundle_project(&snapshot, &bundle_dir) {
-                Ok(_) => ui.set_status(format!("BUNDLED -> {dir_name}/")),
+                Ok(_) => {
+                    ui.notify_bundle(ui_project);
+                    ui.set_status(format!("BUNDLED -> {dir_name}/"));
+                }
                 Err(e) => ui.set_status(format!("BUNDLE ERR: {e}")),
             }
         }
@@ -485,6 +501,21 @@ fn apply_ui_action(
                 job.cancel();
             }
         }
+        UiAction::SaveThen(next) if ui.must_ask_to_save() => {
+            ui.ask_newer_save(copy_name(&ui_project.name), UiAction::SaveThen(next));
+        }
+        UiAction::SaveNewerThen(next) => {
+            // A bundle is a separate copy, so approving one doesn't approve replacing the song
+            let bundling = matches!(*next, UiAction::BundleProject);
+            ui.newer_save_ok = true;
+            apply_ui_action(*next, ui_project, shared, project_path, ui, export, running);
+            ui.newer_save_ok &= !bundling;
+        }
+        UiAction::SaveCopyThen { name, next } => {
+            ui.rename_song(ui_project, name);
+            ui.newer_save_ok = true;
+            apply_ui_action(*next, ui_project, shared, project_path, ui, export, running);
+        }
         UiAction::SaveThen(next) => {
             let file = format!("{}.dtr", sanitize_filename(&ui_project.name));
             if belongs_to_other_song(std::path::Path::new(&file), project_path) {
@@ -511,6 +542,7 @@ fn apply_ui_action(
                 let mut g = shared.lock().unwrap();
                 g.project.playtime_secs = snapshot.playtime_secs;
                 ui.dirty = false;
+                (ui.newer_song, ui.newer_save_ok) = (None, false); // the file is this version's now
                 Autosave::remove();
                 ui.set_status(format!("SAVED {fname}"));
             }
@@ -519,14 +551,15 @@ fn apply_ui_action(
                 apply_ui_action(*next, ui_project, shared, project_path, ui, export, running);
             }
         }
-        UiAction::RecoverAutosave => match load_project(std::path::Path::new(AUTOSAVE_FILE)) {
-            Ok(loaded) => {
+        UiAction::RecoverAutosave => match open_song(std::path::Path::new(AUTOSAVE_FILE)) {
+            Ok((loaded, report)) => {
                 let name = loaded.name.clone();
                 *ui_project = loaded.clone();
                 ui.sys_stats.restart_project_time();
                 hand_over(shared, loaded, take_tempo);
                 ui.reset_history();
                 *project_path = PathBuf::new(); // unknown origin, so saving over a file asks first
+                ui.song_opened(&report);
                 ui.dirty = true; // recovered work still needs a real save
                 ui.set_status(format!("RECOVERED {name} - REMEMBER TO SAVE"));
             }
@@ -984,6 +1017,51 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
     })?;
     shot("overwrite", &|u, _| u.ask_overwrite("DEMO01.dtr".to_string(), Box::new(UiAction::None)))?;
     shot("recover", &|u, _| u.offer_recovery())?;
+    let lost = |p: &mut Project, n: u8| {
+        for (i, inst) in p.instruments.iter_mut().enumerate().skip(3).take(n as usize) {
+            let dir = ["DRUMS", "LONG_LOST_BREAKS_FROM_THE_ATTIC"][i % 2];
+            inst.set_kind(InstrumentKind::Sampler);
+            inst.sample_slot = None;
+            inst.sample_path = Some(format!("/old/{dir}/{dir}_{i:02}.wav"));
+        }
+        relink::missing_samples(p)
+    };
+    let report = |missing, newer_version, relinked| LoadReport { missing, newer_version, relinked };
+    shot("newer_notice", &|u, _| u.song_opened(&report(vec![], Some(2), 0)))?;
+    shot("newer_save", &|u, _| u.ask_newer_save("SPACE_DEB_12".into(), UiAction::None))?;
+    shot("cant_open", &|u, _| u.notify_cant_open("SONG.dtr", "NOT A DOMTRACKER SONG"))?;
+    shot("missing", &|u, p| u.song_opened(&report(lost(p, 2), None, 0)))?;
+    shot("missing_many", &|u, p| u.song_opened(&report(lost(p, 14), None, 12)))?;
+    shot("missing_found", &|u, _| u.song_opened(&report(vec![], None, 3)))?;
+    shot("missing_bundle", &|u, p| {
+        lost(p, 9);
+        u.screen = Screen::Project;
+        u.project_row = 6;
+        u.notify_bundle(p);
+    })?;
+    shot("missing_project", &|u, p| {
+        lost(p, 9);
+        (u.screen, u.project_row) = (Screen::Project, 6);
+    })?;
+    shot("missing_inst", &|u, p| {
+        lost(p, 2);
+        (u.screen, u.inst_id, u.inst_row) = (Screen::Instrument, 3, 0);
+    })?;
+    shot("missing_inst_find", &|u, p| {
+        lost(p, 2);
+        (u.screen, u.inst_id, u.inst_row) = (Screen::Instrument, 4, 1);
+        tap(u, p, &[Button::Edit]);
+    })?;
+    shot("missing_lab", &|u, p| {
+        lost(p, 2);
+        (u.screen, u.inst_id) = (Screen::Lab, 3);
+    })?;
+    shot("folder_browser", &|u, _| u.open_folder_browser())?;
+    shot("searching", &|u, p| {
+        lost(p, 2);
+        u.open_folder_browser();
+        tap(u, p, &[Button::Edit]);
+    })?;
     shot("song_browser", &|u, _| {
         u.open_project_browser(None);
         u.sample_browser.move_cursor(100, 16);
@@ -1214,8 +1292,24 @@ fn main() {
         }
     }
 
+    let mut opened = Ok(LoadReport::default());
     let mut project = if project_path.exists() {
-        let mut p = load_project(&project_path).unwrap_or_else(|_| demo_song());
+        let mut p = match open_song(&project_path) {
+            Ok((p, report)) => {
+                opened = Ok(report);
+                p
+            }
+            Err(e) => {
+                let file = project_path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                eprintln!("Can't open {}: {e}", project_path.display());
+                if render_out.is_some() {
+                    std::process::exit(1);
+                }
+                opened = Err((file, e.to_string()));
+                project_path = PathBuf::new(); // the demo isn't that file's song
+                demo_song()
+            }
+        };
         if p.samples.is_empty() {
             p.samples.push(domtracker_core::io::make_demo_breakbeat(SAMPLE_RATE));
         }
@@ -1255,6 +1349,13 @@ fn main() {
     }
 
     if let Some((out_path, secs)) = render_out {
+        let report = opened.unwrap_or_default();
+        for m in &report.missing {
+            eprintln!("Instrument {:02X} is silent: can't load {}", m.instrument, m.path);
+        }
+        if report.newer_version.is_some() {
+            eprintln!("This song was made with a newer version of DomTracker. Parts of it may be missing.");
+        }
         if let Err(e) = run_headless_render(&project, &out_path, secs) {
             eprintln!("Render failed: {e}");
             std::process::exit(1);
@@ -1428,6 +1529,10 @@ fn main() {
     if Autosave::exists() {
         ui.offer_recovery();
     }
+    match opened {
+        Ok(report) => ui.song_opened(&report),
+        Err((file, why)) => ui.notify_cant_open(&file, &why),
+    }
     let mut export: Option<ExportJob> = None;
     let mut repeat = DpadRepeat::default();
     let mut last_frame = Instant::now();
@@ -1547,6 +1652,9 @@ fn main() {
             action, &mut ui_project, &shared, &mut project_path, &mut ui, &mut export, &mut running,
         );
 
+        if ui.poll_search(&mut ui_project) {
+            hand_over(&shared, ui_project.clone(), |_, _| {});
+        }
         if let Some(job) = &mut export {
             if job.poll(&mut ui) {
                 export = None;
@@ -1664,6 +1772,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use domtracker_core::io::load_project;
 
     #[test]
     fn trimui_face_buttons_follow_their_labels() {
@@ -1678,6 +1787,7 @@ mod tests {
 
     #[test]
     fn saving_counts_project_time_once() {
+        let _turn = SAVING.lock().unwrap_or_else(|e| e.into_inner());
         let mut project = Project { name: "PLAYTIMETEST".into(), playtime_secs: 100, ..Project::default() };
         let file = PathBuf::from(format!("{}.dtr", sanitize_filename(&project.name)));
         let shared = Mutex::new(SharedState {
@@ -1706,5 +1816,224 @@ mod tests {
         assert_eq!(ui.sys_stats.project_secs(&project), 0);
         ui.sys_stats.session_secs = 75;
         assert_eq!(ui.sys_stats.project_secs(&project), 5);
+    }
+
+    /// Tests that save or open songs take turns, as they share the autosave in the working folder.
+    static SAVING: Mutex<()> = Mutex::new(());
+
+    /// The app without its window.
+    struct App {
+        project: Project,
+        shared: Mutex<SharedState>,
+        path: PathBuf,
+        ui: UiState,
+        export: Option<ExportJob>,
+        running: bool,
+    }
+
+    impl App {
+        fn new() -> Self {
+            let project = Project { name: "OPEN_SONG".into(), ..Project::default() };
+            let shared = Mutex::new(SharedState {
+                project: project.clone(),
+                engine: AudioEngine::new(SAMPLE_RATE),
+                last_buffer: (Instant::now(), 0),
+                device_delay: Duration::ZERO,
+            });
+            Self { project, shared, path: PathBuf::new(), ui: UiState::default(), export: None, running: true }
+        }
+
+        fn run(&mut self, action: UiAction) {
+            apply_ui_action(
+                action, &mut self.project, &self.shared, &mut self.path, &mut self.ui, &mut self.export, &mut self.running,
+            );
+        }
+
+        fn open(&mut self, path: &std::path::Path) {
+            self.run(UiAction::LoadProjectFile { path: path.to_path_buf() });
+        }
+
+        fn tap(&mut self, btn: Button) {
+            for down in [true, false] {
+                dispatch_button(
+                    btn, down, &mut self.ui, &mut self.project, &self.shared, &mut self.path, &mut self.export, &mut self.running,
+                );
+            }
+        }
+
+        fn hold_edit(&mut self) {
+            self.ui.set_button(Button::Edit, true, &mut self.project);
+            let action = self.ui.tick_frame(1000);
+            self.run(action);
+            self.ui.set_button(Button::Edit, false, &mut self.project);
+        }
+
+        fn title(&self) -> &str {
+            self.ui.confirm.as_ref().map_or("", |c| c.title)
+        }
+    }
+
+    const SAVE_NEWER: &str = "SAVE IN THIS OLDER VERSION?";
+
+    /// A song from a newer version in the songs folder. Gives its file and what's in it.
+    fn newer_song(name: &str) -> (PathBuf, String) {
+        let (file, text) = (PathBuf::from(format!("{name}.dtr")), format!("DOMTRACKER 99\nNAME {name}\nNEWTHING 1\n"));
+        std::fs::write(&file, &text).unwrap();
+        (file, text)
+    }
+
+    #[test]
+    fn every_way_of_saving_a_newer_song_asks_first() {
+        let _turn = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+        let (file, text) = newer_song("NEWERTEST");
+        let other = PathBuf::from("NEWERTEST_X.dtr");
+        save_project(&Project { name: "OTHER".into(), ..Project::default() }, &other).unwrap();
+        let unchanged = || std::fs::read_to_string(&file).unwrap() == text;
+        let bundle = PathBuf::from("NEWERTEST_bundle");
+
+        let mut app = App::new();
+        app.open(&file);
+        assert_eq!((app.title(), app.project.name.as_str()), ("SONG FROM A NEWER VERSION", "NEWERTEST"));
+        app.tap(Button::Edit);
+        assert_eq!(app.title(), "");
+
+        // SAVE, and saving before quitting or loading another
+        app.run(UiAction::SaveProject);
+        assert_eq!(app.title(), SAVE_NEWER);
+        app.tap(Button::Opt);
+        app.ui.dirty = true;
+        let action = app.ui.escape();
+        app.run(action);
+        app.tap(Button::Alt);
+        assert_eq!(app.title(), SAVE_NEWER);
+        app.tap(Button::Opt);
+        app.run(UiAction::SaveThen(Box::new(UiAction::LoadProjectFile { path: other.clone() })));
+        assert_eq!(app.title(), SAVE_NEWER);
+        app.tap(Button::Opt);
+        assert!(app.running && unchanged() && app.project.name == "NEWERTEST");
+
+        // Approving a bundle doesn't approve saving
+        app.run(UiAction::BundleProject);
+        assert!(app.title() == SAVE_NEWER && !bundle.exists());
+        app.hold_edit();
+        assert!(bundle.join("NEWERTEST.dtr").exists());
+        app.run(UiAction::SaveProject);
+        assert_eq!(app.title(), SAVE_NEWER);
+        app.tap(Button::Opt);
+
+        // An autosave remembers, and then there's the question about replacing the file too
+        app.ui.dirty = true;
+        Autosave::new().write(&mut app.ui, &app.project);
+        let mut app = App::new();
+        app.ui.offer_recovery();
+        app.tap(Button::Edit);
+        assert_eq!((app.title(), app.project.name.as_str()), ("SONG FROM A NEWER VERSION", "NEWERTEST"));
+        app.tap(Button::Edit);
+        app.run(UiAction::SaveProject);
+        assert_eq!(app.title(), SAVE_NEWER);
+        app.hold_edit();
+        assert!(app.title() == "REPLACE EXISTING SONG?" && unchanged());
+        app.hold_edit();
+        assert_eq!(app.title(), "");
+        assert!(std::fs::read_to_string(&file).unwrap().starts_with("DOMTRACKER 1\n"));
+
+        // Once is enough
+        app.run(UiAction::SaveProject);
+        assert!(app.title().is_empty() && !app.ui.dirty);
+        app.ui.dirty = true;
+        app.run(UiAction::SaveThen(Box::new(UiAction::Quit)));
+        assert!(!app.running);
+
+        for f in [&file, &other] {
+            std::fs::remove_file(f).unwrap();
+        }
+        std::fs::remove_dir_all(bundle).unwrap();
+    }
+
+    #[test]
+    fn a_newer_song_can_be_saved_as_a_copy() {
+        let _turn = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+        let (file, text) = newer_song("LONG_NAME_12");
+        let mut app = App::new();
+        app.open(&file);
+        app.tap(Button::Edit);
+        let before = app.project.clone();
+        app.project.bpm = 99.0;
+        app.ui.record_change(before, &app.project);
+
+        app.run(UiAction::SaveThen(Box::new(UiAction::Quit)));
+        app.tap(Button::Alt);
+        let copy = PathBuf::from("LONG_NAME__2.dtr");
+        let saved = open_song(&copy).unwrap().0;
+        assert_eq!((saved.name.as_str(), saved.bpm), ("LONG_NAME__2", 99.0));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text, "the original is untouched");
+        assert!(!app.running && app.path == copy);
+
+        // Undoing can't lead back to the original's file
+        for btn in [Button::Alt, Button::Edit] {
+            app.ui.set_button(btn, true, &mut app.project);
+        }
+        assert_ne!(app.project.bpm, 99.0);
+        assert_eq!(app.project.name, "LONG_NAME__2");
+        assert_eq!(copy_name("LONG_NAME_12"), "LONG_NAME__3");
+        for f in [file, copy] {
+            std::fs::remove_file(f).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_file_that_isnt_a_song_leaves_the_open_one_alone() {
+        let _turn = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+        let file = std::env::temp_dir().join(format!("domtracker_notasong_{}.dtr", std::process::id()));
+        std::fs::write(&file, "NAME X\nBPM 90\n").unwrap();
+        let mut app = App::new();
+        app.path = PathBuf::from("OPEN_SONG.dtr");
+        app.ui.dirty = true;
+        app.open(&file);
+        assert_eq!((app.project.name.as_str(), app.path.to_str()), ("OPEN_SONG", Some("OPEN_SONG.dtr")));
+        assert!(app.ui.dirty && app.ui.status_msg.contains("NOT A DOMTRACKER SONG"));
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn opening_and_bundling_say_which_samples_are_missing() {
+        let _turn = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("domtracker_app_missing_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("samples")).unwrap();
+        write_wav_stereo_i16(&dir.join("samples/near.wav"), SAMPLE_RATE, &[0.5; 64]).unwrap();
+        let file = dir.join("song.dtr");
+        let song = |second: &str| {
+            format!("DOMTRACKER 99\nNAME MISSINGTEST\nIN 00 3{0}\nSP 00 /old/near.wav\nIN 01 3{0}\nSP 01 /old/{second}\n", " 0".repeat(18))
+        };
+        std::fs::write(&file, song("gone.wav")).unwrap();
+        let mut app = App::new();
+        app.open(&file);
+        assert_eq!(app.title(), "SONG FROM A NEWER VERSION");
+        app.tap(Button::Edit);
+        assert_eq!(app.title(), "SAMPLES ARE MISSING");
+        assert!(app.ui.dirty, "one was beside the song, and its place has to be saved");
+        assert!(app.project.instruments[0].sample_slot.is_some());
+        assert!(app.shared.lock().unwrap().project.instruments[0].sample_slot.is_some());
+        assert!(app.project.instruments[1].missing_sample().is_some_and(|p| p.ends_with("gone.wav")));
+        app.tap(Button::Opt);
+
+        app.run(UiAction::BundleProject);
+        app.hold_edit();
+        assert_eq!(app.title(), "BUNDLE IS INCOMPLETE");
+        std::fs::remove_dir_all("MISSINGTEST_bundle").unwrap();
+
+        // An autosave still waiting for an answer is never replaced, even if the song opened with it changed
+        std::fs::write(&file, song("near.wav")).unwrap();
+        let mut app = App::new();
+        std::fs::write(AUTOSAVE_FILE, "DOMTRACKER 1\nNAME KEPT\n").unwrap();
+        app.ui.offer_recovery();
+        app.ui.song_opened(&open_song(&file).unwrap().1);
+        assert!(app.ui.dirty);
+        Autosave::new().write(&mut app.ui, &app.project);
+        app.tap(Button::Edit);
+        assert_eq!(app.project.name, "KEPT");
+        assert_eq!(app.title(), "", "what there was to say about the other song is gone");
+        Autosave::remove();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

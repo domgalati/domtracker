@@ -10,6 +10,11 @@ use crate::model::{
     SampleBuffer, SamplePlayMode, SliceShape, EMPTY_U8, FX_COLS, GROOVE_STEPS, MAX_SLICES, PHRASE_STEPS, SONG_ROWS,
     TABLE_STEPS, TRACK_COUNT,
 };
+use crate::relink::{missing_samples, MissingSample};
+
+/// The number at the top of a song file. Raise it whenever a song could hold something that the
+/// previous version would drop or misread, so that version can say so.
+pub const FORMAT_VERSION: u32 = 1;
 
 pub(crate) const DEMO_BREAK_NAME: &str = "BRK140";
 pub(crate) const DEMO_BREAK_RATE: u32 = 44100;
@@ -305,7 +310,7 @@ pub fn load_wav(path: &Path) -> io::Result<SampleBuffer> {
         let size = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap()) as usize;
         let data_start = pos + 8;
         let data_end = (data_start + size).min(bytes.len());
-        if id == b"fmt " && size >= 16 {
+        if id == b"fmt " && size >= 16 && data_start + 16 <= bytes.len() {
             audio_fmt = u16::from_le_bytes([bytes[data_start], bytes[data_start + 1]]);
             channels = u16::from_le_bytes([bytes[data_start + 2], bytes[data_start + 3]]);
             sample_rate = u32::from_le_bytes(bytes[data_start + 4..data_start + 8].try_into().unwrap());
@@ -320,6 +325,9 @@ pub fn load_wav(path: &Path) -> io::Result<SampleBuffer> {
     let bytes_per_sample = (bits_per_sample / 8) as usize;
     if bytes_per_sample == 0 || channels == 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid WAV fmt"));
+    }
+    if !matches!((audio_fmt, bits_per_sample), (1, 8 | 16 | 24 | 32) | (3, 32)) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "unsupported WAV format"));
     }
     let frame_bytes = bytes_per_sample * channels as usize;
     let frames = raw.len() / frame_bytes;
@@ -398,8 +406,16 @@ pub fn write_wav_stereo_i16(path: &Path, sample_rate: u32, stereo: &[f32]) -> io
 
 /// Saves a project in a clean, versioned plain-text `.dtr` format.
 pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
+    save_project_from(project, path, None)
+}
+
+/// For autosaves: also notes the newer version that the song came from, so it isn't forgotten.
+pub fn save_project_from(project: &Project, path: &Path, newer: Option<u32>) -> io::Result<()> {
     let mut out = String::new();
-    out.push_str("DOMTRACKER 1\n");
+    out.push_str(&format!("DOMTRACKER {FORMAT_VERSION}\n"));
+    if let Some(version) = newer {
+        out.push_str(&format!("NEWER {version}\n"));
+    }
     out.push_str(&format!("NAME {}\n", project.name));
     out.push_str(&format!("BPM {:.2}\n", project.bpm));
     out.push_str(&format!("TRANSPOSE {}\n", project.transpose));
@@ -688,10 +704,35 @@ pub fn bundle_project(project: &Project, bundle_dir: &Path) -> io::Result<std::p
     Ok(dtr_path)
 }
 
+/// What to tell someone who has just opened a song.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LoadReport {
+    pub missing: Vec<MissingSample>,
+    /// The version the song was made with, if that's newer than `FORMAT_VERSION`.
+    pub newer_version: Option<u32>,
+    /// How many instruments had their sample found somewhere else. See `relink::open_song`.
+    pub relinked: usize,
+}
+
 /// Loads a `.dtr` text project file (resolving relative sample paths against the `.dtr` folder).
 pub fn load_project(path: &Path) -> io::Result<Project> {
+    load_project_report(path).map(|(project, _)| project)
+}
+
+/// As `load_project`, and says what is missing from the song.
+pub fn load_project_report(path: &Path) -> io::Result<(Project, LoadReport)> {
     let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let text = fs::read_to_string(path)?;
+    let not_a_song = || io::Error::new(io::ErrorKind::InvalidData, "NOT A DOMTRACKER SONG");
+    let text = String::from_utf8(fs::read(path)?).map_err(|_| not_a_song())?;
+    let mut header = text.lines().next().unwrap_or("").split_whitespace();
+    let version = match (header.next(), header.next().map(str::parse::<u32>)) {
+        (Some("DOMTRACKER"), Some(Ok(version))) => version,
+        _ => return Err(not_a_song()),
+    };
+    let mut report = LoadReport {
+        newer_version: Some(version).filter(|&v| v > FORMAT_VERSION),
+        ..Default::default()
+    };
     let mut p = Project::default();
     for line in text.lines() {
         let parts: Vec<&str> = line.split_whitespace().collect();
@@ -1020,8 +1061,13 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
                     }
                 }
             }
+            // An autosave of a song from a newer version
+            "NEWER" if parts.len() >= 2 => {
+                report.newer_version = parts[1].parse().ok().filter(|&v| v > FORMAT_VERSION);
+            }
             _ => {}
         }
     }
-    Ok(p)
+    report.missing = missing_samples(&p);
+    Ok((p, report))
 }

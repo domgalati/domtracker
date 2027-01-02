@@ -4,6 +4,7 @@ pub mod import;
 pub mod io;
 pub mod model;
 pub mod perform;
+pub mod relink;
 pub mod sequencer;
 pub mod slicer;
 pub mod song_end;

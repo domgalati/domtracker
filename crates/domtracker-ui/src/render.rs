@@ -8,12 +8,14 @@ use domtracker_core::model::{
     format_note, EnvShape, Instrument, InstrumentKind, Osc, OscWave, Project, CHAIN_STEPS, EMPTY_U8,
     PHRASE_STEPS, SONG_ROWS, TABLE_STEPS, TRACK_COUNT,
 };
+use domtracker_core::relink::file_name;
 use domtracker_core::sequencer::{PlayMode, TrackPlayhead};
 use domtracker_dsp::engine::SCOPE_LEN;
 use domtracker_dsp::chip::{chip_params, CHIP_SHAPES};
 use domtracker_dsp::rings::RINGS_MODELS;
 
 use crate::edit::{ConfirmKind, CONFIRM_HOLD_MS};
+use crate::opening::MISSING_LINES;
 use crate::framebuffer::{Color, Framebuffer, Theme, FB_H, FB_W};
 use crate::oscs::osc_summary;
 use crate::loops::loops;
@@ -44,7 +46,7 @@ fn format_hms(secs: u64) -> String {
 }
 
 /// Greedy word wrap for the narrow side panels.
-fn wrap(text: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for word in text.split(' ') {
         match lines.last_mut() {
@@ -173,8 +175,12 @@ impl UiState {
     fn render_confirm(&self, fb: &mut Framebuffer, t: &Theme) {
         let Some(c) = &self.confirm else { return };
         fb.blend_rect(0, 0, FB_W, FB_H, t.bg, 170);
-        // Notices have more to say
-        let h = if matches!(c.kind, ConfirmKind::Notice(_)) { 114 } else { 92 };
+        // Some have more to say
+        let h = match c.kind {
+            ConfirmKind::Missing { .. } => 136,
+            ConfirmKind::Notice(_) | ConfirmKind::NewerSave { .. } => 114,
+            _ => 92,
+        };
         self.draw_split_pane(fb, 40, 74, 240, h, t);
         fb.draw_rect_outline(40, 74, 240, h, t.accent);
         fb.draw_str_px(52, 84, c.title, t.accent, None);
@@ -185,6 +191,28 @@ impl UiState {
                     fb.draw_str_px(52, 103 + i * 11, line, t.fg, None);
                 }
                 fb.draw_str_px(52, 172, &self.hint("{E}:OK"), t.green, None);
+            }
+            ConfirmKind::Missing { lines, inst } => {
+                for (i, line) in lines.iter().take(MISSING_LINES).enumerate() {
+                    fb.draw_str_px(52, 103 + i * 11, line, t.fg, None);
+                }
+                fb.draw_str_px(52, 183, &self.hint("{E}:LOOK IN A FOLDER"), t.green, None);
+                let others = if inst.is_some() { "{O}:BACK  {A}:PICK ITS WAV" } else { "{O}:SKIP" };
+                fb.draw_str_px(52, 195, &self.hint(others), t.dim, None);
+            }
+            ConfirmKind::Searching => {
+                let seen = self.search.as_ref().map_or(0, |s| s.seen());
+                fb.draw_str_px(52, 103, &format!("{seen} FILES SEEN"), t.fg, None);
+                fb.draw_str_px(52, 148, &self.hint("{O}:STOP"), t.dim, None);
+            }
+            ConfirmKind::NewerSave { copy, .. } => {
+                fb.draw_str_px(52, 103, "A NEWER VERSION MADE THIS SONG.", t.fg, None);
+                fb.draw_str_px(52, 114, "THIS ONE CAN LOSE PARTS OF IT.", t.fg, None);
+                fb.draw_str_px(52, 134, &self.hint("HOLD {E}:SAVE ANYWAY"), t.red, None);
+                let frac = c.held_ms as f32 / CONFIRM_HOLD_MS as f32;
+                fb.draw_blocks(178, 135, 15, frac, 5, 5, t.red, t.border);
+                fb.draw_str_px(52, 150, &self.hint(&format!("{{A}}:SAVE A COPY, {copy}")), t.green, None);
+                fb.draw_str_px(52, 166, &self.hint("{O}:CANCEL"), t.dim, None);
             }
             ConfirmKind::Recover => {
                 fb.draw_str_px(52, 103, "THE LAST SESSION ENDED WITHOUT", t.fg, None);
@@ -440,6 +468,9 @@ impl UiState {
                 }
                 if self.inst_row == Self::inst_table_row(inst.kind) {
                     return "{E}+{D}:SET TABLE  {S}+→:OPEN IT  {A}:AUDITION".to_string();
+                }
+                if inst.missing_sample().is_some() && self.inst_row == 1 {
+                    return "{E}:FIND THE MISSING WAV".to_string();
                 }
                 if inst.kind == InstrumentKind::Sampler && self.inst_row == 1 {
                     return "{E}:BROWSE .WAV SAMPLES  {A}:AUDITION".to_string();
@@ -1031,7 +1062,9 @@ impl UiState {
         let mut rows: Vec<(&str, String)> = Vec::with_capacity(20);
         rows.push(("TYPE", inst.kind.name().to_string()));
         if inst.kind == InstrumentKind::Sampler {
-            let sname = if inst.sample_name.is_empty() {
+            let sname = if inst.missing_sample().is_some() {
+                "MISSING".to_string()
+            } else if inst.sample_name.is_empty() {
                 "(NONE)".to_string()
             } else {
                 inst.sample_name.clone()
@@ -1164,7 +1197,11 @@ impl UiState {
                 "PAN" => Bar::Centred(inst.pan),
                 _ => Bar::None,
             };
-            let val_fg = if inst.kind == InstrumentKind::Sampler && i == 1 { t.green } else { t.fg };
+            let val_fg = match inst.kind {
+                InstrumentKind::Sampler if i == 1 && inst.missing_sample().is_some() => t.red,
+                InstrumentKind::Sampler if i == 1 => t.green,
+                _ => t.fg,
+            };
             self.draw_param_row(fb, py, label, val, val_fg, bar, is_cur, t);
             py = if tight { 38 + (i + 1) * 176 / (rows.len() - 1) } else { py + 9 };
         }
@@ -1197,6 +1234,16 @@ impl UiState {
                         t.cyan,
                         None,
                     );
+                } else if let Some(path) = inst.missing_sample() {
+                    fb.draw_str_px(205, 47, "ITS WAV IS GONE", t.red, None);
+                    fb.draw_str_px(205, 57, "OR UNREADABLE:", t.red, None);
+                    let name: Vec<char> = file_name(path).chars().collect();
+                    for (i, line) in name.chunks(17).take(3).enumerate() {
+                        fb.draw_str_px(205, 71 + i * 10, &line.iter().collect::<String>(), t.fg, None);
+                    }
+                    fb.draw_str_px(205, 109, &self.hint("PRESS {E} ON"), t.dim, None);
+                    fb.draw_str_px(205, 119, "SAMPLE ROW", t.accent, None);
+                    fb.draw_str_px(205, 129, "TO LOOK FOR IT", t.dim, None);
                 } else {
                     fb.draw_str_px(205, 56, "NO WAV LOADED", t.dim, None);
                     fb.draw_str_px(205, 68, &self.hint("PRESS {E} ON"), t.dim, None);
@@ -1577,6 +1624,10 @@ impl UiState {
                     .filter(|i| i.kind == InstrumentKind::Sampler && i.sample_slot.is_some())
                     .count();
                 fb.draw_str_px(208, 62, &format!("SAMPLES: {}", used_s), t.green, None);
+                let missing = project.instruments.iter().filter(|i| i.missing_sample().is_some()).count();
+                if missing > 0 {
+                    fb.draw_str_px(208, 120, &format!("MISSING: {missing}"), t.red, None);
+                }
                 fb.draw_str_px(208, 78, "BUNDLE WRITES:", t.dim, None);
                 fb.draw_str_px(208, 89, &format!("{}_BND/", &project.name.chars().take(8).collect::<String>()), t.cyan, None);
                 fb.draw_str_px(208, 100, " + SONG .DTR", t.dim, None);
@@ -2047,28 +2098,30 @@ impl UiState {
         fb.clear(t.bg);
 
         let is_proj = self.sample_browser.mode == BrowserMode::Project;
+        let is_folder = self.sample_browser.mode == BrowserMode::Folder;
         fb.fill_rect(0, 0, FB_W, 19, t.panel);
         fb.fill_rect(0, 19, FB_W, 1, t.border);
         fb.draw_str_px(
             7,
             6,
-            if is_proj { "PROJECTS" } else { "SAMPLES" },
+            if is_proj { "PROJECTS" } else if is_folder { "FOLDERS" } else { "SAMPLES" },
             t.on_accent,
             Some(t.accent),
         );
         fb.fill_rect(60, 6, 1, 8, t.border_hi);
-        if !is_proj {
+        if !is_proj && !is_folder {
             fb.draw_str_px(67, 6, &format!("I{:02X}", self.sample_browser.target_inst), t.accent, None);
         }
 
         let dir_str = self.sample_browser.dir.to_string_lossy();
         let max_chars = 33usize;
-        let display_dir = if dir_str.len() > max_chars {
-            format!("...{}", &dir_str[dir_str.len() - (max_chars - 3)..])
+        let dir_len = dir_str.chars().count();
+        let display_dir = if dir_len > max_chars {
+            format!("...{}", dir_str.chars().skip(dir_len - (max_chars - 3)).collect::<String>())
         } else {
             dir_str.into_owned()
         };
-        fb.draw_str_px(if is_proj { 67 } else { 92 }, 6, &display_dir, t.dim, None);
+        fb.draw_str_px(if is_proj || is_folder { 67 } else { 92 }, 6, &display_dir, t.dim, None);
 
         const VISIBLE: usize = 16;
         if let Some(ref err) = self.sample_browser.error {
@@ -2102,6 +2155,8 @@ impl UiState {
                     "MOD"
                 } else if is_proj {
                     "DTR"
+                } else if is_folder {
+                    "GO "
                 } else {
                     "WAV"
                 };
@@ -2115,14 +2170,14 @@ impl UiState {
                 fb.draw_str_px(10, py, badge, badge_col, None);
 
                 let max_name = 34usize;
-                let short_name: String = if ent.name.len() > max_name {
-                    format!("{}...", &ent.name[..max_name - 3])
+                let short_name: String = if ent.name.chars().count() > max_name {
+                    format!("{}...", ent.name.chars().take(max_name - 3).collect::<String>())
                 } else {
                     ent.name.clone()
                 };
                 fb.draw_str_px(34, py, &short_name, if is_cur { t.on_accent } else { t.fg }, None);
 
-                if !ent.is_dir {
+                if !ent.is_dir && !is_folder {
                     let sz = if ent.size_bytes >= 1024 * 1024 {
                         format!("{:.1}M", ent.size_bytes as f64 / (1024.0 * 1024.0))
                     } else {
@@ -2166,11 +2221,14 @@ impl UiState {
                 "MODULE (PRESS {E} TO MAKE A SONG FROM IT)"
             } else if is_proj {
                 "PROJECT FILE (PRESS {E} TO LOAD)"
+            } else if is_folder {
+                "PRESS {E} TO LOOK HERE, AND IN ALL FOLDERS INSIDE"
             } else {
                 "WAV SAMPLE (→/{A}:PREVIEW  {E}:LOAD)"
             };
             fb.draw_str_px(7, 204, &self.hint(kind_lbl), if ent.is_dir { t.accent } else { t.green }, None);
-            let short: String = ent.name.chars().take(50).collect();
+            let name = if is_folder && !ent.is_dir { "FOR THE SAMPLES THAT THE SONG IS MISSING" } else { &ent.name };
+            let short: String = name.chars().take(50).collect();
             fb.draw_str_px(7, 215, &short, t.fg, None);
         }
         if self.held.shift {
@@ -2181,6 +2239,8 @@ impl UiState {
         }
         fb.draw_str_px(7, 228, &self.hint(if is_proj {
             "↑↓:MOVE  ←:UP  {E}:LOAD  {O}:BACK"
+        } else if is_folder {
+            "↑↓:MOVE  ←:UP  {E}:CHOOSE  {O}:BACK"
         } else {
             "↑↓:MOVE  ←:UP  →/{A}:PLAY  {E}:LOAD  {O}:BACK"
         }), t.dim, None);
