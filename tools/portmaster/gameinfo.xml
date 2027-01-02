@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<gameList>
+  <game>
+    <path>./DomTracker.sh</path>
+    <name>DomTracker</name>
+    <desc>A music tracker for handhelds. Write songs, chop up breaks and perform them live using only the buttons.</desc>
+    <releasedate>20270102T000000</releasedate>
+    <developer>domgalati</developer>
+    <publisher>domgalati</publisher>
+    <genre>Music</genre>
+    <image>./domtracker/screenshot.png</image>
+  </game>
+</gameList>

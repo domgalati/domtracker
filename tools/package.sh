@@ -1,7 +1,7 @@
 #!/bin/bash
 # Packs a built program for download into dist/release.
 # File names carry no version: the README links to them in whichever release is latest.
-#   tools/package.sh linux|brick path/to/domtracker
+#   tools/package.sh linux|brick|portmaster path/to/domtracker   (brick and portmaster: aarch64)
 #   tools/package.sh windows path/to/domtracker.exe path/to/SDL2.dll
 #   tools/package.sh macos path/to/domtracker path/to/SDL2.framework   (on a Mac)
 set -euo pipefail
@@ -27,6 +27,24 @@ case "$kind" in
     install -m 755 "$bin" "$app/domtracker-aarch64"
     install -m 755 "$root/tools/brick/DomTracker.sh" "$stage/DomTracker.sh"
     zip="$out/domtracker-trimui-brick.zip"
+    rm -f "$zip"
+    (cd "$stage" && zip -qr "$zip" DomTracker.sh domtracker)
+    ;;
+  portmaster)
+    # Laid out to unzip into ports/, with the metadata inside the port folder
+    install -m 755 "$bin" "$app/domtracker.aarch64"
+    cp "$root/tools/portmaster/DomTracker.sh" "$stage/DomTracker.sh"
+    cp "$root/tools/portmaster/port.json" "$root/tools/portmaster/gameinfo.xml" "$app/"
+    cp "$app/README.md" "$app/ABOUT.md"   # the main README, where its picture links still work
+    cp "$root/tools/portmaster/README.md" "$app/README.md"
+    mv "$app/LICENSE" "$app/licenses/LICENSE.domtracker.txt"
+    mv "$app/licenses/BRAIDS.txt" "$app/licenses/LICENSE.mutable-instruments.txt"
+    if [ -f "$root/tools/portmaster/screenshot.png" ]; then
+      cp "$root/tools/portmaster/screenshot.png" "$app/"
+    else
+      echo "warning: no tools/portmaster/screenshot.png; PortMaster needs one from a real device" >&2
+    fi
+    zip="$out/domtracker-portmaster.zip"
     rm -f "$zip"
     (cd "$stage" && zip -qr "$zip" DomTracker.sh domtracker)
     ;;
