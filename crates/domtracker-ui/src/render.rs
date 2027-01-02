@@ -1518,7 +1518,7 @@ impl UiState {
             (8, "THEME VIEW", format!("{} >", self.theme_id.name())),
             (9, "FONT", format!("< {} >", self.font.name())),
             (10, "RENDER VIEW", format!("{} >", self.render_cfg.mode.name())),
-            (11, "TIME STATS", format_hms(project.playtime_secs + self.sys_stats.session_secs)),
+            (11, "TIME STATS", format_hms(self.sys_stats.project_secs(project))),
             (12, "QUIT", "EXIT TRACKER".to_string()),
         ];
         for (i, (idx, lbl, val)) in util_rows.iter().enumerate() {
@@ -1627,7 +1627,7 @@ impl UiState {
                 fb.draw_str_px(
                     208,
                     112,
-                    &format_hms(project.playtime_secs + self.sys_stats.session_secs),
+                    &format_hms(self.sys_stats.project_secs(project)),
                     t.cyan,
                     None,
                 );
@@ -1874,7 +1874,7 @@ impl UiState {
         fb.draw_str_px(
             104,
             116,
-            &format_hms(project.playtime_secs + self.sys_stats.session_secs),
+            &format_hms(self.sys_stats.project_secs(project)),
             t.accent,
             None,
         );

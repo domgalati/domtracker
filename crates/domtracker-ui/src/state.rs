@@ -232,6 +232,9 @@ pub struct SystemStats {
     pub battery_pct: Option<u8>,
     pub battery_status: String,
     pub session_secs: u64,
+    /// How much of the session isn't the open song's to add: it was spent on another song, or a save
+    /// has already put it in the song's playtime.
+    pub counted_secs: u64,
     pub roller_ram_kb: usize,
     /// Share of each audio buffer's time spent making it: smoothed, and the recent peak.
     /// None until audio has started.
@@ -248,11 +251,24 @@ impl Default for SystemStats {
             battery_pct: None,
             battery_status: "AC / DESKTOP".to_string(),
             session_secs: 0,
+            counted_secs: 0,
             roller_ram_kb: 0,
             audio_load: None,
             audio_overruns: 0,
             dev: None,
         }
+    }
+}
+
+impl SystemStats {
+    /// Time spent on the open song, including what hasn't been saved yet.
+    pub fn project_secs(&self, project: &Project) -> u64 {
+        project.playtime_secs.saturating_add(self.session_secs.saturating_sub(self.counted_secs))
+    }
+
+    /// Counts the open song's time from now on. Call it once a song is opened or its time saved.
+    pub fn restart_project_time(&mut self) {
+        self.counted_secs = self.session_secs;
     }
 }
 

@@ -417,6 +417,7 @@ fn apply_ui_action(
                     loaded.samples = ui_project.samples.clone();
                 }
                 *ui_project = loaded.clone();
+                ui.sys_stats.restart_project_time();
                 hand_over(shared, loaded, take_tempo);
             }
             Err(e) => ui.set_status(format!("LOAD ERR: {e}")),
@@ -425,6 +426,7 @@ fn apply_ui_action(
             Ok(loaded) => {
                 let name = loaded.name.clone();
                 *ui_project = loaded.clone();
+                ui.sys_stats.restart_project_time();
                 hand_over(shared, loaded, take_tempo);
                 *project_path = path.clone();
                 ui.reset_history();
@@ -447,9 +449,7 @@ fn apply_ui_action(
         },
         UiAction::BundleProject => {
             let mut snapshot = ui_project.clone();
-            snapshot.playtime_secs = snapshot
-                .playtime_secs
-                .saturating_add(ui.sys_stats.session_secs);
+            snapshot.playtime_secs = ui.sys_stats.project_secs(ui_project);
             let dir_name = format!("{}_bundle", sanitize_filename(&snapshot.name));
             let bundle_dir = PathBuf::from(&dir_name);
             match bundle_project(&snapshot, &bundle_dir) {
@@ -459,6 +459,7 @@ fn apply_ui_action(
         }
         UiAction::NewBlankProject => {
             *ui_project = Project::default();
+            ui.sys_stats.restart_project_time();
             let fresh = ui_project.clone();
             {
                 let mut g = shared.lock().unwrap();
@@ -499,15 +500,14 @@ fn apply_ui_action(
             let fname = format!("{}.dtr", sanitize_filename(&ui_project.name));
             let target = PathBuf::from(&fname);
             let mut snapshot = ui_project.clone();
-            snapshot.playtime_secs = snapshot
-                .playtime_secs
-                .saturating_add(ui.sys_stats.session_secs);
+            snapshot.playtime_secs = ui.sys_stats.project_secs(ui_project);
             // Disk write happens completely outside the audio mutex!
             if let Err(e) = save_project(&snapshot, &target) {
                 ui.set_status(format!("SAVE ERR: {e}"));
             } else {
                 *project_path = target;
                 ui_project.playtime_secs = snapshot.playtime_secs;
+                ui.sys_stats.restart_project_time();
                 let mut g = shared.lock().unwrap();
                 g.project.playtime_secs = snapshot.playtime_secs;
                 ui.dirty = false;
@@ -523,6 +523,7 @@ fn apply_ui_action(
             Ok(loaded) => {
                 let name = loaded.name.clone();
                 *ui_project = loaded.clone();
+                ui.sys_stats.restart_project_time();
                 hand_over(shared, loaded, take_tempo);
                 ui.reset_history();
                 *project_path = PathBuf::new(); // unknown origin, so saving over a file asks first
@@ -537,6 +538,7 @@ fn apply_ui_action(
         },
         UiAction::ResetDemo => {
             *ui_project = demo_song();
+            ui.sys_stats.restart_project_time();
             hand_over(shared, ui_project.clone(), take_tempo);
         }
         UiAction::Quit => {
@@ -1665,5 +1667,37 @@ mod tests {
         assert!(matches!(map_controller_button(swap_ab(CTRL_B)), Some(Button::Edit)));
         assert!(matches!(map_controller_button(swap_ab(CTRL_A)), Some(Button::Opt)));
         assert_eq!(swap_ab(CTRL_START), CTRL_START);
+    }
+
+    #[test]
+    fn saving_counts_project_time_once() {
+        let mut project = Project { name: "PLAYTIMETEST".into(), playtime_secs: 100, ..Project::default() };
+        let file = PathBuf::from(format!("{}.dtr", sanitize_filename(&project.name)));
+        let shared = Mutex::new(SharedState {
+            project: project.clone(),
+            engine: AudioEngine::new(SAMPLE_RATE),
+            last_buffer: (Instant::now(), 0),
+            device_delay: Duration::ZERO,
+        });
+        let (mut path, mut ui, mut export, mut running) = (file.clone(), UiState::default(), None, true);
+        let mut run = |ui: &mut UiState, project: &mut Project, action| {
+            apply_ui_action(action, project, &shared, &mut path, ui, &mut export, &mut running)
+        };
+
+        let mut saved = Vec::new();
+        for session_secs in [60, 60, 70] {
+            ui.sys_stats.session_secs = session_secs;
+            run(&mut ui, &mut project, UiAction::SaveProject);
+            let on_disk = load_project(&file).map(|p| p.playtime_secs).ok();
+            saved.push((on_disk, ui.sys_stats.project_secs(&project)));
+        }
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(saved, [(Some(160), 160), (Some(160), 160), (Some(170), 170)]);
+
+        // Another song starts from its own time
+        run(&mut ui, &mut project, UiAction::NewBlankProject);
+        assert_eq!(ui.sys_stats.project_secs(&project), 0);
+        ui.sys_stats.session_secs = 75;
+        assert_eq!(ui.sys_stats.project_secs(&project), 5);
     }
 }
