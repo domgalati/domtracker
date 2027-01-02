@@ -62,6 +62,9 @@ impl UiState {
         if kind == InstrumentKind::Sampler && inst.sample_slot.is_none() && inst.sample_path.is_none() && !project.samples.is_empty() {
             inst.sample_slot = Some(0);
             inst.sample_name = project.samples[0].name.clone();
+            // Without its file the sample would be lost when the song is saved
+            let path = project.instruments.iter().filter(|i| i.sample_slot == Some(0)).find_map(|i| i.sample_path.clone());
+            project.instruments[self.inst_id as usize].sample_path = path;
         }
         self.set_status(format!("TYPE {}", kind.name()));
     }
@@ -147,5 +150,15 @@ mod tests {
             ui.set_button(b, true, &mut p);
         }
         assert_eq!(p.instruments[0].kind, was, "undone");
+    }
+
+    #[test]
+    fn a_new_sampler_borrows_the_first_sample_and_its_file() {
+        let mut p = domtracker_core::io::create_demo_project(44100);
+        p.instruments[3].sample_path = Some("a.wav".into());
+        let mut ui = UiState { screen: Screen::Instrument, inst_id: 9, ..Default::default() };
+        ui.kind_picker = Some(InstrumentKind::Sampler);
+        ui.commit_kind_picker(&mut p);
+        assert_eq!((p.instruments[9].sample_slot, p.instruments[9].sample_path.as_deref()), (Some(0), Some("a.wav")));
     }
 }

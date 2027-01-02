@@ -11,6 +11,7 @@ use domtracker_core::model::{
     Instrument, InstrumentKind, Jump, Project, CHAIN_STEPS, EMPTY_U8, INSTRUMENT_COUNT, NOTE_OFF, PHRASE_STEPS, PhraseRow,
     TABLE_STEPS, TRACK_COUNT,
 };
+use domtracker_core::patch::{Patch, INSTRUMENT_EXT};
 use domtracker_core::perform::{Bend, LiveFx, Quantize};
 use domtracker_core::relink::SampleSearch;
 use domtracker_core::fx::OscParam;
@@ -20,6 +21,7 @@ use domtracker_dsp::choices::{self, Control};
 use mutable_sys::plaits::speech_bank;
 
 use crate::edit::{Clipboard, Confirm, History, Selection};
+use crate::files::FILE_ROWS;
 use crate::font::FontId;
 use crate::framebuffer::{Color, Theme, ThemeId};
 use crate::game::{Game, HAMMER_MS, HAMMER_TAPS};
@@ -102,6 +104,8 @@ pub enum InstPage {
     #[default]
     Main,
     Mod(usize),
+    /// The instrument's name, and loading and saving it
+    File(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -296,6 +300,8 @@ pub enum UiAction {
     Audition { track: usize, instrument: u8, note: u8, jump: Option<Jump> },
     PreviewWav { path: PathBuf },
     LoadWav { instrument: u8, path: PathBuf },
+    /// Write an instrument to a file of its own, over any that's there.
+    SaveInstrument { instrument: u8, path: PathBuf },
     StopPreview,
     /// Bend the tracks in `mask`, or with no `bend` send them home. `start` is when a pad that was
     /// just pressed comes in; without it, this changes or ends what was pressed before.
@@ -407,6 +413,12 @@ pub struct UiState {
     pub history: History,
     pub selection: Option<Selection>,
     pub clipboard: Clipboard,
+    /// A copied instrument, kept apart from copied blocks
+    pub inst_clip: Option<Box<Patch>>,
+    /// Where instruments are saved
+    pub instruments_dir: PathBuf,
+    /// Set while the name editor is open on an instrument, with what to do after
+    pub naming_inst: Option<UiAction>,
     /// Opt went down on a block, and copies it when let go
     pub block_copy: bool,
     pub confirm: Option<Confirm>,
@@ -462,6 +474,7 @@ pub enum BrowserMode {
     Project,
     /// Chooses where to look for missing samples.
     Folder,
+    Instrument,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -530,6 +543,7 @@ impl SampleBrowserState {
                             BrowserMode::Wav => has("wav"),
                             BrowserMode::Project => has("dtr") || is_module_name(&name),
                             BrowserMode::Folder => false,
+                            BrowserMode::Instrument => has(INSTRUMENT_EXT),
                         };
                         if matches {
                             files.push(BrowserEntry {
@@ -641,6 +655,9 @@ impl Default for UiState {
             selection: None,
             block_copy: false,
             clipboard: Clipboard::default(),
+            inst_clip: None,
+            instruments_dir: crate::files::INSTRUMENTS_DIR.into(),
+            naming_inst: None,
             confirm: None,
             waiting: VecDeque::new(),
             search: None,
@@ -831,6 +848,7 @@ impl UiState {
             || self.fx_picker.open
             || self.kind_picker.is_some()
             || self.shape_picker.is_some()
+            || self.naming_inst.is_some()
             || (self.screen == Screen::Project && self.project_sub != ProjectSubView::Main);
         if down && btn == Button::Edit && self.held.alt && !modal {
             self.undo(project, self.held.shift);
@@ -1134,31 +1152,37 @@ impl UiState {
         *ch = (*ch as i32 + delta).clamp(0, 255) as u8;
     }
 
+    /// Whether a press accepts the name being edited or cancels it. `None` if it does neither.
+    pub(crate) fn name_editor_press(&mut self, btn: Button) -> Option<bool> {
+        match btn {
+            Button::Up => self.name_editor.step_char(1),
+            Button::Down => self.name_editor.step_char(-1),
+            Button::Right => self.name_editor.move_cursor(1),
+            Button::Left => self.name_editor.move_cursor(-1),
+            Button::Edit => return Some(true),
+            Button::Opt if !self.held.shift => return Some(false),
+            Button::Opt | Button::Alt => self.name_editor.backspace(),
+            _ => {}
+        }
+        None
+    }
+
     fn handle_project_subview(&mut self, btn: Button, project: &mut Project) -> UiAction {
         match self.project_sub {
             ProjectSubView::Main => UiAction::None,
             ProjectSubView::NameEdit => {
-                match btn {
-                    Button::Up => self.name_editor.step_char(1),
-                    Button::Down => self.name_editor.step_char(-1),
-                    Button::Right => self.name_editor.move_cursor(1),
-                    Button::Left => self.name_editor.move_cursor(-1),
-                    Button::Edit => {
+                match self.name_editor_press(btn) {
+                    Some(true) => {
                         let new_name = self.name_editor.as_string();
                         project.name = new_name.clone();
                         self.project_sub = ProjectSubView::Main;
                         self.set_status(format!("RENAMED SONG -> {new_name}"));
                     }
-                    Button::Opt => {
-                        if self.held.shift {
-                            self.name_editor.backspace();
-                        } else {
-                            self.project_sub = ProjectSubView::Main;
-                            self.set_status("RENAME CANCELLED");
-                        }
+                    Some(false) => {
+                        self.project_sub = ProjectSubView::Main;
+                        self.set_status("RENAME CANCELLED");
                     }
-                    Button::Alt => self.name_editor.backspace(),
-                    _ => {}
+                    None => {}
                 }
                 UiAction::None
             }
@@ -1335,6 +1359,7 @@ impl UiState {
                                     return self.guard_unsaved("LOAD SONG", action);
                                 }
                                 BrowserMode::Folder => self.start_search(project, &ent.path),
+                                BrowserMode::Instrument => return self.load_instrument_file(project, &ent.path),
                             }
                         }
                     }
@@ -1401,6 +1426,10 @@ impl UiState {
         }
         if self.shape_picker.is_some() {
             return self.shape_picker_press(project, btn);
+        }
+
+        if self.naming_inst.is_some() {
+            return self.naming_press(btn, project);
         }
 
         if self.selection.is_some() && self.selection_press(btn, project) {
@@ -1506,13 +1535,17 @@ impl UiState {
                     return UiAction::None;
                 }
                 Button::Edit => {
-                    // Clone chain or phrase into next empty slot, or start a new one on an empty cell
+                    // Clone chain, phrase or instrument into next empty slot, or start a new one on an empty cell
                     return self.clone_under_cursor(project);
                 }
                 Button::Opt if self.screen == Screen::Mixer && self.mixer_col < TRACK_COUNT => {
                     let t = self.mixer_col;
                     project.mixer.track_solo[t] = !project.mixer.track_solo[t];
                     self.set_status(format!("TRACK {} SOLO {}", t + 1, project.mixer.track_solo[t]));
+                    return UiAction::None;
+                }
+                Button::Opt if !self.held.edit && self.screen == Screen::Instrument => {
+                    self.copy_instrument(project);
                     return UiAction::None;
                 }
                 Button::Opt if !self.held.edit => {
@@ -1608,6 +1641,7 @@ impl UiState {
         match self.inst_page {
             InstPage::Osc(_) if inst.kind != InstrumentKind::Analog => InstPage::Main,
             InstPage::Loop(_) if inst.kind != InstrumentKind::Sampler => InstPage::Main,
+            InstPage::Mod(_) if inst.kind == InstrumentKind::None => InstPage::Main,
             page => page,
         }
     }
@@ -1628,10 +1662,7 @@ impl UiState {
 
     /// On the TABLE row of an instrument that has no table yet.
     pub(crate) fn on_empty_table_row(&self, project: &Project) -> bool {
-        let inst = &project.instruments[self.inst_id as usize];
-        self.page(inst) == InstPage::Main
-            && self.inst_row == Self::inst_table_row(inst.kind)
-            && inst.default_table == EMPTY_U8
+        self.on_table_row(project) && project.instruments[self.inst_id as usize].default_table == EMPTY_U8
     }
 
     fn move_cursor(&mut self, dx: i32, dy: i32, project: &Project) {
@@ -1680,7 +1711,7 @@ impl UiState {
                     }
                     InstPage::Loop(r) => self.inst_page = InstPage::Loop(moved(r, LOOP_ROWS - 1)),
                     InstPage::Main if dy > 0 && self.inst_row >= max_row => {
-                        self.inst_page = InstPage::Mod(0);
+                        self.inst_page = Self::next_inst_page(inst.kind, InstPage::Main, 1).unwrap_or_default();
                     }
                     InstPage::Main
                         if dy < 0 && self.inst_row == 0 && inst.kind == InstrumentKind::Analog =>
@@ -1698,7 +1729,13 @@ impl UiState {
                     InstPage::Mod(0) if dy < 0 => {
                         (self.inst_page, self.inst_row) = (InstPage::Main, max_row);
                     }
+                    InstPage::Mod(r) if dy > 0 && r + 1 >= MOD_ROWS => self.inst_page = InstPage::File(0),
                     InstPage::Mod(r) => self.inst_page = InstPage::Mod(moved(r, MOD_ROWS - 1)),
+                    InstPage::File(0) if dy < 0 && inst.kind == InstrumentKind::None => {
+                        (self.inst_page, self.inst_row) = (InstPage::Main, max_row);
+                    }
+                    InstPage::File(0) if dy < 0 => self.inst_page = InstPage::Mod(MOD_ROWS - 1),
+                    InstPage::File(r) => self.inst_page = InstPage::File(moved(r, FILE_ROWS - 1)),
                 }
             }
             Screen::Table => {
@@ -1822,6 +1859,9 @@ impl UiState {
             }
             Screen::Instrument => {
                 let inst = &project.instruments[self.inst_id as usize];
+                if let InstPage::File(at) = self.page(inst) {
+                    return self.file_tap(project, at);
+                }
                 if self.page(inst) == InstPage::Main && self.inst_row == Self::inst_table_row(inst.kind) {
                     let inst = &mut project.instruments[self.inst_id as usize];
                     if inst.default_table == EMPTY_U8 {
@@ -1983,7 +2023,9 @@ impl UiState {
                     *v = (*v as i32 + step).clamp(0, 255) as u8;
                 };
                 let shared = Self::inst_shared_row(inst.kind);
-                if let InstPage::Mod(at) = page {
+                if let InstPage::File(_) = page {
+                    return UiAction::None;
+                } else if let InstPage::Mod(at) = page {
                     Self::mod_adjust(inst, at, sign, step);
                 } else if let InstPage::Osc(at) = page {
                     Self::osc_adjust(inst, at, sign, coarse);
@@ -2210,7 +2252,7 @@ impl UiState {
                     Self::osc_clear(inst, at);
                 } else if let InstPage::Loop(at) = page {
                     Self::loop_clear(inst, at);
-                } else if self.inst_row == Self::inst_table_row(inst.kind) {
+                } else if page == InstPage::Main && self.inst_row == Self::inst_table_row(inst.kind) {
                     inst.default_table = EMPTY_U8;
                 }
             }
@@ -2263,6 +2305,8 @@ impl UiState {
                     self.set_status(format!("TABLE {new:02X} - {{S}}+→:OPEN"));
                 }
             }
+            Screen::Instrument if self.on_table_row(project) => self.clone_table(project),
+            Screen::Instrument => self.clone_instrument(project),
             _ => {}
         }
         UiAction::None

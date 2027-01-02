@@ -9,6 +9,7 @@ New here? Start with the [README](../README.md), which covers what DomTracker is
 | Swing a track | [Grooves: swing and shuffle](#grooves-swing-and-shuffle) |
 | Chop up a drum break | [Chop up a drum break](#chop-up-a-drum-break) |
 | Make a pad or a bass | [ANALOG: pads and basses](#analog-pads-and-basses) |
+| Use a sound again, here or in another song | [Cloning, copying and saving instruments](#cloning-copying-and-saving-instruments) |
 | Look up an effect | [Effects](#effects) |
 | Jam with parts of a song | [LIVE mode: launch chains like clips](#live-mode-launch-chains-like-clips) |
 | Move a song to another device | [Bundling a song with its samples](#bundling-a-song-with-its-samples) |
@@ -40,6 +41,7 @@ New here? Start with the [README](../README.md), which covers what DomTracker is
   * [Playing slices and offsets](#playing-slices-and-offsets)
   * [LAB: find offsets and slice samples](#lab-find-offsets-and-slice-samples)
   * [How each slice plays](#how-each-slice-plays)
+  * [Cloning, copying and saving instruments](#cloning-copying-and-saving-instruments)
 * **[Playing live](#playing-live)**
   * [LIVE mode: launch chains like clips](#live-mode-launch-chains-like-clips)
   * [PERFORM: independent playheads and live effects](#perform-independent-playheads-and-live-effects)
@@ -138,9 +140,9 @@ These work nearly everywhere:
 | **`Edit + Up/Down`** | Change it by 16 (`10` in hexadecimal), or a note by an octave |
 | **`Opt + Edit`** | Clear the cell. An empty note gets a note-off instead, and an empty effect gets `FXO 00` |
 | **`Audition + Edit`** (`Ctrl+Z`) | Undo. Add `Shift` to redo |
-| **`Shift + Opt`** | Start [selecting a block](#working-with-blocks) |
+| **`Shift + Opt`** | Start [selecting a block](#working-with-blocks), or copy the instrument on `INST` |
 | **`Audition + Opt`** | Paste |
-| **`Shift + Edit`** | On an empty cell on `SONG` or `CHAIN`, or an instrument's empty `TABLE`, put in an unused number, to start something new. On a chain or phrase, copy it into an unused one, and use that instead |
+| **`Shift + Edit`** | On an empty cell on `SONG` or `CHAIN`, or an instrument's empty `TABLE`, put in an unused number, to start something new. On a chain or phrase, or a filled-in `TABLE`, copy it into an unused one, and use that instead. Anywhere else on `INST`, [copy the instrument](#cloning-copying-and-saving-instruments) |
 | **`Play`** | Play the song, or stop. On `PHRASE`, loop the phrase instead |
 | **`Shift + Play`** | Loop the phrase, or on `CHAIN`, just that chain. On `PHRASE`, play the song |
 
@@ -273,7 +275,7 @@ Every kind of instrument has these:
 | `CUTOFF`, `RES` | Where the filter works, and how much it rings there |
 | `VOLUME`, `PAN` | Level and stereo position. `80` is the centre |
 | `CHORUS`, `DELAY`, `REVERB` | How much goes to the shared effects on `MIXER` |
-| `TABLE` | The table its notes run, if any. `Edit` repeats the last one you used, `Shift + Edit` picks an unused one, and `Opt + Edit` removes it |
+| `TABLE` | The table its notes run, if any. `Edit` repeats the last one you used, `Shift + Edit` picks an unused one, or copies the one that's there into an unused one, and `Opt + Edit` removes it |
 
 The synths also have a sound to choose (`SHAPE`, `MODEL`, `OSCS` or `CHANNEL`), two controls or more for shaping it, and `TRANSPOS`, which shifts the instrument by up to 48 semitones either way.
 
@@ -298,7 +300,7 @@ When you audition a sound with `SUSTAIN`, it lasts for as long as you hold the b
   <img src="images/mod.png" alt="The MOD page: an envelope and a sine LFO, both moving the cutoff">
 </p>
 
-Every instrument has two modulators, on a second page of `INST`. Press `Down` past `TABLE`, or `Opt + Down`, to open it, and `Opt + Up` to go back.
+Every instrument has two modulators, on a page of `INST` below the main one. Press `Down` past `TABLE`, or `Opt + Down`, to open it, and `Opt + Up` to go back.
 
 | Rows | What they do |
 | --- | --- |
@@ -516,6 +518,31 @@ When a slice plays on into the next, its volume and pitch carry on too, until an
 
 The small waveform on `PHRASE` has the same markers. The current row's is brighter and moves as you change its value.
 
+### Cloning, copying and saving instruments
+<p align="center">
+  <img src="images/file.png" alt="The FILE page of an instrument, with NAME, LOAD and SAVE on the left and the buttons for cloning, copying and pasting on the right">
+</p>
+
+These work on every page of `INST`:
+
+* **`Shift + Edit`**: Clone the instrument into an unused slot, and go to it. A slot is unused if it's empty and no phrase plays it. On the `TABLE` row, this [works on the table](#shaping-the-sound) instead.
+* **`Shift + Opt`**: Copy the instrument.
+* **`Audition + Opt`**: Paste it over the instrument you're on. It also works after opening another song.
+
+A clone or a pasted copy has its own settings, but **it runs the same table as the original**, so changing that table changes both. To give it one of its own, press `Shift + Edit` on its `TABLE` row. Pasted into another song, it gets its own table.
+
+To keep an instrument for other songs, go to the `FILE` page, below `MOD`. Press `Down` past the last modulator, or `Opt + Down`. An empty slot has no `MOD` page, so `FILE` comes straight after the main one.
+
+| Row | What it does |
+| --- | --- |
+| `NAME` | Renames the instrument, in the same way as `NAME` on `PROJECT` |
+| `LOAD` | Opens the browser, to choose an instrument to put in this slot. It replaces what's there, and one undo brings that back |
+| `SAVE` | Saves the instrument to a file named after it, such as `BASS.dti`, in an `instruments` folder beside your songs. It asks before replacing a file |
+
+* **Its table is saved with it.** Loading puts that in an unused table, so nothing else in the song changes.
+* **A sampler's WAV isn't copied.** The file remembers where it is, as songs do. If the WAV is in the folder DomTracker runs from, such as in `samples`, you can move or copy that whole folder to another device and it's still found. If a WAV has gone missing, the rest of the instrument loads, and a message names the WAV.
+* Songs keep their own copy of an instrument's settings. Saving over an instrument file, or deleting it, doesn't change any song.
+
 ## Playing live
 
 ### LIVE mode: launch chains like clips
@@ -706,7 +733,7 @@ Songs, bundles and exports are saved in the folder DomTracker runs from. On the 
 * Unsaved work is autosaved every 20 seconds, beside your songs. If DomTracker closes before you save, it offers that work the next time you open it. If you say no, it's kept as `autosave-backup.dtr`, which you can open with `LOAD` until another one replaces it.
 
 ### Bundling a song with its samples
-**A song remembers where its WAV files are, but doesn't contain them.** If you move or delete a sample, or copy only the `.dtr` to another device, that instrument will be silent until you [find it again](#finding-missing-samples).
+**A song remembers where its WAV files are, but doesn't contain them.** If you move or delete a sample, or copy only the `.dtr` to another device, that instrument will be silent until you [find it again](#finding-missing-samples). [Instrument files](#cloning-copying-and-saving-instruments) are the same.
 
 `BUNDLE` makes a folder called `SONGNAME_bundle` with the song and a copy of every sample it uses. Move that whole folder to back the song up, share it, or take it from your PC to your handheld.
 

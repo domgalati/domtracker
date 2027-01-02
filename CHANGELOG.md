@@ -12,11 +12,17 @@
 - PERFORM has 13 more effects: `STUTTER`, `PITCH RPT`, `STRETCH`, `SILK`, `DRIVE`, `WOBBLE`, `RESONATE`, `RING MOD`, `DETUNE`, `PITCH`, `JET`, `PAN CHOP` and `SKIP`. `LP SWEEP` is now `FILTER`, which sweeps a highpass filter too. Effects now stack on a track, except those that replay what it just played.
 - PERFORM has `QUANTIZE`, which makes pads wait for the next 1/8, 1/4 or 1/2 note, or the next bar, before they start. Hold `Shift` and tap `Audition` to change it. A pad blinks while it waits. Letting go still ends a move on the next step.
 - PERFORM has six empty banks, `USER 1` to `USER 6`, for laying out your own pads. Hold an empty pad and choose its move with the D-pad. Each pad has its own settings, so a bank can have the same effect at four different rates. To change a pad, hold `Shift` and press it, then tap `Audition`. They're kept for every song.
+- Export a whole song: `LENGTH` in `RENDER VIEW` now starts at `WHOLE SONG`. It finds where the song ends, counting tempo changes, grooves and `HOP`, and lets echoes and reverb ring out. You can still choose 1 to 64 bars.
+- `INST` has a `FILE` page below `MOD`, to name an instrument, save it to a file, and load it into any song. Its table goes with it.
+- Opening a song tells you which samples are missing. Choose a folder, and DomTracker searches it and everything inside, then fills in all it finds. Samples beside the song are found by themselves. To look again later, press `Edit` on `SAMPLE` on `INST`. `BUNDLE` says which samples it couldn't include.
+- Songs made with a newer version of DomTracker say so when you open them. Saving one asks first, and can make a copy instead.
 
 ### Removed
 - `WAVSYNTH` is gone, as `ANALOG` makes the same plain waves: turn two oscillators down to `00` for just one, or set three `SAW`s a few cents apart for a supersaw. Its `RING` and `FOLD` waves, and the control that slowed its noise down, went with it.
 
 ### Controls
+- `Shift + Edit` on `INST` clones the instrument into an unused slot. On a filled-in `TABLE` row, it clones the table instead.
+- `Shift + Opt` on `INST` copies the instrument, and `Audition + Opt` pastes it over another, also in another song.
 - PERFORM is played on four pads: `A`, `B`, `X` and `Y`, or `Z`, `X`, `C` and `V` on a keyboard. Hold one to play it, or several to stack them, and shape the last one with the D-pad: most effects have two settings. With nothing held, the D-pad picks the track and the bank. Hold `Shift` as you press a pad to change its settings without playing it. `Audition` latches what you're holding, and tapping the pad ends it. `Audition` with the D-pad groups every track, regroups, mutes or solos. Each track shows everything playing on it.
 - Hold `Edit` on `SHAPE`, `MODEL` or `CHANNEL` on `INST` to choose from a menu. It puts the 61 `MACROSYN` models in ten groups. For each shape it shows the synthesis method, the range of each control, and a waveform, spectrum and level measured at `C-3` with the instrument's settings. `Opt` cancels. The D-pad now moves around the menu, rather than stepping by 1 or 8.
 - The box on the right of `INST` names what `TIMBRE`, `COLOR` and `HARMONIC` do to the current model. It also shows all four controls of `RINGS`, the FM depths of `ANALOG`, and the controls of each `CHIPTUNE` channel. `CUTOFF` no longer takes up room there.
@@ -30,6 +36,11 @@
 - While you hold `Audition` on `PERFORM`, the bottom row shows that pressing a pad latches it, and with `Shift` it shows that `Play` loops the phrase. The help for choosing a `MACROSYN` model no longer runs off the screen on a keyboard.
 
 ### Fixed
+- Cancelling an export no longer leaves some of the stems behind, and earlier files are only replaced once the new ones are done.
+- Exporting an empty or fully muted song tells you so instead of making a silent file.
+- A new sampler that started with the song's first sample no longer loses it when the song is saved and opened again.
+- Files that aren't DomTracker songs are refused, and the song you had open stays open.
+- WAV files in a format DomTracker can't read give an error instead of loading as silence.
 - Effects on PERFORM start the moment you press the pad, not on the next step. Press `LOOP`, `STUTTER` or `PITCH RPT` just before a hit or as it sounds, and they repeat that hit, in time. They used to miss it, because the sequencer runs slightly ahead of what you hear. If your sound takes longer to come out, set `DOMTRACKER_AUDIO_DELAY`.
 - Buttons respond sooner: they are checked every few milliseconds instead of once a frame.
 - `STRETCH` and `SILK` no longer click, on PERFORM or as `AKA` and `SLK` in phrases. Each piece of sound now fades into the next.

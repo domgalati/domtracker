@@ -442,7 +442,9 @@ impl UiState {
         // Once there is something to paste, that matters more than how to select a block, which
         // holding Shift still shows
         let block = if self.can_paste(project) { "{A}+{O}:PASTE" } else { "{S}+{O}:BLOCK" };
+        const NAME_HELP: &str = "↑↓:CHAR  ←→:POS  {A}:DEL  {E}:OK  {O}:BACK";
         match self.screen {
+            _ if self.naming_inst.is_some() => NAME_HELP.to_string(),
             Screen::Phrase => {
                 if matches!(self.phrase_col, 3 | 5 | 7) {
                     return format!("HOLD {{E}}:EFFECT  {{O}}+↑↓:PHRASE  {block}");
@@ -458,6 +460,7 @@ impl UiState {
                     InstPage::Mod(at) => return Self::mod_help(at).to_string(),
                     InstPage::Osc(_) => return Self::OSC_HELP.to_string(),
                     InstPage::Loop(at) => return Self::loop_help(at).to_string(),
+                    InstPage::File(at) => return Self::file_help(at).to_string(),
                     InstPage::Main => {}
                 }
                 if self.inst_row == 0 {
@@ -475,7 +478,7 @@ impl UiState {
                 if inst.kind == InstrumentKind::Sampler && self.inst_row == 1 {
                     return "{E}:BROWSE .WAV SAMPLES  {A}:AUDITION".to_string();
                 }
-                "←→:INST  {O}+←→:+-16  {E}+{D}:EDIT".to_string()
+                "←→:INST  {O}+←→:+-16  {E}+{D}:EDIT  {S}+{E}:CLONE".to_string()
             }
             Screen::Perform => self.perform.idle_help().to_string(),
             Screen::Mixer if self.mixer_col >= TRACK_COUNT => "↑↓:MOVE  ←:TRACKS  {E}+{D}:CHANGE".to_string(),
@@ -492,7 +495,7 @@ impl UiState {
             Screen::Song => format!("{{E}}+{{D}}:EDIT  {block}  {{M}}+←:LIVE MODE"),
             Screen::Project => match self.project_sub {
                 ProjectSubView::Main => "{E}+{D}:EDIT  {E}:OPEN/RUN  HOLD {M}:MAP",
-                ProjectSubView::NameEdit => "↑↓:CHAR  ←→:POS  {A}:DEL  {E}:OK  {O}:BACK",
+                ProjectSubView::NameEdit => NAME_HELP,
                 ProjectSubView::ThemeView => "↑↓:COLOR  ←→:R/G/B  {E}+{D}:TUNE  {O}:BACK",
                 ProjectSubView::RenderView => "{E}+←→:CHANGE  {E} ON START:EXPORT  {O}:BACK",
                 ProjectSubView::TimeStats => "{O}:BACK",
@@ -553,23 +556,25 @@ impl UiState {
     /// ones next to it.
     pub(crate) fn draw_inst_title(&self, fb: &mut Framebuffer, inst: &Instrument, t: &Theme) {
         const GAP: usize = 4;
-        let pages: &[&str] = match inst.kind {
-            InstrumentKind::Sampler => &["LOOP", "MAIN", "MOD"],
-            InstrumentKind::Analog => &["OSCS", "MAIN", "MOD"],
-            _ => &["MAIN", "MOD"],
+        let title = |page: InstPage| match page {
+            InstPage::Loop(_) => "LOOP",
+            InstPage::Osc(_) => "OSCS",
+            InstPage::Main => "MAIN",
+            InstPage::Mod(_) => "MOD",
+            InstPage::File(_) => "FILE",
         };
-        let open = match self.page(inst) {
-            InstPage::Loop(_) | InstPage::Osc(_) => 0,
-            InstPage::Main => pages.len() - 2,
-            InstPage::Mod(_) => pages.len() - 1,
-        };
+        let pages: Vec<&str> = Self::inst_pages(inst.kind).iter().map(|&p| title(p)).collect();
+        let now = title(self.page(inst));
+        let open = pages.iter().position(|&p| p == now).unwrap_or(0);
         // Each page has a space before it for its arrow
         let width = pages.iter().map(|p| (p.len() + 1) * 6 + GAP).sum::<usize>() - GAP;
         let mut x = 190 - width;
-        let name: String = inst.name.chars().take((x - 38) / 6).collect();
-        fb.draw_str_px(8, 26, &format!("I{:02X}  {name}", self.inst_id), t.dim, None);
+        // The header has the slot's number already, so that only fills in for a name
+        let name: String = inst.name.chars().take((x - 8) / 6).collect();
+        let name = if name.trim().is_empty() { format!("I{:02X}", self.inst_id) } else { name };
+        fb.draw_str_px(8, 26, &name, t.dim, None);
         // The instrument picker would half cover them
-        let pages = if self.kind_picker.is_some() { &[] } else { pages };
+        let pages = if self.kind_picker.is_some() { Vec::new() } else { pages };
         for (i, page) in pages.iter().enumerate() {
             if i + 1 == open {
                 fb.draw_str_px(x, 26, "↑", t.accent, None);
@@ -1057,6 +1062,7 @@ impl UiState {
             InstPage::Mod(at) => return self.render_mods(fb, project, at, t),
             InstPage::Osc(at) => return self.render_oscs(fb, project, at, t),
             InstPage::Loop(at) => return self.render_loop(fb, project, at, t),
+            InstPage::File(at) => return self.render_files(fb, project, at, t),
             InstPage::Main => {}
         }
         let mut rows: Vec<(&str, String)> = Vec::with_capacity(20);
@@ -1278,6 +1284,8 @@ impl UiState {
                 fb.fill_rect(205, 41, 102, 1, t.border);
                 fb.draw_str_px(205, 50, &self.hint("HOLD {E} ON TYPE"), t.dim, None);
                 fb.draw_str_px(205, 60, "TO CHOOSE ONE", t.dim, None);
+                fb.draw_str_px(205, 80, &self.hint("{O}+↓:FILE"), t.dim, None);
+                fb.draw_str_px(205, 90, "TO LOAD ONE", t.dim, None);
             }
         }
     }
@@ -1496,7 +1504,7 @@ impl UiState {
     fn render_project(&self, fb: &mut Framebuffer, project: &Project, t: &Theme) {
         match self.project_sub {
             ProjectSubView::Main => self.render_project_main(fb, project, t),
-            ProjectSubView::NameEdit => self.render_project_name_edit(fb, t),
+            ProjectSubView::NameEdit => self.render_name_edit(fb, "RENAME SONG", t),
             ProjectSubView::ThemeView => self.render_theme_view(fb, t),
             ProjectSubView::RenderView => self.render_render_view(fb, project, t),
             ProjectSubView::TimeStats => self.render_time_stats(fb, project, t),
@@ -1696,9 +1704,9 @@ impl UiState {
         }
     }
 
-    fn render_project_name_edit(&self, fb: &mut Framebuffer, t: &Theme) {
+    pub(crate) fn render_name_edit(&self, fb: &mut Framebuffer, title: &str, t: &Theme) {
         self.draw_split_pane(fb, 20, 44, 280, 128, t);
-        fb.draw_str_px(30, 52, "RENAME SONG", t.accent, None);
+        fb.draw_str_px(30, 52, title, t.accent, None);
         fb.fill_rect(30, 62, 260, 1, t.border);
 
         // Large spaced character slots
@@ -2099,12 +2107,13 @@ impl UiState {
 
         let is_proj = self.sample_browser.mode == BrowserMode::Project;
         let is_folder = self.sample_browser.mode == BrowserMode::Folder;
+        let is_inst = self.sample_browser.mode == BrowserMode::Instrument;
         fb.fill_rect(0, 0, FB_W, 19, t.panel);
         fb.fill_rect(0, 19, FB_W, 1, t.border);
         fb.draw_str_px(
             7,
             6,
-            if is_proj { "PROJECTS" } else if is_folder { "FOLDERS" } else { "SAMPLES" },
+            if is_proj { "PROJECTS" } else if is_folder { "FOLDERS" } else if is_inst { "INSTS" } else { "SAMPLES" },
             t.on_accent,
             Some(t.accent),
         );
@@ -2157,6 +2166,8 @@ impl UiState {
                     "DTR"
                 } else if is_folder {
                     "GO "
+                } else if is_inst {
+                    "DTI"
                 } else {
                     "WAV"
                 };
@@ -2191,6 +2202,8 @@ impl UiState {
             if !has_wav {
                 let empty_msg = if is_proj {
                     "NO .DTR OR .MOD SONGS HERE - ENTER A DIR"
+                } else if is_inst {
+                    "NO .DTI INSTRUMENTS HERE - ENTER A DIR"
                 } else {
                     "NO .WAV FILES HERE - ENTER A DIR"
                 };
@@ -2223,6 +2236,8 @@ impl UiState {
                 "PROJECT FILE (PRESS {E} TO LOAD)"
             } else if is_folder {
                 "PRESS {E} TO LOOK HERE, AND IN ALL FOLDERS INSIDE"
+            } else if is_inst {
+                "INSTRUMENT (PRESS {E} TO LOAD)"
             } else {
                 "WAV SAMPLE (→/{A}:PREVIEW  {E}:LOAD)"
             };
@@ -2237,7 +2252,7 @@ impl UiState {
             fb.draw_str_px(x, 228, "↑↓:JUMP 8 FILES", t.fg, None);
             return;
         }
-        fb.draw_str_px(7, 228, &self.hint(if is_proj {
+        fb.draw_str_px(7, 228, &self.hint(if is_proj || is_inst {
             "↑↓:MOVE  ←:UP  {E}:LOAD  {O}:BACK"
         } else if is_folder {
             "↑↓:MOVE  ←:UP  {E}:CHOOSE  {O}:BACK"

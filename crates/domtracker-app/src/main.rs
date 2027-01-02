@@ -25,6 +25,7 @@ use domtracker_core::io::{
     bundle_project, create_demo_project, load_wav, save_project, write_wav_stereo_i16, LoadReport,
 };
 use domtracker_core::model::{BeatSyncMode, InstrumentKind, Jump, ModDest, OscWave, Project, SamplePlayMode, SliceShape, EMPTY_U8, TRACK_COUNT};
+use domtracker_core::patch::save_instrument;
 use domtracker_core::perform::{Bend, FxMove};
 use domtracker_core::relink::{self, open_song};
 use domtracker_core::sequencer::PlayMode;
@@ -392,8 +393,7 @@ fn apply_ui_action(
             Ok(sample) => {
                 let before = ui_project.clone();
                 let sname = sample.name.clone();
-                let slot = ui_project.samples.len() as u16;
-                ui_project.samples.push(sample);
+                let slot = ui_project.add_sample(sample);
                 let inst_idx = (instrument as usize).min(ui_project.instruments.len() - 1);
                 {
                     let inst = &mut ui_project.instruments[inst_idx];
@@ -423,6 +423,12 @@ fn apply_ui_action(
             }
             Err(e) => ui.set_status(format!("LOAD WAV ERR: {e}")),
         },
+        UiAction::SaveInstrument { instrument, path } => {
+            ui.set_status(match save_instrument(ui_project, instrument as usize, &path) {
+                Ok(()) => format!("SAVED {}", path.display()),
+                Err(e) => format!("SAVE ERR: {e}"),
+            });
+        }
         UiAction::SaveProject => apply_ui_action(
             UiAction::SaveThen(Box::new(UiAction::None)),
             ui_project, shared, project_path, ui, export, running,
@@ -782,6 +788,22 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
         (u.screen, u.inst_page) = (Screen::Instrument, InstPage::Mod(1));
         p.instruments[0].kind = InstrumentKind::Analog;
         p.instruments[0].mods[0].dest = ModDest::Fm;
+    })?;
+    for (name, id, row) in [("inst_file", 1, 2), ("inst_file_sampler", 3, 2), ("inst_file_load", 2, 1), ("inst_file_empty", 0x7F, 1)] {
+        shot(name, &|u, p| {
+            (u.screen, u.inst_id, u.inst_page) = (Screen::Instrument, id, InstPage::File(row));
+            p.instruments[1].default_table = 0;
+            (p.instruments[3].sample_path, p.instruments[3].default_table) = (Some("samples/brk.wav".into()), 4);
+        })?;
+    }
+    shot("inst_browser", &|u, p| {
+        (u.screen, u.inst_id, u.inst_page) = (Screen::Instrument, 1, InstPage::File(1));
+        tap(u, p, &[Button::Edit]);
+        u.sample_browser.move_cursor(100, 16);
+    })?;
+    shot("inst_file_name", &|u, p| {
+        (u.screen, u.inst_id, u.inst_page) = (Screen::Instrument, 1, InstPage::File(0));
+        tap(u, p, &[Button::Edit]);
     })?;
     let looped = |p: &mut Project| {
         let inst = &mut p.instruments[3];
@@ -2034,6 +2056,44 @@ mod tests {
         assert_eq!(app.project.name, "KEPT");
         assert_eq!(app.title(), "", "what there was to say about the other song is gone");
         Autosave::remove();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_instrument_goes_to_another_song_even_if_its_wav_has_moved() {
+        let _turn = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("domtracker_app_inst_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("moved")).unwrap();
+        write_wav_stereo_i16(&dir.join("hit.wav"), SAMPLE_RATE, &[0.5; 64]).unwrap();
+        let file = dir.join("instruments/HIT.dti");
+
+        // Edit on SAVE writes it, and then asks before replacing it
+        let mut app = App::new();
+        app.run(UiAction::LoadWav { instrument: 2, path: dir.join("hit.wav") });
+        app.project.instruments[2].name = "HIT".into();
+        app.ui.instruments_dir = dir.join("instruments");
+        (app.ui.screen, app.ui.inst_id, app.ui.inst_page) = (Screen::Instrument, 2, InstPage::File(2));
+        app.tap(Button::Edit);
+        assert!(file.is_file(), "{}", app.ui.status_msg);
+        app.project.instruments[2].volume = 0x42;
+        app.tap(Button::Edit);
+        assert_eq!(app.title(), "REPLACE EXISTING INSTRUMENT?");
+        app.hold_edit();
+        assert!(app.title().is_empty());
+
+        // Its WAV moves, and the instrument is loaded into a new song, where it can be found again
+        std::fs::rename(dir.join("hit.wav"), dir.join("moved/HIT.WAV")).unwrap();
+        let mut app = App::new();
+        let (patch, problem) = domtracker_core::patch::load_instrument(&file).unwrap();
+        assert!(problem.is_some());
+        app.project.put_patch(5, patch);
+        assert_eq!(app.project.instruments[5].volume, 0x42);
+        let missing = relink::missing_samples(&app.project);
+        assert_eq!((missing.len(), missing[0].instrument), (1, 5));
+        let found = relink::search(&missing, &dir, relink::Limits::SEARCH, &mut |_| true).found;
+        assert_eq!(relink::relink(&mut app.project, found), 1);
+        assert!(app.project.instruments[5].sample_slot.is_some());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

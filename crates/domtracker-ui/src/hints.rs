@@ -60,6 +60,9 @@ impl UiState {
             return Some(("", format!("{move_by}  {{A}}:HEAR  RELEASE:OK  {{O}}:CANCEL")));
         }
         let h = self.held;
+        if self.naming_inst.is_some() {
+            return h.shift.then(|| ("{S}+", "{O}:DELETE".to_string()));
+        }
         if self.screen == Screen::Perform && (!h.shift || self.perform.is_setting()) && !self.map_open() {
             if let Some(help) = self.perform.held_help() {
                 return Some(("", help));
@@ -127,6 +130,7 @@ impl UiState {
             let fill = self.can_fill(project).then(|| "{E}:FILL".into());
             return join(&[Some(format!("{{O}}:{next}")), fill, Some(dirs), some(play)]);
         }
+        let has_inst = project.instruments[self.inst_id as usize].kind != InstrumentKind::None;
         let edit = match self.screen {
             Screen::Song if self.on_song_row() => None,
             Screen::Song => {
@@ -137,7 +141,9 @@ impl UiState {
                 let phrase = project.chains[self.chain_id as usize].rows[self.chain_row].phrase;
                 Some(if phrase == EMPTY_U8 { "{E}:NEW" } else { "{E}:CLONE" })
             }
-            Screen::Instrument => self.on_empty_table_row(project).then_some("{E}:NEW TABLE"),
+            Screen::Instrument if self.on_empty_table_row(project) => Some("{E}:NEW TABLE"),
+            Screen::Instrument if self.on_table_row(project) => Some("{E}:CLONE TABLE"),
+            Screen::Instrument => has_inst.then_some("{E}:CLONE"),
             Screen::Lab if self.lab.row == LabRow::Offset => Some("{E}:CUT HERE"),
             Screen::Lab if self.lab.row.on_second_page() => None,
             Screen::Lab => self.lab_sliced(project).then_some("{E}:SPLIT"),
@@ -146,6 +152,8 @@ impl UiState {
         let opt = match self.screen {
             Screen::Mixer if self.mixer_col < TRACK_COUNT => Some("{O}:SOLO"),
             _ if self.on_song_row() => None,
+            // There's no room for this beside what Edit does to a table
+            Screen::Instrument => (has_inst && !self.on_table_row(project)).then_some("{O}:COPY"),
             Screen::Song | Screen::Chain | Screen::Phrase | Screen::Table => Some("{O}:BLOCK"),
             _ => None,
         };
@@ -216,6 +224,7 @@ impl UiState {
             InstPage::Mod(at) => return Some(Self::mod_edit_help(at)),
             InstPage::Osc(at) => return Some(Self::osc_edit_help(at)),
             InstPage::Loop(_) => return Some("{D}:CHANGE"),
+            InstPage::File(_) => return None,
             InstPage::Main => {}
         }
         if self.inst_row == 0 || self.on_shape_row(project) {
@@ -276,7 +285,10 @@ impl UiState {
             Screen::Instrument => {
                 let inst = &project.instruments[self.inst_id as usize];
                 Some(match (self.page(inst), inst.kind) {
-                    (InstPage::Mod(_), _) => "←→:16 INSTS  ↑:MAIN",
+                    (InstPage::File(_), InstrumentKind::None) => "←→:16 INSTS  ↑:MAIN",
+                    (InstPage::File(_), _) => "←→:16 INSTS  ↑:MOD",
+                    (InstPage::Main, InstrumentKind::None) => "←→:16 INSTS  ↓:FILE",
+                    (InstPage::Mod(_), _) => "←→:16 INSTS  ↑:MAIN  ↓:FILE",
                     (InstPage::Osc(_) | InstPage::Loop(_), _) => "←→:16 INSTS  ↓:MAIN",
                     (InstPage::Main, InstrumentKind::Analog) => "←→:16 INSTS  ↑:OSCS  ↓:MOD",
                     (InstPage::Main, InstrumentKind::Sampler) => "←→:16 INSTS  ↑:LOOP  ↓:MOD",
@@ -317,6 +329,7 @@ impl UiState {
                     InstPage::Mod(at) => Self::mod_clear_label(at),
                     InstPage::Osc(at) => Self::osc_clear_label(at),
                     InstPage::Loop(at) => (at > 0).then_some("RESET"),
+                    InstPage::File(_) => None,
                     InstPage::Main => {
                         (self.inst_row == Self::inst_table_row(inst.kind)).then_some("NO TABLE")
                     }

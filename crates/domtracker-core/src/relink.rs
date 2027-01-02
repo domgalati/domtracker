@@ -172,16 +172,17 @@ fn parts_in_common(old: &str, path: &Path) -> usize {
 pub fn relink(project: &mut Project, found: Vec<Found>) -> usize {
     let mut count = 0;
     for Found { old, path, sample } in found {
-        let slot = project.samples.len() as u16;
-        let before = count;
-        for inst in project.instruments.iter_mut().filter(|i| i.missing_sample() == Some(&old)) {
+        let lost = |i: &Instrument| i.missing_sample() == Some(&old);
+        if !project.instruments.iter().any(lost) {
+            continue;
+        }
+        let name = sample.name.clone();
+        let slot = project.add_sample(sample);
+        for inst in project.instruments.iter_mut().filter(|i| lost(i)) {
             inst.sample_slot = Some(slot);
-            inst.sample_name = sample.name.clone();
+            inst.sample_name = name.clone();
             inst.sample_path = Some(path.to_string_lossy().into_owned());
             count += 1;
-        }
-        if count > before {
-            project.samples.push(sample);
         }
     }
     count
