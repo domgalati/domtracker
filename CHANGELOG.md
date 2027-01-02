@@ -2,7 +2,22 @@
 
 ## 0.9.0-beta.9
 
-PERFORM on four pads with 24 moves, 13 synth models from Mutable Instruments Plaits, whole-song exports, and instruments you can save and reuse. Busy songs need 30 to 55% less work on the TrimUI Brick.
+PERFORM on four pads with 24 moves, 13 synth models from Mutable Instruments Plaits, whole-song exports, and instruments you can save and reuse. And it's more than twice as fast on the TrimUI Brick when a song is full of effects.
+
+### Speed
+- The sound engine is rebuilt to do far less work, which leaves more room before the sound drops out and is easier on the battery. It sounds the same. This is how much of the time it has for making sound it uses on the TrimUI Brick, in test songs with all 8 tracks busy on every step:
+
+  | | Before | Now |
+  | --- | --- | --- |
+  | No track effects | 40% | 28% |
+  | One on every track | 82% | 35% |
+  | Three on every track | 98% | 42% |
+  | Fifteen or more on every track | 161%, too much to play | 74% |
+
+- While nothing plays, it uses under 1%, down from 9%. Anything silent is left out, including echoes and reverb once they've died away.
+- `FREEZE` is less likely to make the sound drop out on the TrimUI Brick. It takes less work, and PERFORM plays it on six tracks at most.
+- The screen is only redrawn when something on it has changed.
+- Editing or opening a large song while it plays is less likely to interrupt the sound.
 
 ### New
 - `MACROSYN` has 13 more models, from Mutable Instruments Plaits: three banks of six-operator FM patches, chords, a string machine, chip chords, speech, additive, grains, wave terrain, and a kick, snare and hi-hat. They follow the 48 from Braids, as `30` to `3C`. Older versions open songs that use them, but play the first Braids model instead.
@@ -46,13 +61,9 @@ PERFORM on four pads with 24 moves, 13 synth models from Mutable Instruments Pla
 - Effects on PERFORM start the moment you press the pad, not on the next step. Press `LOOP`, `STUTTER` or `PITCH RPT` just before a hit or as it sounds, and they repeat that hit, in time. They used to miss it, because the sequencer runs slightly ahead of what you hear. If your sound takes longer to come out, set `DOMTRACKER_AUDIO_DELAY`.
 - Buttons respond sooner: they are checked every few milliseconds instead of once a frame.
 - `STRETCH` and `SILK` no longer click, on PERFORM or as `AKA` and `SLK` in phrases. Each piece of sound now fades into the next.
-- `FREEZE` is less likely to make the sound drop out on the TrimUI Brick. It takes less work, and PERFORM plays it on six tracks at most.
 - `STU`, `RPT`, `RLS`, `FRZ`, `RND` and `DBL` go on repeating the same piece for as long as they're on, in phrases and on PERFORM. After about 3 seconds they used to stop, and play the track 3 seconds late. `AKA` and `SLK` now skip ahead by whole beats instead of doing the same.
 - Exporting while a song plays no longer shares one random number generator with it, for `MACROSYN` and `RINGS`.
-- Everything takes less work to play, which leaves more room before the sound drops out and is easier on the battery. On the TrimUI Brick, busy songs need 30 to 55% less, with the most saved where tracks have effects on, and DomTracker needs about a tenth of what it did while nothing plays. It sounds the same.
 - Saving a song no longer adds the whole session to its `PROJECT` time again, and time spent on one song no longer counts towards the next one you open.
-- The screen is only redrawn when something on it has changed.
-- Editing or opening a large song while it plays is less likely to interrupt the sound.
 
 ## 0.9.0-beta.8
 

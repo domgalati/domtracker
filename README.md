@@ -21,10 +21,13 @@ If you've used a Dirtywave M8, LSDJ or Renoise, you'll feel at home. If you have
 ### Play your song like an instrument
 Every track has its own playhead, and on the **PERFORM** screen you can grab it. The four face buttons are pads: hold one to loop the last few steps, tighten that into a roll, run the pattern backwards or tape-stop the whole band, and hold several to stack them. There are 24 moves, and the D-pad shapes them as they play. Let go, and the track drops back in exactly where it would have been. Nothing you do there changes the song.
 
+Effects start the moment you press, or wait for the next beat or bar if you'd rather. Six empty banks are there for laying out your own pads.
+
 **LIVE** mode turns your song into a grid of clips. Launch one part or a whole row, and it comes in on the next bar.
 
 <p align="center">
   <img src="docs/images/live.png" width="48%" alt="LIVE mode: a grid of chains, with playing cells marked and the next ones outlined">
+  <img src="docs/images/perform-pads.png" width="48%" alt="A PERFORM bank of your own, with STUTTER on two pads at different rates and a move being chosen for a third">
 </p>
 
 ### Chop up breaks
@@ -61,7 +64,17 @@ There are 8 tracks, and any of them can play any sound.
 - **CHIPTUNE:** the NES and Game Boy sound channels, plus the saw from the VRC6 cartridge chip.
 - **SAMPLER:** your own `.wav` files, sliced, looped, reversed or matched to the tempo.
 
-Each one has its own envelope, filter, effect sends and two modulators.
+Each one has its own envelope, filter, effect sends and two modulators. Browse the synth models from a menu that shows what each control does and draws the sound's waveform and spectrum.
+
+On the **MIXER**, any track can duck another, to make room for a kick or make a pad pump.
+
+<p align="center">
+  <img src="docs/images/shapes.png" width="48%" alt="The menu of synth models, with FM KEYS chosen, what its controls do, and its waveform and spectrum">
+  <img src="docs/images/mixer.png" width="48%" alt="The MIXER: a level, pan and ducking for each track, and the shared chorus, delay and reverb">
+</p>
+
+### Light enough for a handheld
+The sound engine is built for small, slow processors. On a TrimUI Brick, a test song with all 8 tracks busy and three effects on each uses less than half of the time there is for making sound.
 
 ### Bring songs in, and take them out
 - **Open `.mod` files** and turn old tracker modules into songs you can edit.
@@ -115,7 +128,7 @@ Works on Apple silicon and Intel Macs, with macOS 11 or newer.
 Your songs are saved in `DomTracker` inside your Music folder.
 
 ## Your first five minutes
-DomTracker opens with a short demo song. Gamepads work on a PC too, and the hints at the bottom of the screen follow whichever you're using.
+DomTracker opens with a demo song. Gamepads work on a PC too, and the hints at the bottom of the screen follow whichever you're using.
 
 | | Handheld | Keyboard |
 | --- | --- | --- |
@@ -127,7 +140,7 @@ DomTracker opens with a short demo song. Gamepads work on a PC too, and the hint
 | Audition | R1 | `Ctrl` (`W` on a Mac) |
 
 1. **Listen.** Press **Play**. You're on the SONG screen, where each column is a track and each number is a *chain*. Press it again to stop.
-2. **Add a chain.** Move to the empty column 5 in the top row, hold **Shift** and press **Edit**. (**Edit** alone repeats the last chain you used.)
+2. **Add a chain.** Move to column 5 in the top row. The `0F` there is a silent chain, so hold **Option** and press **Edit** to clear it. Then hold **Shift** and press **Edit** to add a new one.
 3. **Go inside it.** Hold **Shift** and press **right** to open the chain, then hold **Shift** and press **Edit** to add a new *phrase*. Hold **Shift** and press **right** again to open that.
 4. **Write some notes.** Press **Edit** on a step to add a note. Hold **Edit** and use the D-pad or arrows to change it: left and right for semitones, up and down for octaves.
 5. **Hear it.** Press **Play** to loop your phrase. To hear it with everything else, stop, then hold **Shift** and press **Play**.
