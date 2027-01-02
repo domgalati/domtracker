@@ -137,9 +137,12 @@ impl RenderMode {
 #[derive(Debug, Clone)]
 pub struct RenderSettings {
     pub mode: RenderMode,
-    pub bars: u16,
-    pub cursor: usize, // 0=MODE, 1=BARS, 2=START RENDER
+    /// `None` for the whole song.
+    pub bars: Option<u16>,
+    pub cursor: usize, // 0=MODE, 1=LENGTH, 2=START RENDER
     pub last_export: Option<String>,
+    /// The minutes the last export was cut at, if the song didn't end before that.
+    pub cut_at: Option<u32>,
     /// 0.0..=1.0 while a background export is running.
     pub progress: Option<f32>,
 }
@@ -148,9 +151,10 @@ impl Default for RenderSettings {
     fn default() -> Self {
         Self {
             mode: RenderMode::StereoMix,
-            bars: 4,
+            bars: None,
             cursor: 0,
             last_export: None,
+            cut_at: None,
             progress: None,
         }
     }
@@ -304,7 +308,7 @@ pub enum UiAction {
     ImportModule { path: PathBuf },
     BundleProject,
     NewBlankProject,
-    RenderExport { mode: RenderMode, bars: u16 },
+    RenderExport { mode: RenderMode, bars: Option<u16> },
     CancelExport,
     /// Save the song, then run the next action only if that worked.
     SaveThen(Box<UiAction>),
@@ -1192,8 +1196,9 @@ impl UiState {
                                 0 => self.render_cfg.mode = self.render_cfg.mode.toggle(),
                                 1 => {
                                     let d = if coarse { sign * 8 } else { sign };
-                                    self.render_cfg.bars =
-                                        (self.render_cfg.bars as i32 + d).clamp(1, 64) as u16;
+                                    // The whole song comes before 1 bar
+                                    let bars = self.render_cfg.bars.unwrap_or(0) as i32 + d;
+                                    self.render_cfg.bars = (bars > 0).then_some(bars.min(64) as u16);
                                 }
                                 _ => {}
                             }

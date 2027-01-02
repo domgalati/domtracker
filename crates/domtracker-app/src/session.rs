@@ -9,7 +9,7 @@ use std::{env, fs, io};
 
 use domtracker_core::io::save_project;
 use domtracker_core::model::Project;
-use domtracker_dsp::engine::{export_stems, export_stereo_mix};
+use domtracker_dsp::export::{export_stems, export_stereo_mix, MAX_SONG_MINS};
 use domtracker_ui::state::{RenderMode, UiState};
 
 /// Kept in the working directory beside the songs. The dot hides it from the song browser.
@@ -112,7 +112,8 @@ impl SettingsFile {
 
 enum ExportMsg {
     Progress(f32),
-    Done(io::Result<String>),
+    /// What it made, and whether the song had to be cut short.
+    Done(io::Result<(String, bool)>),
 }
 
 /// A WAV export on its own thread, so the UI and playback keep running.
@@ -123,7 +124,7 @@ pub struct ExportJob {
 }
 
 impl ExportJob {
-    pub fn start(project: Project, mode: RenderMode, bars: u16, rate: u32, base: String) -> Self {
+    pub fn start(project: Project, mode: RenderMode, bars: Option<u16>, rate: u32, base: String) -> Self {
         let (tx, rx) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         let stop = cancelled.clone();
@@ -136,12 +137,12 @@ impl ExportJob {
                 RenderMode::StereoMix => {
                     let name = format!("{base}_mix.wav");
                     export_stereo_mix(&project, bars, rate, Path::new(&name), &mut progress)
-                        .map(|_| name)
+                        .map(|done| (name, done.cut_short))
                 }
                 RenderMode::Stems => {
                     let dir = format!("{base}_stems");
                     export_stems(&project, bars, rate, Path::new(&dir), &mut progress)
-                        .map(|paths| format!("{dir}/ ({} STEMS)", paths.len()))
+                        .map(|done| (format!("{dir}/ ({} STEMS)", done.files.len()), done.cut_short))
                 }
             };
             let _ = tx.send(ExportMsg::Done(result));
@@ -165,13 +166,20 @@ impl ExportJob {
                 Ok(ExportMsg::Done(result)) => {
                     ui.render_cfg.progress = None;
                     match result {
-                        Ok(label) => {
-                            ui.set_status(format!("EXPORTED {label}"));
+                        Ok((label, cut_short)) => {
+                            ui.render_cfg.cut_at = cut_short.then_some(MAX_SONG_MINS);
+                            ui.set_status(if cut_short {
+                                format!("EXPORTED, BUT CUT AT {MAX_SONG_MINS} MIN: NO END FOUND")
+                            } else {
+                                format!("EXPORTED {label}")
+                            });
                             ui.render_cfg.last_export = Some(label);
                         }
                         Err(e) if e.kind() == io::ErrorKind::Interrupted => {
                             ui.set_status("RENDER CANCELLED");
                         }
+                        // Nothing to export, which says so itself
+                        Err(e) if e.kind() == io::ErrorKind::InvalidInput => ui.set_status(e.to_string()),
                         Err(e) => ui.set_status(format!("RENDER ERR: {e}")),
                     }
                     return true;

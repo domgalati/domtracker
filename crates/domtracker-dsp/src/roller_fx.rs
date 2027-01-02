@@ -682,6 +682,12 @@ impl RollerRack {
         self.idle
     }
 
+    /// Whether an effect is playing old sound in place of the new, and won't fade out by itself as
+    /// `TPS` and `SPN` do.
+    pub fn repeats(&self) -> bool {
+        !matches!(self.current.kind, TimeEffect::None | TimeEffect::TapeStop | TimeEffect::SpinBack)
+    }
+
     /// Applies a latched Roller tracker command (`val == 0` disables that effect; `FXO` clears all).
     /// The next effect repeats what played this long ago, in time with it, if it's one that repeats
     /// and that is still in the history. An effect already repeating it goes on with its own copy.

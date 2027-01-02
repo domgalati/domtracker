@@ -1018,6 +1018,13 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
         u.project_sub = ProjectSubView::RenderView;
         u.render_cfg.progress = Some(0.43);
     })?;
+    shot("export_cut", &|u, _| {
+        u.screen = Screen::Project;
+        u.project_sub = ProjectSubView::RenderView;
+        u.render_cfg.last_export = Some("SONG_mix.wav".into());
+        u.render_cfg.cut_at = Some(20);
+        u.set_status("EXPORTED, BUT CUT AT 20 MIN: NO END FOUND");
+    })?;
 
     // PERFORM: LOOP and GATE held on two tracks, with others latched
     let mut live = AudioEngine::new(SAMPLE_RATE);

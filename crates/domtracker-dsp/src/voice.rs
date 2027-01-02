@@ -336,6 +336,13 @@ impl Voice {
         }
     }
 
+    /// Releases the note if it would otherwise hold. One that's already fading is left to ring.
+    pub fn let_go(&mut self, project: &Project) {
+        if self.env.holds() {
+            self.note_off(project);
+        }
+    }
+
     pub fn note_cut(&mut self) {
         self.env.cut();
     }

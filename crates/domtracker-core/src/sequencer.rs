@@ -221,6 +221,8 @@ struct TrackRuntime {
     table_heard: i8,
     /// Row to play next instead of the following one. Past the last row means the next phrase.
     hop_to: Option<u8>,
+    /// It has played down to the end of its part of the song and gone back to the top.
+    came_round: bool,
 }
 
 impl Default for TrackRuntime {
@@ -272,6 +274,7 @@ impl Default for TrackRuntime {
             table_transpose: 0,
             table_heard: 0,
             hop_to: None,
+            came_round: false,
         }
     }
 }
@@ -439,6 +442,11 @@ impl Sequencer {
 
     pub fn playheads(&self) -> [TrackPlayhead; TRACK_COUNT] {
         std::array::from_fn(|t| self.playhead(t))
+    }
+
+    /// Whether a track has been through its part of the song and started again.
+    pub fn came_round(&self, track: usize) -> bool {
+        self.tracks[track].came_round
     }
 
     /// Bends a track from the next step, or with `None` sends it home. Ignored if it isn't playing.
@@ -968,6 +976,7 @@ impl Sequencer {
                         start -= 1;
                     }
                     next_sr = start;
+                    tr.came_round = true;
                 }
                 let next_chain = project.song[next_sr][t];
                 if next_chain == EMPTY_U8 {

@@ -3,6 +3,7 @@ pub mod chip;
 pub mod choices;
 pub mod components;
 pub mod engine;
+pub mod export;
 pub mod fx_bus;
 pub mod math;
 pub mod plaits;
@@ -205,21 +206,22 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let mix_wav = dir.join("mix.wav");
-        let frames = crate::engine::export_stereo_mix(&p, 1, 44100, &mix_wav, &mut |_| true).unwrap();
-        assert!(frames > 44100);
+        let mix = crate::export::export_stereo_mix(&p, Some(1), 44100, &mix_wav, &mut |_| true).unwrap();
+        assert_eq!(mix.frames, (44100.0 * 240.0 / p.bpm).round() as usize);
         assert!(mix_wav.is_file());
 
         let stems_dir = dir.join("stems");
         let mut last = 0.0f32;
-        let stems = crate::engine::export_stems(&p, 1, 44100, &stems_dir, &mut |f| {
+        let stems = crate::export::export_stems(&p, Some(1), 44100, &stems_dir, &mut |f| {
             assert!(f >= last && f <= 1.0, "progress must only move forward");
             last = f;
             true
         })
-        .unwrap();
+        .unwrap()
+        .files;
         assert!(last > 0.9);
         let cancelled = dir.join("cancelled.wav");
-        assert!(crate::engine::export_stereo_mix(&p, 1, 44100, &cancelled, &mut |f| f < 0.5).is_err());
+        assert!(crate::export::export_stereo_mix(&p, Some(1), 44100, &cancelled, &mut |f| f < 0.5).is_err());
         assert!(!cancelled.exists());
         assert_eq!(stems.len(), 4, "demo song has 4 active tracks");
         for s in &stems {

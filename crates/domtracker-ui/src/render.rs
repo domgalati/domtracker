@@ -58,6 +58,11 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
+/// How long an export of this many bars of 4 beats is.
+fn bars_secs(bars: u16, project: &Project) -> f32 {
+    bars as f32 * 4.0 * 60.0 / project.bpm.max(40.0)
+}
+
 /// Row shading: every 4th row, then the playing row, then the cursor row on top.
 fn draw_row_bg(
     fb: &mut Framebuffer,
@@ -1603,9 +1608,12 @@ impl UiState {
                 fb.draw_str_px(208, 31, "WAV EXPORT", t.accent, None);
                 fb.fill_rect(208, 41, 100, 1, t.border);
                 fb.draw_str_px(208, 48, self.render_cfg.mode.name(), t.green, None);
-                let secs = self.render_cfg.bars as f32 * 4.0 * 60.0 / project.bpm.max(40.0);
-                fb.draw_str_px(208, 60, &format!("{:02} BARS", self.render_cfg.bars), t.fg, None);
-                fb.draw_str_px(208, 70, &format!("{:.1} SECS", secs), t.dim, None);
+                let (length, note) = match self.render_cfg.bars {
+                    Some(bars) => (format!("{bars:02} BARS"), format!("{:.1} SECS", bars_secs(bars, project))),
+                    None => ("WHOLE SONG".into(), "AND ITS ECHOES".into()),
+                };
+                fb.draw_str_px(208, 60, &length, t.fg, None);
+                fb.draw_str_px(208, 70, &note, t.dim, None);
                 fb.draw_str_px(208, 88, "44.1K 16B WAV", t.dim, None);
                 fb.draw_str_px(208, 106, &self.hint("PRESS {E} FOR"), t.dim, None);
                 fb.draw_str_px(208, 116, "RENDER VIEW", t.cyan, None);
@@ -1759,10 +1767,13 @@ impl UiState {
         fb.draw_str_px(8, 25, &self.hint("RENDER VIEW  ({O}:BACK)"), t.cyan, None);
         fb.fill_rect(6, 34, 190, 1, t.border);
 
-        let secs = self.render_cfg.bars as f32 * 4.0 * 60.0 / project.bpm.max(40.0);
+        let length = match self.render_cfg.bars {
+            Some(bars) => format!("{bars:02} BARS ({:.1}S)", bars_secs(bars, project)),
+            None => "WHOLE SONG".to_string(),
+        };
         let items: [(usize, &str, String); 3] = [
             (0, "MODE", self.render_cfg.mode.name().to_string()),
-            (1, "LENGTH", format!("{:02} BARS ({:.1}S)", self.render_cfg.bars, secs)),
+            (1, "LENGTH", length),
             (
                 2,
                 "ACTION",
@@ -1798,6 +1809,9 @@ impl UiState {
             fb.draw_str_px(10, 136, "LAST EXPORT:", t.dim, None);
             let short: String = last.chars().take(30).collect();
             fb.draw_str_px(10, 148, &short, t.green, None);
+            if let Some(mins) = self.render_cfg.cut_at {
+                fb.draw_str_px(10, 160, &format!("CUT AT {mins} MIN: NO END FOUND"), t.accent, None);
+            }
         }
 
         // Right Split Pane: Output & Active Stems summary

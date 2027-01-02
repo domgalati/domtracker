@@ -334,6 +334,11 @@ impl Envelope {
         }
     }
 
+    /// Whether it would go on until released.
+    pub fn holds(&self) -> bool {
+        !matches!(self.stage, EnvStage::Idle | EnvStage::Release) && (self.sustain > 0.0 || self.decay_mul.is_none())
+    }
+
     /// Stops at once, whatever the release time.
     pub fn cut(&mut self) {
         self.release_mul = None;

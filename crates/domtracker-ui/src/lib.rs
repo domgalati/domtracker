@@ -1027,6 +1027,31 @@ mod tests {
     }
 
     #[test]
+    fn the_whole_song_comes_before_one_bar() {
+        use crate::state::{ProjectSubView, UiAction};
+        let mut p = create_demo_project(44100);
+        let mut ui = UiState { screen: Screen::Project, project_sub: ProjectSubView::RenderView, ..Default::default() };
+        ui.render_cfg.cursor = 1;
+        ui.set_button(Button::Edit, true, &mut p);
+        for (btn, bars) in [
+            (Button::Left, None),
+            (Button::Right, Some(1)),
+            (Button::Up, Some(9)),
+            (Button::Down, Some(1)),
+            (Button::Left, None),
+            (Button::Up, Some(8)),
+            (Button::Down, None),
+        ] {
+            tap(&mut ui, &mut p, &[btn]);
+            assert_eq!(ui.render_cfg.bars, bars);
+        }
+        ui.set_button(Button::Edit, false, &mut p);
+        ui.render_cfg.cursor = 2;
+        let action = ui.set_button(Button::Edit, true, &mut p);
+        assert!(matches!(action, UiAction::RenderExport { bars: None, .. }));
+    }
+
+    #[test]
     fn replacing_another_song_needs_a_hold_and_can_be_cancelled() {
         use crate::state::UiAction;
         let mut p = create_demo_project(44100);

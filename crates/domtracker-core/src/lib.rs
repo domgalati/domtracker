@@ -6,6 +6,7 @@ pub mod model;
 pub mod perform;
 pub mod sequencer;
 pub mod slicer;
+pub mod song_end;
 
 #[cfg(test)]
 mod tests {

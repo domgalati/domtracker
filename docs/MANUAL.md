@@ -731,11 +731,21 @@ Playing from partway through can start at the wrong speed, because the module se
 Open `RENDER VIEW`, set these with `Edit + D-Pad`, then go down to `ACTION` and press `Edit`:
 
 * **`MODE`**: `STEREO MIX` makes one file, `SONGNAME_mix.wav`. `INDIV STEMS` makes a file for each track used in the song, `trk1.wav` to `trk8.wav`, in a folder called `SONGNAME_stems`.
-* **`LENGTH`**: How much to export, from 1 to 64 bars of 4 beats.
+* **`LENGTH`**: `WHOLE SONG`, or from 1 to 64 bars of 4 beats.
 
-Exports always start from the top of the song. They stop exactly at the last bar, so add one if you want echoes and reverb to ring out. A stereo mix leaves out muted tracks; stems ignore mutes and solos. PERFORM moves aren't recorded.
+Exports always start from the top of the song.
 
-You can keep working while it exports. Press `Edit` again to cancel. Exporting again replaces the earlier files, so rename any you want to keep.
+**`WHOLE SONG`** ends once every track has played down its column one time, so a shorter track goes round again until the longest is done. Tempo changes, grooves and `HOP` all count. Muted tracks count too, but tracks without any notes don't. A track that only goes round in circles, such as with `HOP 00` in its phrase, counts as done after once round.
+
+Then held notes are let go, and everything rings out until it's silent, for 30 seconds at most. Any stutter, freeze or other repeating effect still on stops there, but filters and the like stay on. A song that hasn't ended after 20 minutes is cut there, and DomTracker tells you so.
+
+A number of **bars** stops exactly at the last one, without ringing out. Their length goes by the `TEMPO` on `PROJECT`, whatever the song does to it.
+
+Stems start together and are all the same length, so they line up in other software. Chance (`PRB`) falls the same way in every export, so they match each other and the mix, but not always what you last heard.
+
+A stereo mix leaves out muted tracks; stems ignore mutes and solos. PERFORM moves aren't recorded.
+
+You can keep working while it exports. Press `Edit` again to cancel, which leaves any earlier files as they were. Exporting again replaces the earlier files, so rename any you want to keep.
 
 ### Themes and fonts
 * Hold `Edit` and press left or right on `FONT` to try all 12.

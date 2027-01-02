@@ -1,11 +1,8 @@
 //! Top-level real-time audio engine driving Sequencer -> 8 Voices -> 8 Roller FX Racks -> Stereo FX Bus.
 
-use std::io;
-use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use domtracker_core::io::write_wav_stereo_i16;
-use domtracker_core::model::{Jump, Project, SampleBuffer, EMPTY_U8, TRACK_COUNT};
+use domtracker_core::model::{Jump, Project, SampleBuffer, TRACK_COUNT};
 use domtracker_core::sequencer::{PlayMode, SeqEvent, Sequencer, TrackPlayhead};
 
 use crate::fx_bus::{Frame, FxBus, Sends, BLOCK};
@@ -28,6 +25,8 @@ pub struct AudioEngine {
     auditioned: Option<usize>,
     /// Smoothed 0..1 mute/solo gain per track, applied after the Roller racks.
     mute_gain: [f32; TRACK_COUNT],
+    /// Silenced by `finish`, until something starts.
+    closed: [bool; TRACK_COUNT],
     /// How much of each track goes to the chorus, delay and reverb, taken after its Roller rack.
     send_gain: [[f32; 3]; TRACK_COUNT],
     ducker: Ducker,
@@ -170,7 +169,7 @@ impl Ducker {
 }
 
 /// 1.0 if the track should be heard given every mute and solo, otherwise 0.0.
-fn mute_target(project: &Project, track: usize) -> f32 {
+pub(crate) fn mute_target(project: &Project, track: usize) -> f32 {
     let mx = &project.mixer;
     let soloed_out = mx.track_solo.contains(&true) && !mx.track_solo[track];
     if mx.track_muted[track] || soloed_out { 0.0 } else { 1.0 }
@@ -192,6 +191,7 @@ impl AudioEngine {
             preview_pos: 0.0,
             auditioned: None,
             mute_gain: [1.0; TRACK_COUNT],
+            closed: [false; TRACK_COUNT],
             send_gain: [[0.0; 3]; TRACK_COUNT],
             ducker: Ducker::new(sample_rate),
             track_peaks: [0.0; TRACK_COUNT],
@@ -255,6 +255,7 @@ impl AudioEngine {
 
     fn prepare_start(&mut self, project: &Project) {
         self.beat_pos = 0.0;
+        self.closed = [false; TRACK_COUNT];
         // Start already muted rather than fading out, so soloed stems have no bleed at the top.
         self.mute_gain = std::array::from_fn(|t| mute_target(project, t));
         for r in &mut self.roller {
@@ -311,6 +312,18 @@ impl AudioEngine {
         self.events.clear();
         self.sequencer.stop(&mut self.events);
         self.dispatch_events(project);
+    }
+
+    /// Ends the song for an export, leaving what is playing to die away. Notes that would hold are let
+    /// go, and the rest fade as they always do. Unlike `stop`, it leaves effects such as filters on.
+    pub fn finish(&mut self, project: &Project) {
+        self.sequencer.stop(&mut self.events);
+        self.events.clear();
+        for t in 0..TRACK_COUNT {
+            self.voices[t].let_go(project);
+            // These would repeat for ever, and the note they cover shouldn't come back either
+            self.closed[t] = self.roller[t].repeats();
+        }
     }
 
     /// Plays a note on its own, from `jump` if given.
@@ -436,7 +449,8 @@ impl AudioEngine {
     /// Steps in blocks of up to `BLOCK` frames for tight tick accuracy and low overhead.
     pub fn render(&mut self, project: &Project, out: &mut [f32]) {
         let total_frames = out.len() / 2;
-        let mute_targets: [f32; TRACK_COUNT] = std::array::from_fn(|t| mute_target(project, t));
+        let mute_targets: [f32; TRACK_COUNT] =
+            std::array::from_fn(|t| if self.closed[t] { 0.0 } else { mute_target(project, t) });
         let gains: [f32; TRACK_COUNT] =
             std::array::from_fn(|t| project.mixer.track_volume[t] as f32 / 255.0);
         for (v, &pan) in self.voices.iter_mut().zip(&project.mixer.track_pan) {
@@ -580,80 +594,4 @@ impl AudioEngine {
             self.preview_pos += step;
         }
     }
-}
-
-/// Called with 0.0..=1.0 as an export advances. Return `false` to cancel it.
-pub type ExportProgress<'a> = &'a mut dyn FnMut(f32) -> bool;
-
-fn export_frames(project: &Project, bars: u16, sample_rate: u32) -> usize {
-    let bars = bars.clamp(1, 128) as f64;
-    let secs = bars * 4.0 * 60.0 / (project.bpm.max(40.0) as f64);
-    (secs * sample_rate as f64).round() as usize
-}
-
-/// Renders from song row 0, reporting progress several times per second of audio.
-fn render_offline(
-    project: &Project,
-    frames: usize,
-    sample_rate: u32,
-    progress: ExportProgress,
-) -> io::Result<Vec<f32>> {
-    const CHUNK_FRAMES: usize = 8192; // multiple of the engine's 64-frame sub-block
-    let mut engine = AudioEngine::new(sample_rate);
-    engine.start_song(project, 0);
-    let mut buf = vec![0.0f32; frames * 2];
-    let mut done = 0usize;
-    for chunk in buf.chunks_mut(CHUNK_FRAMES * 2) {
-        if !progress(done as f32 / frames.max(1) as f32) {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "CANCELLED"));
-        }
-        engine.render(project, chunk);
-        done += chunk.len() / 2;
-    }
-    Ok(buf)
-}
-
-/// Offline export of the full song stereo mix for an exact number of 4-beat bars.
-pub fn export_stereo_mix(
-    project: &Project,
-    bars: u16,
-    sample_rate: u32,
-    out_wav: &Path,
-    progress: ExportProgress,
-) -> io::Result<usize> {
-    let total_frames = export_frames(project, bars, sample_rate);
-    let buf = render_offline(project, total_frames, sample_rate, progress)?;
-    write_wav_stereo_i16(out_wav, sample_rate, &buf)?;
-    Ok(total_frames)
-}
-
-/// Offline export of individual stereo stems (`trk1.wav`..`trk8.wav`) for all active tracks.
-pub fn export_stems(
-    project: &Project,
-    bars: u16,
-    sample_rate: u32,
-    out_dir: &Path,
-    progress: ExportProgress,
-) -> io::Result<Vec<PathBuf>> {
-    std::fs::create_dir_all(out_dir)?;
-    let total_frames = export_frames(project, bars, sample_rate);
-    let active: Vec<usize> = (0..TRACK_COUNT)
-        .filter(|&tr| project.song.iter().any(|row| row[tr] != EMPTY_U8))
-        .collect();
-
-    let mut written = Vec::new();
-    for (n, &tr) in active.iter().enumerate() {
-        let mut isolated = project.clone();
-        isolated.mixer.track_muted = [false; TRACK_COUNT];
-        isolated.mixer.track_solo = [false; TRACK_COUNT];
-        isolated.mixer.track_solo[tr] = true;
-
-        let buf = render_offline(&isolated, total_frames, sample_rate, &mut |f| {
-            progress((n as f32 + f) / active.len() as f32)
-        })?;
-        let path = out_dir.join(format!("trk{}.wav", tr + 1));
-        write_wav_stereo_i16(&path, sample_rate, &buf)?;
-        written.push(path);
-    }
-    Ok(written)
 }
