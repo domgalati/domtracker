@@ -6,3 +6,6 @@ log.txt
 .DS_Store
 .domtracker-autosave.dtr*
 autosave-backup.dtr
+
+# Songs made with DomTracker, and the samples and videos that go with them
+/songs/
