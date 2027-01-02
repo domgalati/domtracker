@@ -29,7 +29,9 @@ export DOMTRACKER_HEIGHT="$DISPLAY_HEIGHT"
 
 $ESUDO chmod +x "$GAMEDIR/$BINARY"
 
-$GPTOKEYB2 "$BINARY" -x &
+# Only for the SELECT + START force-quit. DomTracker reads the pad itself, and -x would
+# add a virtual pad beside it, so that every press arrived twice.
+$GPTOKEYB2 "$BINARY" &
 pm_platform_helper "$GAMEDIR/$BINARY"
 ./"$BINARY"
 
