@@ -99,7 +99,7 @@ These links always get the newest version. See [what's new](https://github.com/d
 2. Copy `DomTracker.sh` and the `domtracker` folder into `roms/ports` on your SD card or over the network.
 3. Update the games list, then open **DomTracker** from Ports.
 
-Your songs are saved in the `domtracker` folder. To update, copy the new files over the old ones; your songs stay put.
+Your songs are saved in `domtracker/songs`, unless you choose another folder. To update, copy the new files over the old ones; your songs stay put.
 
 Other 64-bit ARM Linux handhelds may work too, but haven't been tested. If the picture is the wrong size, change `DOMTRACKER_WIDTH` and `DOMTRACKER_HEIGHT` in `DomTracker.sh`.
 
@@ -125,10 +125,10 @@ Works on Apple silicon and Intel Macs, with macOS 11 or newer.
 2. Drag **DomTracker** to your Applications folder and open it.
 3. macOS will block it the first time, because the app isn't registered with Apple. Open **System Settings > Privacy & Security**, scroll down and choose **Open Anyway**. On macOS 14 or older, you can right-click the app and choose **Open** instead.
 
-Your songs are saved in `DomTracker` inside your Music folder.
+Your songs are saved in `DomTracker/songs` inside your Music folder, unless you choose another folder.
 
 ## Your first five minutes
-DomTracker opens with a demo song. Gamepads work on a PC too, and the hints at the bottom of the screen follow whichever you're using.
+DomTracker opens with a demo song the first time, and after that with the last song you had open. Gamepads work on a PC too, and the hints at the bottom of the screen follow whichever you're using.
 
 | | Handheld | Keyboard |
 | --- | --- | --- |
@@ -150,7 +150,7 @@ Four things worth knowing early:
 - **Lost?** Hold **Select** on a handheld, or **Shift** on a keyboard, to see a map of every screen.
 - **Not sure what a button does?** Hold it, and the bottom of the screen shows what the others do together with it.
 - **Made a mistake?** Hold **Audition** and press **Edit** to undo.
-- **Saving** is on the PROJECT screen, above SONG.
+- **Saving** is on the PROJECT screen, above SONG. So are the settings, such as themes and swapping A and B.
 
 The **[manual](docs/MANUAL.md)** covers everything else, including all the effect commands.
 

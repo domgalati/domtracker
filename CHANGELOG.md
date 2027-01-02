@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.9.0-beta.10
 
-Choose where your songs go, and a screen for settings.
+Choose the folder and name when you save, and change how DomTracker looks and works on a new settings screen. It now opens with the last song you worked on.
 
 ### Files
 - `SAVE` writes back to the file a song came from, in whatever folder that is. It used to make a second copy in DomTracker's own folder, even for a song opened from a bundle or an imported `.mod`. `PROJECT` shows the file it will write.

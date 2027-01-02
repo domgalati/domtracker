@@ -35,8 +35,8 @@ Look at redrawn pictures before committing them. They should still show what the
 - [ ] Tag that commit and push the tag:
 
 ```bash
-git tag v0.9.0-beta.8
-git push origin v0.9.0-beta.8
+git tag v0.9.0-beta.10
+git push origin v0.9.0-beta.10
 ```
 
 - [ ] When it's done, check that the release has five files: Brick, Windows, macOS, Linux and `SHA256SUMS.txt`.
