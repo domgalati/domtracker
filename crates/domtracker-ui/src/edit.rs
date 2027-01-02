@@ -5,11 +5,11 @@ use std::collections::VecDeque;
 
 use domtracker_core::fx::{FxCmd, FxSlot};
 use domtracker_core::model::{
-    InstrumentKind, Project, CHAIN_STEPS, EMPTY_U8, INSTRUMENT_COUNT, PHRASE_STEPS, SONG_ROWS, TABLE_COUNT,
+    Project, CHAIN_STEPS, EMPTY_U8, INSTRUMENT_COUNT, PHRASE_STEPS, SONG_ROWS, TABLE_COUNT,
     TABLE_STEPS, TRACK_COUNT,
 };
 
-use crate::state::{fx_control, step_fx, Button, InstPage, Screen, UiAction, UiState};
+use crate::state::{fx_control, step_fx, Button, Screen, UiAction, UiState};
 
 const UNDO_LIMIT: usize = 64;
 /// How long Edit must be held to accept a dialog that discards work.
@@ -501,6 +501,9 @@ impl UiState {
 
     /// Whether the clipboard has something that would go in here.
     pub(crate) fn can_paste(&self, project: &Project) -> bool {
+        if self.screen == Screen::Instrument {
+            return self.inst_clip.is_some();
+        }
         let Some(&first) = self.clipboard.cells.first().and_then(|r| r.first()) else { return false };
         if self.grid_dims().is_none() || self.on_song_row() {
             return false;
@@ -513,6 +516,9 @@ impl UiState {
     }
 
     pub(crate) fn paste(&mut self, project: &mut Project) {
+        if self.screen == Screen::Instrument {
+            return self.paste_instrument(project);
+        }
         let Some((rows, cols)) = self.grid_dims() else {
             self.set_status("CAN'T PASTE ON THIS SCREEN");
             return;
@@ -582,16 +588,8 @@ impl UiState {
                 let n = project.instruments.len() as i32;
                 self.inst_id = (self.inst_id as i32 + dx * 16).rem_euclid(n) as u8;
                 let inst = &project.instruments[self.inst_id as usize];
-                match (dy, self.page(inst)) {
-                    (1, InstPage::Main) => self.inst_page = InstPage::Mod(0),
-                    (-1, InstPage::Main) if inst.kind == InstrumentKind::Analog => {
-                        self.inst_page = InstPage::Osc(0);
-                    }
-                    (-1, InstPage::Main) if inst.kind == InstrumentKind::Sampler => {
-                        self.inst_page = InstPage::Loop(0);
-                    }
-                    (1, InstPage::Osc(_) | InstPage::Loop(_)) | (-1, InstPage::Mod(_)) => self.inst_page = InstPage::Main,
-                    _ => {}
+                if let Some(page) = Self::next_inst_page(inst.kind, self.page(inst), dy).filter(|_| dy != 0) {
+                    self.inst_page = page;
                 }
             }
             Screen::Table => {
@@ -669,7 +667,7 @@ impl UiState {
 pub enum ConfirmKind {
     /// Proceeding throws away unsaved edits, so Edit must be held.
     Discard(Box<UiAction>),
-    /// Saving would replace a different song's file, so Edit must be held.
+    /// `next` would replace a different song's file or an instrument's, so Edit must be held.
     Overwrite { file: String, next: Box<UiAction> },
     /// An autosave from a previous session was found.
     Recover,
@@ -703,9 +701,14 @@ impl UiState {
 
     /// Asks before saving over another song. `next` runs after the save.
     pub fn ask_overwrite(&mut self, file: String, next: Box<UiAction>) {
+        self.ask_replace("REPLACE EXISTING SONG?", file, UiAction::OverwriteThen(next));
+    }
+
+    /// Asks before replacing a file. `next` does it.
+    pub(crate) fn ask_replace(&mut self, title: &'static str, file: String, next: UiAction) {
         self.confirm = Some(Confirm {
-            kind: ConfirmKind::Overwrite { file, next },
-            title: "REPLACE EXISTING SONG?",
+            kind: ConfirmKind::Overwrite { file, next: Box::new(next) },
+            title,
             held_ms: 0,
             armed: !self.held.edit,
         });
@@ -790,8 +793,7 @@ impl UiState {
         let holding = self.held.edit;
         let Some(c) = &mut self.confirm else { return UiAction::None };
         let accepted = match &c.kind {
-            ConfirmKind::Discard(next) => (**next).clone(),
-            ConfirmKind::Overwrite { next, .. } => UiAction::OverwriteThen(next.clone()),
+            ConfirmKind::Discard(next) | ConfirmKind::Overwrite { next, .. } => (**next).clone(),
             ConfirmKind::Recover | ConfirmKind::Notice(_) => return UiAction::None,
         };
         if !(holding && c.armed) {

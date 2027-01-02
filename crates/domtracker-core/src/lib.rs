@@ -3,6 +3,7 @@ pub mod fx;
 pub mod import;
 pub mod io;
 pub mod model;
+pub mod patch;
 pub mod perform;
 pub mod sequencer;
 pub mod slicer;

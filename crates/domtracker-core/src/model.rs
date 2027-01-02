@@ -995,22 +995,6 @@ impl Project {
             .map(|(i, _)| i as u8)
     }
 
-    pub fn next_unused_table(&self) -> Option<u8> {
-        self.tables
-            .iter()
-            .enumerate()
-            .find(|(_, t)| t.is_empty())
-            .map(|(i, _)| i as u8)
-    }
-
-    pub fn next_unused_instrument(&self) -> Option<u8> {
-        self.instruments
-            .iter()
-            .enumerate()
-            .find(|(_, inst)| inst.kind == InstrumentKind::None)
-            .map(|(i, _)| i as u8)
-    }
-
     /// Computes exact Renoise-style beat-sync playback rate ratio for a sample
     /// given the sample's native length/rate, sync line count, current BPM, groove, and host sample rate.
     pub fn beat_sync_rate(

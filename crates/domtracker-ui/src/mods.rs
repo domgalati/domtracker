@@ -151,7 +151,7 @@ impl UiState {
             fb.draw_str_px(205, 178 + i * 9, line, t.accent, None);
         }
         fb.draw_str_px(205, 197, &self.hint("{A}:AUDITION"), t.dim, None);
-        fb.draw_str_px(205, 207, &self.hint("{O}+↑:MAIN"), t.dim, None);
+        fb.draw_str_px(205, 207, &self.hint("{O}+↑↓:MAIN/FILE"), t.dim, None);
     }
 }
 

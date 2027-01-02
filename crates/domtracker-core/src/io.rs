@@ -7,7 +7,7 @@ use std::path::Path;
 use crate::fx::{FxCmd, FxSlot};
 use crate::model::{
     BeatSyncMode, FilterMode, Groove, Instrument, InstrumentKind, ModDest, ModKind, Modulator, Osc, OscWave, Project,
-    SampleBuffer, SamplePlayMode, SliceShape, EMPTY_U8, FX_COLS, GROOVE_STEPS, MAX_SLICES, PHRASE_STEPS, SONG_ROWS,
+    SampleBuffer, SamplePlayMode, SliceShape, Table, EMPTY_U8, FX_COLS, GROOVE_STEPS, MAX_SLICES, PHRASE_STEPS, SONG_ROWS,
     TABLE_STEPS, TRACK_COUNT,
 };
 
@@ -396,6 +396,159 @@ pub fn write_wav_stereo_i16(path: &Path, sample_rate: u32, stereo: &[f32]) -> io
     fs::write(path, buf)
 }
 
+/// Writes a table, as every kind of file keeps it.
+pub(crate) fn write_table(out: &mut String, ti: usize, tbl: &Table) {
+    if tbl.is_empty() {
+        return;
+    }
+    for (ri, row) in tbl.rows.iter().enumerate() {
+        if row.transpose != 0 || row.velocity != EMPTY_U8 || row.fx.iter().any(|f| !f.is_empty())
+        {
+            out.push_str(&format!(
+                "TB {:02X} {:X} {} {:02X}",
+                ti, ri, row.transpose, row.velocity
+            ));
+            for f in row.fx {
+                out.push_str(&format!(" {} {:02X}", f.cmd.code(), f.val));
+            }
+            out.push('\n');
+        }
+    }
+}
+
+/// Writes an instrument, as every kind of file keeps it. A new setting goes here and in `read_instrument_line`.
+pub(crate) fn write_instrument(out: &mut String, ii: usize, inst: &Instrument) {
+    if inst.kind == InstrumentKind::None {
+        return;
+    }
+    let kind_id = match inst.kind {
+        InstrumentKind::None => 0,
+        InstrumentKind::Macrosynth => 1,
+        InstrumentKind::Sampler => 3,
+        InstrumentKind::Chiptune => 4,
+        InstrumentKind::Analog => 5,
+        InstrumentKind::Rings => 6,
+    };
+    let sync_id = match inst.beat_sync {
+        BeatSyncMode::Off => 0,
+        BeatSyncMode::Repitch => 1,
+    };
+    let flt_id = match inst.filter_mode {
+        FilterMode::Off => 0,
+        FilterMode::LowPass => 1,
+        FilterMode::HighPass => 2,
+        FilterMode::BandPass => 3,
+        FilterMode::LpHp => 4,
+        FilterMode::LowPass24 => 5,
+    };
+    out.push_str(&format!(
+        "IN {:02X} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+        ii,
+        kind_id,
+        inst.shape,
+        inst.timbre,
+        inst.color,
+        sync_id,
+        inst.sync_lines,
+        inst.slices,
+        inst.env_attack,
+        inst.env_hold,
+        inst.env_decay,
+        flt_id,
+        inst.cutoff,
+        inst.resonance,
+        inst.volume,
+        inst.pan,
+        inst.chorus_send,
+        inst.delay_send,
+        inst.reverb_send,
+        if inst.transpose_enabled { 1 } else { 0 },
+    ));
+    if let Some(ref spath) = inst.sample_path {
+        out.push_str(&format!("SP {:02X} {}\n", ii, spath));
+    } else if inst.sample_slot.is_some() && inst.sample_name == DEMO_BREAK_NAME {
+        // The built-in break has no file on disk, so record that it must be regenerated.
+        out.push_str(&format!("SB {:02X}\n", ii));
+    }
+    if !inst.name.trim().is_empty() {
+        out.push_str(&format!("INAME {:02X} {}\n", ii, inst.name.trim()));
+    }
+    out.push_str(&format!(
+        "IX {:02X} {} {} {} {} {} {} 255 255", // a sample length and a dry level that nothing could change
+        ii,
+        inst.play_mode as u8,
+        inst.transpose,
+        inst.default_table,
+        inst.fine_tune,
+        inst.base_note,
+        inst.sample_start,
+    ));
+    for m in &inst.mods {
+        out.push_str(&format!(
+            " {} {} {} {} {}",
+            m.kind as u8, m.dest as u8, m.amount, m.rate, m.decay
+        ));
+    }
+    out.push('\n');
+    // Sustain and release of the volume envelope, then of each modulator's
+    let [m1, m2] = &inst.mods;
+    let ev = [inst.env_sustain, inst.env_release, m1.sustain, m1.release, m2.sustain, m2.release];
+    if ev != [0; 6] {
+        out.push_str(&format!("EV {:02X}", ii));
+        for v in ev {
+            out.push_str(&format!(" {}", v));
+        }
+        out.push('\n');
+    }
+    if inst.oscs != Osc::DEFAULT {
+        out.push_str(&format!("OS {:02X}", ii));
+        for o in &inst.oscs {
+            out.push_str(&format!(" {} {} {} {}", o.wave as u8, o.level, o.tune, o.fine));
+        }
+        out.push('\n');
+    }
+    if inst.fm != [0; 2] {
+        out.push_str(&format!("FM {:02X} {} {}\n", ii, inst.fm[0], inst.fm[1]));
+    }
+    if (inst.damp, inst.position) != (Instrument::DAMP, Instrument::POSITION) {
+        out.push_str(&format!("RG {:02X} {} {}\n", ii, inst.damp, inst.position));
+    }
+    if inst.harmonic != Instrument::HARMONIC {
+        out.push_str(&format!("HM {:02X} {}\n", ii, inst.harmonic));
+    }
+    if !inst.slice_starts.is_empty() {
+        out.push_str(&format!("SL {:02X}", ii));
+        for s in &inst.slice_starts {
+            out.push_str(&format!(" {:06X}", s));
+        }
+        out.push('\n');
+    }
+    for (i, s) in inst.slice_shapes.iter().take(inst.slices as usize).enumerate() {
+        if *s != SliceShape::default() {
+            out.push_str(&format!(
+                "SS {:02X} {:02X} {} {} {} {} {}\n",
+                ii, i, s.stop as u8, s.reverse as u8, s.volume, s.pitch, s.fade
+            ));
+        }
+    }
+    if inst.has_loop_points() {
+        out.push_str(&format!("LP {:02X} {:06X} {:06X}\n", ii, inst.loop_start, inst.loop_end));
+    }
+}
+
+/// Writes beside the target, then renames, so losing power mid-save can't truncate a file.
+pub(crate) fn write_text(path: &Path, text: &str) -> io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    {
+        let mut f = fs::File::create(&tmp)?;
+        io::Write::write_all(&mut f, text.as_bytes())?;
+        f.sync_all()?;
+    }
+    fs::rename(&tmp, path)
+}
+
 /// Saves a project in a clean, versioned plain-text `.dtr` format.
 pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
     let mut out = String::new();
@@ -453,141 +606,11 @@ pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
     }
 
     for (ti, tbl) in project.tables.iter().enumerate() {
-        if tbl.is_empty() {
-            continue;
-        }
-        for (ri, row) in tbl.rows.iter().enumerate() {
-            if row.transpose != 0 || row.velocity != EMPTY_U8 || row.fx.iter().any(|f| !f.is_empty())
-            {
-                out.push_str(&format!(
-                    "TB {:02X} {:X} {} {:02X}",
-                    ti, ri, row.transpose, row.velocity
-                ));
-                for f in row.fx {
-                    out.push_str(&format!(" {} {:02X}", f.cmd.code(), f.val));
-                }
-                out.push('\n');
-            }
-        }
+        write_table(&mut out, ti, tbl);
     }
 
     for (ii, inst) in project.instruments.iter().enumerate() {
-        if inst.kind == InstrumentKind::None {
-            continue;
-        }
-        let kind_id = match inst.kind {
-            InstrumentKind::None => 0,
-            InstrumentKind::Macrosynth => 1,
-            InstrumentKind::Sampler => 3,
-            InstrumentKind::Chiptune => 4,
-            InstrumentKind::Analog => 5,
-            InstrumentKind::Rings => 6,
-        };
-        let sync_id = match inst.beat_sync {
-            BeatSyncMode::Off => 0,
-            BeatSyncMode::Repitch => 1,
-        };
-        let flt_id = match inst.filter_mode {
-            FilterMode::Off => 0,
-            FilterMode::LowPass => 1,
-            FilterMode::HighPass => 2,
-            FilterMode::BandPass => 3,
-            FilterMode::LpHp => 4,
-            FilterMode::LowPass24 => 5,
-        };
-        out.push_str(&format!(
-            "IN {:02X} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
-            ii,
-            kind_id,
-            inst.shape,
-            inst.timbre,
-            inst.color,
-            sync_id,
-            inst.sync_lines,
-            inst.slices,
-            inst.env_attack,
-            inst.env_hold,
-            inst.env_decay,
-            flt_id,
-            inst.cutoff,
-            inst.resonance,
-            inst.volume,
-            inst.pan,
-            inst.chorus_send,
-            inst.delay_send,
-            inst.reverb_send,
-            if inst.transpose_enabled { 1 } else { 0 },
-        ));
-        if let Some(ref spath) = inst.sample_path {
-            out.push_str(&format!("SP {:02X} {}\n", ii, spath));
-        } else if inst.sample_slot.is_some() && inst.sample_name == DEMO_BREAK_NAME {
-            // The built-in break has no file on disk, so record that it must be regenerated.
-            out.push_str(&format!("SB {:02X}\n", ii));
-        }
-        if !inst.name.trim().is_empty() {
-            out.push_str(&format!("INAME {:02X} {}\n", ii, inst.name.trim()));
-        }
-        out.push_str(&format!(
-            "IX {:02X} {} {} {} {} {} {} 255 255", // a sample length and a dry level that nothing could change
-            ii,
-            inst.play_mode as u8,
-            inst.transpose,
-            inst.default_table,
-            inst.fine_tune,
-            inst.base_note,
-            inst.sample_start,
-        ));
-        for m in &inst.mods {
-            out.push_str(&format!(
-                " {} {} {} {} {}",
-                m.kind as u8, m.dest as u8, m.amount, m.rate, m.decay
-            ));
-        }
-        out.push('\n');
-        // Sustain and release of the volume envelope, then of each modulator's
-        let [m1, m2] = &inst.mods;
-        let ev = [inst.env_sustain, inst.env_release, m1.sustain, m1.release, m2.sustain, m2.release];
-        if ev != [0; 6] {
-            out.push_str(&format!("EV {:02X}", ii));
-            for v in ev {
-                out.push_str(&format!(" {}", v));
-            }
-            out.push('\n');
-        }
-        if inst.oscs != Osc::DEFAULT {
-            out.push_str(&format!("OS {:02X}", ii));
-            for o in &inst.oscs {
-                out.push_str(&format!(" {} {} {} {}", o.wave as u8, o.level, o.tune, o.fine));
-            }
-            out.push('\n');
-        }
-        if inst.fm != [0; 2] {
-            out.push_str(&format!("FM {:02X} {} {}\n", ii, inst.fm[0], inst.fm[1]));
-        }
-        if (inst.damp, inst.position) != (Instrument::DAMP, Instrument::POSITION) {
-            out.push_str(&format!("RG {:02X} {} {}\n", ii, inst.damp, inst.position));
-        }
-        if inst.harmonic != Instrument::HARMONIC {
-            out.push_str(&format!("HM {:02X} {}\n", ii, inst.harmonic));
-        }
-        if !inst.slice_starts.is_empty() {
-            out.push_str(&format!("SL {:02X}", ii));
-            for s in &inst.slice_starts {
-                out.push_str(&format!(" {:06X}", s));
-            }
-            out.push('\n');
-        }
-        for (i, s) in inst.slice_shapes.iter().take(inst.slices as usize).enumerate() {
-            if *s != SliceShape::default() {
-                out.push_str(&format!(
-                    "SS {:02X} {:02X} {} {} {} {} {}\n",
-                    ii, i, s.stop as u8, s.reverse as u8, s.volume, s.pitch, s.fade
-                ));
-            }
-        }
-        if inst.has_loop_points() {
-            out.push_str(&format!("LP {:02X} {:06X} {:06X}\n", ii, inst.loop_start, inst.loop_end));
-        }
+        write_instrument(&mut out, ii, inst);
     }
 
     for (gi, groove) in project.grooves.iter().enumerate() {
@@ -625,16 +648,7 @@ pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
         out.push('\n');
     }
 
-    // Write beside the target, then rename, so losing power mid-save can't truncate a song.
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = std::path::PathBuf::from(tmp);
-    {
-        let mut f = fs::File::create(&tmp)?;
-        io::Write::write_all(&mut f, out.as_bytes())?;
-        f.sync_all()?;
-    }
-    fs::rename(&tmp, path)
+    write_text(path, &out)
 }
 
 /// Bundles the project and copies/exports every used sample into a self-contained folder:
@@ -764,201 +778,6 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
                     }
                 }
             }
-            "TB" if parts.len() >= 5 + FX_COLS * 2 => {
-                if let (Ok(ti), Ok(ri), Ok(tr), Ok(vel)) = (
-                    usize::from_str_radix(parts[1], 16),
-                    usize::from_str_radix(parts[2], 16),
-                    parts[3].parse::<i8>(),
-                    u8::from_str_radix(parts[4], 16),
-                ) {
-                    if ti < p.tables.len() && ri < TABLE_STEPS {
-                        let row = &mut p.tables[ti].rows[ri];
-                        row.transpose = tr;
-                        row.velocity = vel;
-                        for c in 0..FX_COLS {
-                            let val = u8::from_str_radix(parts[6 + c * 2], 16).unwrap_or(0);
-                            row.fx[c] = FxSlot::from_file(parts[5 + c * 2], val);
-                        }
-                    }
-                }
-            }
-            "IN" if parts.len() >= 20 => {
-                if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
-                    if ii < p.instruments.len() {
-                        let inst = &mut p.instruments[ii];
-                        inst.kind = match parts[2].parse::<u8>().unwrap_or(0) {
-                            1 => InstrumentKind::Macrosynth,
-                            3 => InstrumentKind::Sampler,
-                            4 => InstrumentKind::Chiptune,
-                            5 => InstrumentKind::Analog,
-                            6 => InstrumentKind::Rings,
-                            _ => InstrumentKind::None,
-                        };
-                        inst.shape = parts[3].parse().unwrap_or(0);
-                        inst.timbre = parts[4].parse().unwrap_or(0x80);
-                        inst.color = parts[5].parse().unwrap_or(0x80);
-                        inst.beat_sync = if parts[6].parse::<u8>().unwrap_or(0) == 1 {
-                            BeatSyncMode::Repitch
-                        } else {
-                            BeatSyncMode::Off
-                        };
-                        inst.sync_lines = parts[7].parse().unwrap_or(16);
-                        inst.slices = parts[8].parse().unwrap_or(0);
-                        inst.env_attack = parts[9].parse().unwrap_or(2);
-                        inst.env_hold = parts[10].parse().unwrap_or(16);
-                        inst.env_decay = parts[11].parse().unwrap_or(0x90);
-                        inst.filter_mode = match parts[12].parse::<u8>().unwrap_or(1) {
-                            0 => FilterMode::Off,
-                            1 => FilterMode::LowPass,
-                            2 => FilterMode::HighPass,
-                            3 => FilterMode::BandPass,
-                            5 => FilterMode::LowPass24,
-                            _ => FilterMode::LpHp,
-                        };
-                        inst.cutoff = parts[13].parse().unwrap_or(0xFF);
-                        inst.resonance = parts[14].parse().unwrap_or(0);
-                        inst.volume = parts[15].parse().unwrap_or(0xA0);
-                        inst.pan = parts[16].parse().unwrap_or(0x80);
-                        inst.chorus_send = parts[17].parse().unwrap_or(0);
-                        inst.delay_send = parts[18].parse().unwrap_or(0);
-                        inst.reverb_send = parts[19].parse().unwrap_or(0);
-                        inst.transpose_enabled = if parts.len() >= 21 {
-                            parts[20].parse::<u8>().unwrap_or(1) != 0
-                        } else {
-                            inst.kind != InstrumentKind::Sampler
-                        };
-                    }
-                }
-            }
-            "SB" if parts.len() >= 2 => {
-                if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
-                    if ii < p.instruments.len() {
-                        let slot = p.samples.len() as u16;
-                        p.samples.push(make_demo_breakbeat(DEMO_BREAK_RATE));
-                        p.instruments[ii].sample_slot = Some(slot);
-                        p.instruments[ii].sample_name = DEMO_BREAK_NAME.to_string();
-                    }
-                }
-            }
-            "INAME" if parts.len() >= 3 => {
-                if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
-                    if ii < p.instruments.len() {
-                        p.instruments[ii].name = parts[2..].join(" ");
-                    }
-                }
-            }
-            "IX" if parts.len() >= 20 => {
-                if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
-                    if ii < p.instruments.len() {
-                        let inst = &mut p.instruments[ii];
-                        inst.play_mode =
-                            SamplePlayMode::Forward.step(parts[2].parse::<u8>().unwrap_or(0) as i32);
-                        inst.transpose = parts[3].parse().unwrap_or(0);
-                        inst.default_table = parts[4].parse().unwrap_or(EMPTY_U8);
-                        inst.fine_tune = parts[5].parse().unwrap_or(0);
-                        inst.base_note = parts[6].parse().unwrap_or(60);
-                        inst.sample_start = parts[7].parse().unwrap_or(0);
-                        for (mi, m) in inst.mods.iter_mut().enumerate() {
-                            let f = &parts[10 + mi * 5..15 + mi * 5];
-                            m.kind = ModKind::Off.step(f[0].parse::<u8>().unwrap_or(0) as i32);
-                            m.dest = ModDest::Off.step(f[1].parse::<u8>().unwrap_or(0) as i32);
-                            m.amount = f[2].parse().unwrap_or(0);
-                            m.rate = f[3].parse().unwrap_or(0);
-                            m.decay = f[4].parse().unwrap_or(0);
-                        }
-                    }
-                }
-            }
-            // Older versions skip this, so their envelopes fade to silence and stop at once
-            "EV" if parts.len() >= 8 => {
-                if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
-                    if ii < p.instruments.len() {
-                        let v = |i: usize| parts[2 + i].parse().unwrap_or(0);
-                        let inst = &mut p.instruments[ii];
-                        (inst.env_sustain, inst.env_release) = (v(0), v(1));
-                        for (mi, m) in inst.mods.iter_mut().enumerate() {
-                            (m.sustain, m.release) = (v(2 + mi * 2), v(3 + mi * 2));
-                        }
-                    }
-                }
-            }
-            "OS" if parts.len() >= 14 => {
-                if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
-                    if ii < p.instruments.len() {
-                        for (o, f) in p.instruments[ii].oscs.iter_mut().zip(parts[2..].chunks(4)) {
-                            let signed = |s: &str, max: i8| s.parse().unwrap_or(0i8).clamp(-max, max);
-                            *o = Osc {
-                                wave: OscWave::from_index(f[0].parse().unwrap_or(0)),
-                                level: f[1].parse().unwrap_or(0),
-                                tune: signed(f[2], Osc::MAX_TUNE),
-                                fine: signed(f[3], Osc::MAX_FINE),
-                            };
-                        }
-                    }
-                }
-            }
-            // Oscillators bending each other; older versions skip this and play them plain
-            "FM" if parts.len() >= 4 => {
-                if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
-                    if ii < p.instruments.len() {
-                        p.instruments[ii].fm = [parts[2].parse().unwrap_or(0), parts[3].parse().unwrap_or(0)];
-                    }
-                }
-            }
-            // What only the Plaits models have; older versions don't have those either
-            "HM" if parts.len() >= 3 => {
-                if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
-                    if let Some(inst) = p.instruments.get_mut(ii) {
-                        inst.harmonic = parts[2].parse().unwrap_or(Instrument::HARMONIC);
-                    }
-                }
-            }
-            // How long Rings rings, and where it's struck
-            "RG" if parts.len() >= 4 => {
-                if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
-                    if let Some(inst) = p.instruments.get_mut(ii) {
-                        inst.damp = parts[2].parse().unwrap_or(Instrument::DAMP);
-                        inst.position = parts[3].parse().unwrap_or(Instrument::POSITION);
-                    }
-                }
-            }
-            // Slices with their own starts; older versions skip this and cut equal ones instead
-            "SL" if parts.len() >= 3 => {
-                let starts: Result<Vec<u32>, _> =
-                    parts[2..].iter().map(|s| u32::from_str_radix(s, 16)).collect();
-                if let (Ok(ii), Ok(starts)) = (usize::from_str_radix(parts[1], 16), starts) {
-                    if ii < p.instruments.len() && starts.windows(2).all(|w| w[0] < w[1]) {
-                        p.instruments[ii].set_slice_starts(starts);
-                    }
-                }
-            }
-            // How a slice plays; older versions skip this and play it as recorded
-            "SS" if parts.len() >= 8 => {
-                if let (Ok(ii), Ok(i)) = (usize::from_str_radix(parts[1], 16), u8::from_str_radix(parts[2], 16)) {
-                    if ii < p.instruments.len() && (i as usize) < MAX_SLICES {
-                        let signed = |s: &str, max: i8| s.parse().unwrap_or(0i8).clamp(-max, max);
-                        let shape = SliceShape {
-                            stop: parts[3] == "1",
-                            reverse: parts[4] == "1",
-                            volume: parts[5].parse().unwrap_or(0x80),
-                            pitch: signed(parts[6], SliceShape::MAX_PITCH),
-                            fade: signed(parts[7], SliceShape::MAX_FADE),
-                        };
-                        p.instruments[ii].set_slice_shape(i, shape);
-                    }
-                }
-            }
-            // Loop points; older versions skip this and loop the whole sample
-            "LP" if parts.len() >= 4 => {
-                let frame = |s: &str| u32::from_str_radix(s, 16);
-                if let (Ok(ii), Ok(start), Ok(end)) =
-                    (usize::from_str_radix(parts[1], 16), frame(parts[2]), frame(parts[3]))
-                {
-                    if ii < p.instruments.len() {
-                        (p.instruments[ii].loop_start, p.instruments[ii].loop_end) = (start, end);
-                    }
-                }
-            }
             "GR" if parts.len() >= 2 + GROOVE_STEPS => {
                 if let Ok(gi) = usize::from_str_radix(parts[1], 16) {
                     if gi < p.grooves.len() {
@@ -1006,9 +825,8 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
                                     base_dir.join(candidate)
                                 };
                                 if let Ok(buf) = load_wav(&resolved) {
-                                    let slot = p.samples.len() as u16;
                                     let sname = buf.name.clone();
-                                    p.samples.push(buf);
+                                    let slot = p.add_sample(buf);
                                     p.instruments[ii].sample_slot = Some(slot);
                                     p.instruments[ii].sample_name = sname;
                                 }
@@ -1020,8 +838,209 @@ pub fn load_project(path: &Path) -> io::Result<Project> {
                     }
                 }
             }
-            _ => {}
+            _ => read_instrument_line(&mut p, &parts),
         }
     }
     Ok(p)
+}
+
+/// Reads a line that `write_table` or `write_instrument` wrote, except for `SP`. Ignores any other.
+pub(crate) fn read_instrument_line(p: &mut Project, parts: &[&str]) {
+    match parts[0] {
+        "TB" if parts.len() >= 5 + FX_COLS * 2 => {
+            if let (Ok(ti), Ok(ri), Ok(tr), Ok(vel)) = (
+                usize::from_str_radix(parts[1], 16),
+                usize::from_str_radix(parts[2], 16),
+                parts[3].parse::<i8>(),
+                u8::from_str_radix(parts[4], 16),
+            ) {
+                if ti < p.tables.len() && ri < TABLE_STEPS {
+                    let row = &mut p.tables[ti].rows[ri];
+                    row.transpose = tr;
+                    row.velocity = vel;
+                    for c in 0..FX_COLS {
+                        let val = u8::from_str_radix(parts[6 + c * 2], 16).unwrap_or(0);
+                        row.fx[c] = FxSlot::from_file(parts[5 + c * 2], val);
+                    }
+                }
+            }
+        }
+        "IN" if parts.len() >= 20 => {
+            if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
+                if ii < p.instruments.len() {
+                    let inst = &mut p.instruments[ii];
+                    inst.kind = match parts[2].parse::<u8>().unwrap_or(0) {
+                        1 => InstrumentKind::Macrosynth,
+                        3 => InstrumentKind::Sampler,
+                        4 => InstrumentKind::Chiptune,
+                        5 => InstrumentKind::Analog,
+                        6 => InstrumentKind::Rings,
+                        _ => InstrumentKind::None,
+                    };
+                    inst.shape = parts[3].parse().unwrap_or(0);
+                    inst.timbre = parts[4].parse().unwrap_or(0x80);
+                    inst.color = parts[5].parse().unwrap_or(0x80);
+                    inst.beat_sync = if parts[6].parse::<u8>().unwrap_or(0) == 1 {
+                        BeatSyncMode::Repitch
+                    } else {
+                        BeatSyncMode::Off
+                    };
+                    inst.sync_lines = parts[7].parse().unwrap_or(16);
+                    inst.slices = parts[8].parse().unwrap_or(0);
+                    inst.env_attack = parts[9].parse().unwrap_or(2);
+                    inst.env_hold = parts[10].parse().unwrap_or(16);
+                    inst.env_decay = parts[11].parse().unwrap_or(0x90);
+                    inst.filter_mode = match parts[12].parse::<u8>().unwrap_or(1) {
+                        0 => FilterMode::Off,
+                        1 => FilterMode::LowPass,
+                        2 => FilterMode::HighPass,
+                        3 => FilterMode::BandPass,
+                        5 => FilterMode::LowPass24,
+                        _ => FilterMode::LpHp,
+                    };
+                    inst.cutoff = parts[13].parse().unwrap_or(0xFF);
+                    inst.resonance = parts[14].parse().unwrap_or(0);
+                    inst.volume = parts[15].parse().unwrap_or(0xA0);
+                    inst.pan = parts[16].parse().unwrap_or(0x80);
+                    inst.chorus_send = parts[17].parse().unwrap_or(0);
+                    inst.delay_send = parts[18].parse().unwrap_or(0);
+                    inst.reverb_send = parts[19].parse().unwrap_or(0);
+                    inst.transpose_enabled = if parts.len() >= 21 {
+                        parts[20].parse::<u8>().unwrap_or(1) != 0
+                    } else {
+                        inst.kind != InstrumentKind::Sampler
+                    };
+                }
+            }
+        }
+        "SB" if parts.len() >= 2 => {
+            if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
+                if ii < p.instruments.len() {
+                    let slot = p.add_sample(make_demo_breakbeat(DEMO_BREAK_RATE));
+                    p.instruments[ii].sample_slot = Some(slot);
+                    p.instruments[ii].sample_name = DEMO_BREAK_NAME.to_string();
+                }
+            }
+        }
+        "INAME" if parts.len() >= 3 => {
+            if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
+                if ii < p.instruments.len() {
+                    p.instruments[ii].name = parts[2..].join(" ");
+                }
+            }
+        }
+        "IX" if parts.len() >= 20 => {
+            if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
+                if ii < p.instruments.len() {
+                    let inst = &mut p.instruments[ii];
+                    inst.play_mode =
+                        SamplePlayMode::Forward.step(parts[2].parse::<u8>().unwrap_or(0) as i32);
+                    inst.transpose = parts[3].parse().unwrap_or(0);
+                    inst.default_table = parts[4].parse().unwrap_or(EMPTY_U8);
+                    inst.fine_tune = parts[5].parse().unwrap_or(0);
+                    inst.base_note = parts[6].parse().unwrap_or(60);
+                    inst.sample_start = parts[7].parse().unwrap_or(0);
+                    for (mi, m) in inst.mods.iter_mut().enumerate() {
+                        let f = &parts[10 + mi * 5..15 + mi * 5];
+                        m.kind = ModKind::Off.step(f[0].parse::<u8>().unwrap_or(0) as i32);
+                        m.dest = ModDest::Off.step(f[1].parse::<u8>().unwrap_or(0) as i32);
+                        m.amount = f[2].parse().unwrap_or(0);
+                        m.rate = f[3].parse().unwrap_or(0);
+                        m.decay = f[4].parse().unwrap_or(0);
+                    }
+                }
+            }
+        }
+        // Older versions skip this, so their envelopes fade to silence and stop at once
+        "EV" if parts.len() >= 8 => {
+            if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
+                if ii < p.instruments.len() {
+                    let v = |i: usize| parts[2 + i].parse().unwrap_or(0);
+                    let inst = &mut p.instruments[ii];
+                    (inst.env_sustain, inst.env_release) = (v(0), v(1));
+                    for (mi, m) in inst.mods.iter_mut().enumerate() {
+                        (m.sustain, m.release) = (v(2 + mi * 2), v(3 + mi * 2));
+                    }
+                }
+            }
+        }
+        "OS" if parts.len() >= 14 => {
+            if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
+                if ii < p.instruments.len() {
+                    for (o, f) in p.instruments[ii].oscs.iter_mut().zip(parts[2..].chunks(4)) {
+                        let signed = |s: &str, max: i8| s.parse().unwrap_or(0i8).clamp(-max, max);
+                        *o = Osc {
+                            wave: OscWave::from_index(f[0].parse().unwrap_or(0)),
+                            level: f[1].parse().unwrap_or(0),
+                            tune: signed(f[2], Osc::MAX_TUNE),
+                            fine: signed(f[3], Osc::MAX_FINE),
+                        };
+                    }
+                }
+            }
+        }
+        // Oscillators bending each other; older versions skip this and play them plain
+        "FM" if parts.len() >= 4 => {
+            if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
+                if ii < p.instruments.len() {
+                    p.instruments[ii].fm = [parts[2].parse().unwrap_or(0), parts[3].parse().unwrap_or(0)];
+                }
+            }
+        }
+        // What only the Plaits models have; older versions don't have those either
+        "HM" if parts.len() >= 3 => {
+            if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
+                if let Some(inst) = p.instruments.get_mut(ii) {
+                    inst.harmonic = parts[2].parse().unwrap_or(Instrument::HARMONIC);
+                }
+            }
+        }
+        // How long Rings rings, and where it's struck
+        "RG" if parts.len() >= 4 => {
+            if let Ok(ii) = usize::from_str_radix(parts[1], 16) {
+                if let Some(inst) = p.instruments.get_mut(ii) {
+                    inst.damp = parts[2].parse().unwrap_or(Instrument::DAMP);
+                    inst.position = parts[3].parse().unwrap_or(Instrument::POSITION);
+                }
+            }
+        }
+        // Slices with their own starts; older versions skip this and cut equal ones instead
+        "SL" if parts.len() >= 3 => {
+            let starts: Result<Vec<u32>, _> =
+                parts[2..].iter().map(|s| u32::from_str_radix(s, 16)).collect();
+            if let (Ok(ii), Ok(starts)) = (usize::from_str_radix(parts[1], 16), starts) {
+                if ii < p.instruments.len() && starts.windows(2).all(|w| w[0] < w[1]) {
+                    p.instruments[ii].set_slice_starts(starts);
+                }
+            }
+        }
+        // How a slice plays; older versions skip this and play it as recorded
+        "SS" if parts.len() >= 8 => {
+            if let (Ok(ii), Ok(i)) = (usize::from_str_radix(parts[1], 16), u8::from_str_radix(parts[2], 16)) {
+                if ii < p.instruments.len() && (i as usize) < MAX_SLICES {
+                    let signed = |s: &str, max: i8| s.parse().unwrap_or(0i8).clamp(-max, max);
+                    let shape = SliceShape {
+                        stop: parts[3] == "1",
+                        reverse: parts[4] == "1",
+                        volume: parts[5].parse().unwrap_or(0x80),
+                        pitch: signed(parts[6], SliceShape::MAX_PITCH),
+                        fade: signed(parts[7], SliceShape::MAX_FADE),
+                    };
+                    p.instruments[ii].set_slice_shape(i, shape);
+                }
+            }
+        }
+        // Loop points; older versions skip this and loop the whole sample
+        "LP" if parts.len() >= 4 => {
+            let frame = |s: &str| u32::from_str_radix(s, 16);
+            if let (Ok(ii), Ok(start), Ok(end)) =
+                (usize::from_str_radix(parts[1], 16), frame(parts[2]), frame(parts[3]))
+            {
+                if ii < p.instruments.len() {
+                    (p.instruments[ii].loop_start, p.instruments[ii].loop_end) = (start, end);
+                }
+            }
+        }
+        _ => {}
+    }
 }

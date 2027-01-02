@@ -1,4 +1,5 @@
 pub mod edit;
+mod files;
 pub mod font;
 pub mod framebuffer;
 mod game;
@@ -827,6 +828,12 @@ mod tests {
                 (ui.inst_id, ui.inst_page) = (5, InstPage::Osc(row));
                 check(&mut ui);
             }
+            for row in 0..crate::files::FILE_ROWS {
+                for id in [3, 9] {
+                    (ui.inst_id, ui.inst_page) = (id, InstPage::File(row));
+                    check(&mut ui);
+                }
+            }
             ui.inst_page = InstPage::Main;
         }
         // Empty cells, and the row numbers in LIVE mode
@@ -861,9 +868,10 @@ mod tests {
         };
         for kind in InstrumentKind::ALL {
             p.instruments[0].set_kind(kind);
-            p.instruments[0].default_table = EMPTY_U8;
-            for inst_row in 0..=UiState::inst_table_row(kind) {
-                let mut ui = UiState { screen: Screen::Instrument, inst_row, ..Default::default() };
+            let clip = Some(Box::new(p.take_patch(3)));
+            for (inst_row, table) in (0..=UiState::inst_table_row(kind)).flat_map(|r| [(r, EMPTY_U8), (r, 5)]) {
+                p.instruments[0].default_table = table;
+                let mut ui = UiState { screen: Screen::Instrument, inst_row, inst_clip: clip.clone(), ..Default::default() };
                 fits(&mut ui, &p);
                 for btn in [Button::Shift, Button::Alt, Button::Opt] {
                     ui.set_button(btn, true, &mut p);
@@ -1845,7 +1853,7 @@ mod tests {
                 ui.draw_inst_title(&mut fb, &Instrument { kind, name: name.into(), ..Default::default() }, &t);
                 fb.pixels
             };
-            let room = if kind == InstrumentKind::Chiptune { 15 } else { 10 };
+            let room = if kind == InstrumentKind::Chiptune { 15 } else { 9 };
             assert!(title(&"W".repeat(room)) == title(&"W".repeat(40)), "{kind:?}");
             assert!(title(&"W".repeat(room)) != title(&"W".repeat(room - 1)), "{kind:?}");
         }

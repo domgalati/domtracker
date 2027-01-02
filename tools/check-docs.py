@@ -24,6 +24,7 @@ IMAGES = ROOT / "docs/images"
 PICTURES = {
     "chain": "chain",
     "effects": "phrase_comb_picker",
+    "file": "inst_file_sampler",
     "instrument": "inst_chip",
     "instrument-types": "inst_kinds",
     "lab": "lab_hits_pad",
