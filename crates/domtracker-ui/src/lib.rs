@@ -15,6 +15,7 @@ mod oscs;
 pub mod dev;
 pub mod perform;
 pub mod render;
+pub mod saving;
 pub mod settings;
 pub mod shapes;
 pub mod state;
@@ -595,7 +596,7 @@ mod tests {
     fn discarding_unsaved_work_needs_a_fresh_full_hold() {
         use crate::state::UiAction;
         let mut p = create_demo_project(44100);
-        let mut ui = UiState { screen: Screen::Project, project_row: 7, ..Default::default() };
+        let mut ui = UiState { screen: Screen::Project, project_row: 4, ..Default::default() };
         assert!(matches!(ui.set_button(Button::Edit, true, &mut p), UiAction::NewBlankProject));
         ui.set_button(Button::Edit, false, &mut p);
 
@@ -761,7 +762,12 @@ mod tests {
     fn font_row_steps_through_fonts_without_touching_the_song() {
         use crate::font::FontId;
         let mut p = create_demo_project(44100);
-        let mut ui = UiState { screen: Screen::Project, project_row: 9, ..Default::default() };
+        let mut ui = UiState {
+            screen: Screen::Project,
+            project_sub: crate::state::ProjectSubView::Settings,
+            settings_row: 2,
+            ..Default::default()
+        };
         tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
         assert_eq!(ui.font, FontId::Square);
         tap(&mut ui, &mut p, &[Button::Edit, Button::Left]);
@@ -851,6 +857,19 @@ mod tests {
         for sub in [Sub::Main, Sub::NameEdit, Sub::ThemeView, Sub::RenderView, Sub::TimeStats] {
             ui.project_sub = sub;
             check(&mut ui);
+        }
+        ui.project_sub = Sub::Settings;
+        for row in 0..crate::settings::SETTINGS_ROWS {
+            ui.settings_row = row;
+            check(&mut ui);
+        }
+        for bundle in [false, true] {
+            ui.open_save_as(&p, bundle, crate::state::UiAction::None);
+            for (row, naming) in [(0, false), (1, false), (1, true), (2, false)] {
+                let panel = ui.save_as.as_mut().unwrap();
+                (panel.row, panel.naming) = (row, naming);
+                check(&mut ui);
+            }
         }
     }
 
@@ -1065,14 +1084,14 @@ mod tests {
         use crate::state::UiAction;
         let mut p = create_demo_project(44100);
         let mut ui = UiState::default();
-        ui.ask_overwrite("A.dtr".into(), Box::new(UiAction::Quit));
+        ui.ask_overwrite("A.dtr".into(), "A".into(), Box::new(UiAction::Quit));
         tap(&mut ui, &mut p, &[Button::Edit]);
         assert!(matches!(ui.tick_frame(5000), UiAction::None), "a tap is not enough");
         ui.set_button(Button::Edit, true, &mut p);
-        assert!(matches!(ui.tick_frame(800), UiAction::OverwriteThen(next) if matches!(*next, UiAction::Quit)));
+        assert!(matches!(ui.tick_frame(800), UiAction::SaveTo { next, .. } if matches!(*next, UiAction::Quit)));
         ui.set_button(Button::Edit, false, &mut p);
 
-        ui.ask_overwrite("A.dtr".into(), Box::new(UiAction::Quit));
+        ui.ask_overwrite("A.dtr".into(), "A".into(), Box::new(UiAction::Quit));
         tap(&mut ui, &mut p, &[Button::Opt]);
         assert!(ui.confirm.is_none());
     }

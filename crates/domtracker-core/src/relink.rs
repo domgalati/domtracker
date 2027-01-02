@@ -250,7 +250,7 @@ impl Drop for SampleSearch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::io::{load_project, save_project, save_project_from, write_wav_stereo_i16, FORMAT_VERSION};
+    use crate::io::{load_project, save_autosave, save_project, write_wav_stereo_i16, FORMAT_VERSION};
 
     /// A new folder, removed when the test ends.
     struct Folder(PathBuf);
@@ -453,9 +453,35 @@ mod tests {
         assert_eq!(load_project(&file).unwrap_err().to_string(), "NOT A DOMTRACKER SONG");
 
         // An autosave remembers, and a real save doesn't
-        save_project_from(&Project::default(), &file, Some(next)).unwrap();
-        assert_eq!(load_project_report(&file).unwrap().1.newer_version, Some(next));
+        let home = dir.0.join("my songs").join("A.dtr");
+        save_autosave(&Project::default(), &file, Some(next), Some(&home)).unwrap();
+        assert!(fs::read_to_string(&file).unwrap().contains("\nHOME my songs/A.dtr\n"));
+        let report = load_project_report(&file).unwrap().1;
+        assert_eq!((report.newer_version, report.home), (Some(next), Some(home)));
         save_project(&Project::default(), &file).unwrap();
-        assert_eq!(load_project_report(&file).unwrap().1.newer_version, None);
+        let report = load_project_report(&file).unwrap().1;
+        assert_eq!((report.newer_version, report.home), (None, None));
+    }
+
+    #[test]
+    fn a_song_and_its_samples_can_be_moved_together_after_saving() {
+        let dir = Folder::new("together");
+        let (songs, wavs) = (dir.0.join("set/songs"), dir.0.join("set/samples"));
+        fs::create_dir_all(songs.join("samples")).unwrap();
+        fs::create_dir_all(&wavs).unwrap();
+        let mut p = Project::default();
+        let places = [songs.join("samples/a.wav"), wavs.join("b.wav"), dir.0.join("c.wav")];
+        for (i, wav) in places.iter().enumerate() {
+            write_wav_stereo_i16(wav, 44100, &[0.1 * (i + 1) as f32; 64]).unwrap();
+            p.instruments[i].set_kind(InstrumentKind::Sampler);
+            p.instruments[i].sample_path = Some(wav.to_string_lossy().into_owned());
+        }
+        save_project(&p, &songs.join("A.dtr")).unwrap();
+        let text = fs::read_to_string(songs.join("A.dtr")).unwrap();
+        assert!(text.contains("SP 00 samples/a.wav\n") && text.contains("SP 01 ../samples/b.wav\n"), "{text}");
+        fs::rename(dir.0.join("set"), dir.0.join("moved")).unwrap();
+        let (p, report) = load_project_report(&dir.0.join("moved/songs/A.dtr")).unwrap();
+        assert!(report.missing.is_empty(), "the one further away keeps its full path: {report:?}");
+        assert!(p.instruments[..3].iter().all(|i| i.sample_slot.is_some()));
     }
 }

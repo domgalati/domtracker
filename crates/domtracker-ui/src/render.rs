@@ -15,14 +15,14 @@ use domtracker_dsp::chip::{chip_params, CHIP_SHAPES};
 use domtracker_dsp::rings::RINGS_MODELS;
 
 use crate::edit::{ConfirmKind, CONFIRM_HOLD_MS};
-use crate::opening::MISSING_LINES;
+use crate::opening::{shorten, MISSING_LINES};
 use crate::framebuffer::{Color, Framebuffer, Theme, FB_H, FB_W};
 use crate::oscs::osc_summary;
 use crate::loops::loops;
 use crate::shapes::choice_name;
 use crate::state::fx_control;
 use domtracker_dsp::choices::Control;
-use crate::state::{BrowserMode, InstPage, ProjectSubView, RenderMode, Screen, UiState};
+use crate::state::{NEW_FOLDER_ROW, BrowserMode, InstPage, ProjectSubView, RenderMode, Screen, UiState};
 
 /// The meter beside a setting.
 pub(crate) enum Bar {
@@ -221,8 +221,7 @@ impl UiState {
                 fb.draw_str_px(52, 148, &self.hint("{O}:SKIP (KEEPS A BACKUP)"), t.dim, None);
             }
             ConfirmKind::Overwrite { file, .. } => {
-                let file: String = file.chars().take(36).collect();
-                fb.draw_str_px(52, 103, &file, t.fg, None);
+                fb.draw_str_px(52, 103, &shorten(file, 36), t.fg, None);
                 fb.draw_str_px(52, 118, &self.hint("HOLD {E}:REPLACE"), t.red, None);
                 let frac = c.held_ms as f32 / CONFIRM_HOLD_MS as f32;
                 fb.draw_blocks(166, 119, 17, frac, 5, 5, t.red, t.border);
@@ -264,6 +263,7 @@ impl UiState {
 
         // 2. Main Split Workspace (y = 21..224)
         match self.screen {
+            _ if self.save_as.is_some() => self.render_save_as(fb, self.save_as.as_ref().unwrap(), project, &t),
             Screen::Song => self.render_song(fb, project, playheads, peaks, &t),
             Screen::Chain => self.render_chain(fb, project, playheads, &t),
             Screen::Phrase => self.render_phrase(fb, project, playheads, &t),
@@ -444,6 +444,7 @@ impl UiState {
         let block = if self.can_paste(project) { "{A}+{O}:PASTE" } else { "{S}+{O}:BLOCK" };
         const NAME_HELP: &str = "↑↓:CHAR  ←→:POS  {A}:DEL  {E}:OK  {O}:BACK";
         match self.screen {
+            _ if self.save_as.is_some() => self.save_as_help().to_string(),
             _ if self.naming_inst.is_some() => NAME_HELP.to_string(),
             Screen::Phrase => {
                 if matches!(self.phrase_col, 3 | 5 | 7) {
@@ -483,7 +484,7 @@ impl UiState {
             Screen::Perform => self.perform.idle_help().to_string(),
             Screen::Mixer if self.mixer_col >= TRACK_COUNT => "↑↓:MOVE  ←:TRACKS  {E}+{D}:CHANGE".to_string(),
             Screen::Mixer => {
-                let what = ["LEVEL", "PAN (80=C)", "DUCK BY", "AMOUNT"][self.mixer_row];
+                let what = ["LEVEL", "PAN (80=C)", "DUCK BY", "DUCK AMOUNT"][self.mixer_row];
                 format!("{{E}}+{{D}}:{what}  {{O}}:MUTE  {{S}}+{{O}}:SOLO")
             }
             Screen::Table => format!("{{O}}+{{D}}:TABLE  {{E}}+{{D}}:EDIT  {block}"),
@@ -499,6 +500,7 @@ impl UiState {
                 ProjectSubView::ThemeView => "↑↓:COLOR  ←→:R/G/B  {E}+{D}:TUNE  {O}:BACK",
                 ProjectSubView::RenderView => "{E}+←→:CHANGE  {E} ON START:EXPORT  {O}:BACK",
                 ProjectSubView::TimeStats => "{O}:BACK",
+                ProjectSubView::Settings => self.settings_help(),
             }
             .to_string(),
         }
@@ -1401,7 +1403,7 @@ impl UiState {
         fb.draw_str_px(8, 26, "8-TRACK MIXER", t.dim, None);
         // The columns are too narrow to name their settings, so name the one under the cursor
         if self.mixer_col < TRACK_COUNT {
-            let what = ["LEVEL", "PAN", "DUCK BY", "AMOUNT"][self.mixer_row];
+            let what = ["LEVEL", "PAN", "DUCK BY", "DUCK AMOUNT"][self.mixer_row];
             fb.draw_str_px(202 - what.len() * 6, 26, what, t.accent, None);
         }
         fb.fill_rect(6, 36, 196, 1, t.border);
@@ -1508,6 +1510,7 @@ impl UiState {
             ProjectSubView::ThemeView => self.render_theme_view(fb, t),
             ProjectSubView::RenderView => self.render_render_view(fb, project, t),
             ProjectSubView::TimeStats => self.render_time_stats(fb, project, t),
+            ProjectSubView::Settings => self.render_settings(fb, t),
         }
     }
 
@@ -1550,19 +1553,21 @@ impl UiState {
         fb.draw_str_px(8, 81, "FILE MANAGEMENT", t.cyan, None);
         fb.fill_rect(6, 90, 190, 1, t.border);
 
-        let file_rows: [(usize, &str, String); 5] = [
+        let file_rows: [(usize, &str, String); 7] = [
             (3, "NAME", self.hint(&format!("{} [{{E}}]", project.name))),
-            (4, "LOAD", "BROWSE .DTR >".to_string()),
-            (5, "SAVE", format!("{}.DTR", project.name)),
-            (6, "BUNDLE", "SONG + SAMPLES".to_string()),
-            (7, "NEW SONG", "BLANK PROJECT".to_string()),
+            (4, "NEW SONG", "BLANK PROJECT".to_string()),
+            (5, "LOAD", "BROWSE .DTR >".to_string()),
+            (6, "SAVE", self.save_row(project)),
+            (7, "SAVE AS", "NAME OR FOLDER >".to_string()),
+            (8, "BUNDLE", "SONG + SAMPLES >".to_string()),
+            (9, "EXPORT SONG", format!("{} >", self.render_cfg.mode.name())),
         ];
         for (i, (idx, lbl, val)) in file_rows.iter().enumerate() {
             let py = 94 + i * 11;
             let is_cur = self.project_row == *idx;
             fb.draw_str_px(10, py, lbl, t.dim, None);
             fb.draw_str_px(
-                76,
+                84,
                 py,
                 val,
                 if is_cur { t.on_accent } else { t.fg },
@@ -1571,18 +1576,16 @@ impl UiState {
         }
 
         // Section 3: Sub-Views & Utilities
-        fb.draw_str_px(8, 155, "UTILITIES", t.cyan, None);
-        fb.fill_rect(6, 164, 190, 1, t.border);
+        fb.draw_str_px(8, 177, "UTILITIES", t.cyan, None);
+        fb.fill_rect(6, 186, 190, 1, t.border);
 
-        let util_rows: [(usize, &str, String); 5] = [
-            (8, "THEME VIEW", format!("{} >", self.theme_id.name())),
-            (9, "FONT", format!("< {} >", self.font.name())),
-            (10, "RENDER VIEW", format!("{} >", self.render_cfg.mode.name())),
-            (11, "TIME STATS", format_hms(self.sys_stats.project_secs(project))),
+        let util_rows: [(usize, &str, String); 3] = [
+            (10, "TIME STATS", format_hms(self.sys_stats.project_secs(project))),
+            (11, "SETTINGS", "LOOK, FILES, KEYS >".to_string()),
             (12, "QUIT", "EXIT TRACKER".to_string()),
         ];
         for (i, (idx, lbl, val)) in util_rows.iter().enumerate() {
-            let py = 168 + i * 11;
+            let py = 190 + i * 11;
             let is_cur = self.project_row == *idx;
             fb.draw_str_px(10, py, lbl, t.dim, None);
             fb.draw_str_px(
@@ -1622,48 +1625,8 @@ impl UiState {
                 fb.draw_str_px(208, 104, "SYNCED WITH", t.dim, None);
                 fb.draw_str_px(208, 114, "MIXER VIEW", t.cyan, None);
             }
-            3..=7 => {
-                fb.draw_str_px(208, 31, "PROJECT FILES", t.accent, None);
-                fb.fill_rect(208, 41, 100, 1, t.border);
-                fb.draw_str_px(208, 48, &project.name, t.fg, None);
-                let used_s = project
-                    .instruments
-                    .iter()
-                    .filter(|i| i.kind == InstrumentKind::Sampler && i.sample_slot.is_some())
-                    .count();
-                fb.draw_str_px(208, 62, &format!("SAMPLES: {}", used_s), t.green, None);
-                let missing = project.instruments.iter().filter(|i| i.missing_sample().is_some()).count();
-                if missing > 0 {
-                    fb.draw_str_px(208, 120, &format!("MISSING: {missing}"), t.red, None);
-                }
-                fb.draw_str_px(208, 78, "BUNDLE WRITES:", t.dim, None);
-                fb.draw_str_px(208, 89, &format!("{}_BND/", &project.name.chars().take(8).collect::<String>()), t.cyan, None);
-                fb.draw_str_px(208, 100, " + SONG .DTR", t.dim, None);
-                fb.draw_str_px(208, 110, " + SAMPLES/*", t.dim, None);
-                fb.draw_str_px(208, 132, &self.hint("PRESS {E} TO RUN"), t.accent, None);
-            }
-            8 => {
-                fb.draw_str_px(208, 31, "THEME PREVIEW", t.accent, None);
-                fb.fill_rect(208, 41, 100, 1, t.border);
-                fb.draw_str_px(208, 48, self.theme_id.name(), t.fg, None);
-                let swatches = [t.accent, t.cyan, t.green, t.pink, t.orange, t.red];
-                for (i, &c) in swatches.iter().enumerate() {
-                    fb.fill_rect(208 + i * 16, 62, 13, 13, c);
-                }
-                fb.draw_str_px(208, 86, &self.hint("PRESS {E} TO"), t.dim, None);
-                fb.draw_str_px(208, 96, "CUSTOMIZE RGB", t.cyan, None);
-                fb.draw_str_px(208, 106, "OR PRESETS", t.cyan, None);
-            }
+            3..=8 => self.render_file_pane(fb, project, t),
             9 => {
-                fb.draw_str_px(208, 31, "FONT PREVIEW", t.accent, None);
-                fb.fill_rect(208, 41, 100, 1, t.border);
-                let lines = ["ABCDEFGHIJKLM", "NOPQRSTUVWXYZ", "0123456789", "C-4 7F 0A OFS"];
-                for (i, line) in lines.iter().enumerate() {
-                    fb.draw_str_px(208, 48 + i * 12, line, t.fg, None);
-                }
-                fb.draw_str_px(208, 104, &self.hint("{E}+←→:CHANGE"), t.cyan, None);
-            }
-            10 => {
                 fb.draw_str_px(208, 31, "WAV EXPORT", t.accent, None);
                 fb.fill_rect(208, 41, 100, 1, t.border);
                 fb.draw_str_px(208, 48, self.render_cfg.mode.name(), t.green, None);
@@ -1675,7 +1638,14 @@ impl UiState {
                 fb.draw_str_px(208, 70, &note, t.dim, None);
                 fb.draw_str_px(208, 88, "44.1K 16B WAV", t.dim, None);
                 fb.draw_str_px(208, 106, &self.hint("PRESS {E} FOR"), t.dim, None);
-                fb.draw_str_px(208, 116, "RENDER VIEW", t.cyan, None);
+                fb.draw_str_px(208, 116, "EXPORT SONG", t.cyan, None);
+            }
+            11 => {
+                fb.draw_str_px(208, 31, "SETTINGS", t.accent, None);
+                fb.fill_rect(208, 41, 100, 1, t.border);
+                for (i, line) in ["THEME AND FONT", "SONGS FOLDER", "WHAT OPENS FIRST", "AUTOSAVE", "BUTTONS", "AUDIO"].iter().enumerate() {
+                    fb.draw_str_px(208, 48 + i * 11, line, t.fg, None);
+                }
             }
             _ => {
                 fb.draw_str_px(208, 31, "TIME & POWER", t.accent, None);
@@ -1823,7 +1793,7 @@ impl UiState {
     }
 
     fn render_render_view(&self, fb: &mut Framebuffer, project: &Project, t: &Theme) {
-        fb.draw_str_px(8, 25, &self.hint("RENDER VIEW  ({O}:BACK)"), t.cyan, None);
+        fb.draw_str_px(8, 25, &self.hint("EXPORT SONG  ({O}:BACK)"), t.cyan, None);
         fb.fill_rect(6, 34, 190, 1, t.border);
 
         let length = match self.render_cfg.bars {
@@ -2106,7 +2076,8 @@ impl UiState {
         fb.clear(t.bg);
 
         let is_proj = self.sample_browser.mode == BrowserMode::Project;
-        let is_folder = self.sample_browser.mode == BrowserMode::Folder;
+        let is_pick = self.sample_browser.mode == BrowserMode::Pick;
+        let is_folder = is_pick || self.sample_browser.mode == BrowserMode::Folder;
         let is_inst = self.sample_browser.mode == BrowserMode::Instrument;
         fb.fill_rect(0, 0, FB_W, 19, t.panel);
         fb.fill_rect(0, 19, FB_W, 1, t.border);
@@ -2164,6 +2135,8 @@ impl UiState {
                     "MOD"
                 } else if is_proj {
                     "DTR"
+                } else if is_pick && idx == NEW_FOLDER_ROW {
+                    "NEW"
                 } else if is_folder {
                     "GO "
                 } else if is_inst {
@@ -2234,6 +2207,10 @@ impl UiState {
                 "MODULE (PRESS {E} TO MAKE A SONG FROM IT)"
             } else if is_proj {
                 "PROJECT FILE (PRESS {E} TO LOAD)"
+            } else if is_pick && self.sample_browser.cursor == NEW_FOLDER_ROW {
+                "PRESS {E} TO MAKE A FOLDER IN THIS ONE"
+            } else if is_pick {
+                "PRESS {E} TO CHOOSE THIS FOLDER"
             } else if is_folder {
                 "PRESS {E} TO LOOK HERE, AND IN ALL FOLDERS INSIDE"
             } else if is_inst {
@@ -2242,9 +2219,15 @@ impl UiState {
                 "WAV SAMPLE (→/{A}:PREVIEW  {E}:LOAD)"
             };
             fb.draw_str_px(7, 204, &self.hint(kind_lbl), if ent.is_dir { t.accent } else { t.green }, None);
-            let name = if is_folder && !ent.is_dir { "FOR THE SAMPLES THAT THE SONG IS MISSING" } else { &ent.name };
+            let name = if is_pick && !ent.is_dir {
+                &display_dir
+            } else if is_folder && !ent.is_dir { "FOR THE SAMPLES THAT THE SONG IS MISSING" } else { &ent.name };
             let short: String = name.chars().take(50).collect();
             fb.draw_str_px(7, 215, &short, t.fg, None);
+        }
+        if self.naming_folder {
+            self.render_name_edit(fb, "NEW FOLDER", t);
+            return;
         }
         if self.held.shift {
             fb.draw_str_px(7, 228, &self.hint("{S}+"), t.accent, None);

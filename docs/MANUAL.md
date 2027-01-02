@@ -13,6 +13,7 @@ New here? Start with the [README](../README.md), which covers what DomTracker is
 | Look up an effect | [Effects](#effects) |
 | Jam with parts of a song | [LIVE mode: launch chains like clips](#live-mode-launch-chains-like-clips) |
 | Move a song to another device | [Bundling a song with its samples](#bundling-a-song-with-its-samples) |
+| Change the theme, buttons or sound settings | [SETTINGS](#settings) |
 | Export a WAV | [Exporting to WAV](#exporting-to-wav) |
 | Fix something that isn't working | [Troubleshooting](#troubleshooting) |
 
@@ -49,12 +50,14 @@ New here? Start with the [README](../README.md), which covers what DomTracker is
 * **[Songs and files](#songs-and-files)**
   * [PROJECT: song settings, files and export](#project-song-settings-files-and-export)
   * [Saving](#saving)
+  * [Choosing a folder and name](#choosing-a-folder-and-name)
   * [Bundling a song with its samples](#bundling-a-song-with-its-samples)
   * [Finding missing samples](#finding-missing-samples)
   * [Opening songs from a newer version](#opening-songs-from-a-newer-version)
   * [Opening .mod files](#opening-mod-files)
   * [Exporting to WAV](#exporting-to-wav)
-  * [Themes and fonts](#themes-and-fonts)
+  * [SETTINGS](#settings)
+  * [Making your own theme](#making-your-own-theme)
 * **[Effects](#effects)**
   * [Entering effects](#entering-effects)
   * [How long effects last](#how-long-effects-last)
@@ -86,6 +89,7 @@ New here? Start with the [README](../README.md), which covers what DomTracker is
   * [Pads catch the wrong step](#pads-catch-the-wrong-step)
   * [The sound crackles](#the-sound-crackles)
   * [I can't find my song](#i-cant-find-my-song)
+  * [A and B are the wrong way around](#a-and-b-are-the-wrong-way-around)
   * [It says a file is NOT A DOMTRACKER SONG](#it-says-a-file-is-not-a-domtracker-song)
   * [Something else](#something-else)
 * **[Words used here](#words-used-here)**
@@ -537,11 +541,11 @@ To keep an instrument for other songs, go to the `FILE` page, below `MOD`. Press
 | --- | --- |
 | `NAME` | Renames the instrument, in the same way as `NAME` on `PROJECT` |
 | `LOAD` | Opens the browser, to choose an instrument to put in this slot. It replaces what's there, and one undo brings that back |
-| `SAVE` | Saves the instrument to a file named after it, such as `BASS.dti`, in an `instruments` folder beside your songs. It asks before replacing a file |
+| `SAVE` | Saves the instrument to a file named after it, such as `BASS.dti`, in the `instruments` folder inside DomTracker's own. It asks before replacing a file |
 | `BUNDLE` | For samplers: saves the instrument with a copy of its WAV, in a folder such as `instruments/BASS_bundle`. Move that whole folder to use it on another device. To load it, open the folder and choose the `.dti` in it |
 
 * **Its table is saved with it.** Loading puts that in an unused table, so nothing else in the song changes.
-* **`SAVE` doesn't copy a sampler's WAV**, but `BUNDLE` does. The file remembers where it is, as songs do. If the WAV is in the folder DomTracker runs from, such as in `samples`, you can move or copy that whole folder to another device and it's still found. If a WAV has gone missing, the rest of the instrument loads, and a message names the WAV.
+* **`SAVE` doesn't copy a sampler's WAV**, but `BUNDLE` does. The file remembers where it is. If the WAV is in the folder DomTracker runs from, such as in `samples`, you can move or copy that whole folder to another device and it's still found. If a WAV has gone missing, the rest of the instrument loads, and a message names the WAV.
 * Songs keep their own copy of an instrument's settings. Saving over an instrument file, or deleting it, doesn't change any song.
 
 ## Playing live
@@ -678,7 +682,7 @@ On each track, the solid block is what you hear, and the outline is where it wil
   <img src="images/mixer.png" alt="The MIXER screen: a level, pan and ducking for each track, with tracks 2 and 3 ducked by track 4, track 5 muted, and the shared effects on the right">
 </p>
 
-`Left/Right` moves along the eight tracks and then to the settings on the right. On a track, `Up/Down` moves through its level, pan, `DUCK BY` and `AMOUNT`. The one you're on is named above the tracks. `Edit + D-Pad` changes the value.
+`Left/Right` moves along the eight tracks and then to the settings on the right. On a track, `Up/Down` moves through its level, pan, `DUCK BY` and `DUCK AMOUNT`. The one you're on is named above the tracks. `Edit + D-Pad` changes the value.
 
 Pan moves everything on the track left (`00`) or right (`FF`) of where its instruments are. `80` leaves them where they are. The `PAN` effect sets an exact position instead, which the track's pan doesn't move.
 
@@ -687,7 +691,7 @@ Pan moves everything on the track left (`00`) or right (`FF`) of where its instr
 | Setting | What it does |
 | --- | --- |
 | `DUCK BY` | The track that makes this one dip, `T1` to `T8`, or `--` for none. It lights up during a dip |
-| `AMOUNT` | How far it dips: `00` not at all, `80` to half, `FF` to silence. It does nothing until `DUCK BY` is set |
+| `DUCK AMOUNT` | How far it dips: `00` not at all, `80` to half, `FF` to silence. It does nothing until `DUCK BY` is set |
 
 The track comes back over about 150 ms once the other one goes quiet. Its reverb and echoes dip too, but the ones already ringing carry on. Only very quiet sounds duck it less. The other track's effects count too: tape-stop it and it stops ducking.
 
@@ -717,26 +721,42 @@ All tracks share one chorus, one delay and one reverb. How much goes to each is 
 | `TRANSPOSE` | Shifts every instrument by up to 24 semitones either way, samples and drums included |
 | `OUT VOL` | Volume of the whole song |
 | `NAME` | Renames the song. `Up/Down` changes the letter, `Left/Right` moves, `Audition` deletes, `Edit` accepts and `Opt` cancels |
-| `LOAD` | Opens a `.dtr` song, or [makes a song from a `.mod` file](#opening-mod-files) |
-| `SAVE` | Saves to a file named after the song |
-| `BUNDLE` | Saves a copy of the song together with its samples |
 | `NEW SONG` | Starts a blank song |
-| `THEME VIEW`, `FONT` | Changes how DomTracker looks |
-| `RENDER VIEW` | Exports WAV files |
+| `LOAD` | Opens a `.dtr` song, or [makes a song from a `.mod` file](#opening-mod-files) |
+| `SAVE` | Saves the song to its file, which it shows. A new song opens `SAVE AS` instead |
+| `SAVE AS` | Saves to another name or folder |
+| `BUNDLE` | Saves a copy of the song together with its samples, in a folder you choose |
+| `EXPORT SONG` | [Exports the song](#exporting-to-wav) as one WAV, or one for each track |
 | `TIME STATS` | Shows the battery, time spent on the song and how much of it is used |
+| `SETTINGS` | Changes [how DomTracker looks and works](#settings) |
 | `QUIT` | Closes DomTracker |
 
-Songs, bundles and exports are saved in the folder DomTracker runs from. On the TrimUI Brick, that's the `domtracker` folder. On a Mac, it's `DomTracker` in your Music folder, unless you start it from a terminal.
+New songs go in the `songs` folder inside the one DomTracker runs from, unless you choose another in [`SETTINGS`](#settings). On the TrimUI Brick, that's the `domtracker` folder. On a Mac, it's `DomTracker` in your Music folder, unless you start it from a terminal.
 
 ### Saving
 * A `*` after the song name means unsaved changes. `NEW SONG`, `LOAD` and `QUIT` then ask you to hold `Edit` to discard, or save first.
-* `SAVE` asks before replacing a file that belongs to a different song. Re-saving the open song never asks.
-* Unsaved work is autosaved every 20 seconds, beside your songs. If DomTracker closes before you save, it offers that work the next time you open it. If you say no, it's kept as `autosave-backup.dtr`, which you can open with `LOAD` until another one replaces it.
+* **`SAVE` writes back to the file the song came from**, in whatever folder that is, without asking. Go to the row to see which file it is.
+* **A song without a file yet** asks for a folder and name the first time.
+* **After you rename a song**, `SAVE` makes a new file with that name in the same folder. The old one stays.
+* **`SAVE AS`** saves to any folder and name, and you carry on in the new file.
+* Replacing any other file means holding `Edit`, so a tap can't do it.
+* Unsaved work is autosaved every 20 seconds, in DomTracker's folder. [`SETTINGS`](#settings) can change how often. If DomTracker closes before you save, it offers that work the next time you open it. If you say no, it's kept as `autosave-backup.dtr`, which you can open with `LOAD` until another one replaces it. The song still knows which file it's from, and the first `SAVE` asks before replacing that.
+
+### Choosing a folder and name
+<p align="center">
+  <img src="images/save-as.png" alt="SAVE AS, with a folder, a name and SAVE HERE, above the file it will write">
+</p>
+
+`SAVE AS` and `BUNDLE` show where they will write before they do it, and say so in red if something is there already.
+
+* **`FOLDER`**: press `Edit` to browse. Go into a folder and press `Edit` on `USE THIS FOLDER`. `NEW FOLDER` makes one there and opens it.
+* **`NAME`**: press `Edit` to change it, in the same way as `NAME` on `PROJECT`. A bundle always has the song's name.
+* **`SAVE HERE`** or **`BUNDLE HERE`**: press `Edit` to do it. `Opt` cancels.
 
 ### Bundling a song with its samples
-**A song remembers where its WAV files are, but doesn't contain them.** If you move or delete a sample, or copy only the `.dtr` to another device, that instrument will be silent until you [find it again](#finding-missing-samples). [Instrument files](#cloning-copying-and-saving-instruments) are the same, and have a `BUNDLE` of their own.
+**A song remembers where its WAV files are, but doesn't contain them.** Samples in the song's own folder can move along with it. If you move or delete any other sample, or copy only the `.dtr` to another device, that instrument will be silent until you [find it again](#finding-missing-samples). [Instrument files](#cloning-copying-and-saving-instruments) are the same, and have a `BUNDLE` of their own.
 
-`BUNDLE` makes a folder called `SONGNAME_bundle` with the song and a copy of every sample it uses. Move that whole folder to back the song up, share it, or take it from your PC to your handheld.
+`BUNDLE` makes a folder called `SONGNAME_bundle` with the song and a copy of every sample it uses. Move that whole folder to back the song up, share it, or take it from your PC to your handheld. You carry on in the original, not the copy. To work on the copy, `LOAD` the song in it: `SAVE` then writes there too.
 
 If a sample is already [missing](#finding-missing-samples), the bundle can't include it. DomTracker then says which ones are not in it.
 
@@ -764,11 +784,11 @@ To keep everything, update DomTracker instead.
 ### Opening .mod files
 `LOAD` also lists `.mod` files, the format of ProTracker and many other trackers. Choosing one makes it into a DomTracker song and opens it. The `.mod` itself isn't changed.
 
-* The song goes in a new folder named after it, with its samples and a report, `IMPORT.txt`. A folder that's already there is never replaced: the new one gets a number instead.
+* The song goes in a new folder named after it, in your songs folder, with its samples and a report, `IMPORT.txt`. A folder that's already there is never replaced: the new one gets a number instead.
 * The report lists anything that was left out or approximated.
 * The song plays through once in the order the module does, so jumps and loops inside patterns are written out in full.
 * Channels become tracks, and the ones without notes are skipped. The Amiga's hard left and right panning is narrowed to halfway. You can change it for each track on `MIXER`.
-* `SAVE` works as usual and puts the song in the folder DomTracker runs from. It still uses the samples in the new folder, so keep that.
+* `SAVE` writes to the song in that folder, beside its samples, so you can move the whole folder.
 
 A module can't be opened if it uses more than 8 channels or more than 255 different phrases. The message says by how much. The oldest `.mod` files, with 15 samples, can't be read either.
 
@@ -782,9 +802,9 @@ These sound different from the original:
 Playing from partway through can start at the wrong speed, because the module set it earlier in the song. It's right again at the next speed change.
 
 ### Exporting to WAV
-Open `RENDER VIEW`, set these with `Edit + D-Pad`, then go down to `ACTION` and press `Edit`:
+Open `EXPORT SONG` on `PROJECT`, set these with `Edit + D-Pad`, then go down to `ACTION` and press `Edit`:
 
-* **`MODE`**: `STEREO MIX` makes one file, `SONGNAME_mix.wav`. `INDIV STEMS` makes a file for each track used in the song, `trk1.wav` to `trk8.wav`, in a folder called `SONGNAME_stems`.
+* **`MODE`**: `STEREO MIX` makes one file, `SONGNAME_mix.wav`. `INDIV STEMS` makes a file for each track used in the song, `trk1.wav` to `trk8.wav`, in a folder called `SONGNAME_stems`. Both go beside the song's file, or in your songs folder if it has none yet.
 * **`LENGTH`**: `WHOLE SONG`, or from 1 to 64 bars of 4 beats.
 
 Exports always start from the top of the song.
@@ -801,11 +821,30 @@ A stereo mix leaves out muted tracks; stems ignore mutes and solos. PERFORM move
 
 You can keep working while it exports. Press `Edit` again to cancel, which leaves any earlier files as they were. Exporting again replaces the earlier files, so rename any you want to keep.
 
-### Themes and fonts
-* Hold `Edit` and press left or right on `FONT` to try all 12.
-* In `THEME VIEW`, hold `Edit` and press left or right on `PRESET` to try the 6 themes.
-* To make your own, choose a colour with `Up/Down` and red, green or blue with `Left/Right`, then change it with `Edit + D-Pad`. The last row puts the preset's colours back.
-* Your theme, font, and `QUANTIZE` and your own pads on PERFORM are remembered in `~/.config/domtracker/settings.txt` (or under `$XDG_CONFIG_HOME`), and in `%APPDATA%\domtracker` on Windows.
+### SETTINGS
+<p align="center">
+  <img src="images/settings.png" alt="SETTINGS, with its rows on the left and what the chosen one does on the right">
+</p>
+
+Open `SETTINGS` on `PROJECT`. `Edit + Left/Right` changes a row, and `Opt` goes back. These are for DomTracker as a whole, not for one song.
+
+| Setting | What it does |
+| --- | --- |
+| `THEME` | 6 themes to choose from |
+| `COLORS` | Press `Edit` to [change the theme's colours](#making-your-own-theme) |
+| `FONT` | 12 fonts to choose from |
+| `SONGS FOLDER` | Where new songs are saved, and where `LOAD` starts. Press `Edit` to choose a folder. Songs you already have stay where they are |
+| `ON START` | What opens first: `LAST SONG`, `DEMO SONG` or `BLANK SONG`. Until you've saved or opened a song, `LAST SONG` opens the demo |
+| `AUTOSAVE` | How often unsaved work is kept safe: every 20 seconds, 1 minute or 5 minutes, or `OFF`. Even then, it's kept if the window is closed |
+| `KEY REPEAT` | How fast a held D-pad repeats. Keyboards go by the computer's own setting |
+| `A/B BUTTONS` | `SWAPPED` makes A and B do each other's job, if your device has them the wrong way around |
+| `AUDIO BUFFER` | 256 to 4096 samples. Raise it if [the sound crackles](#the-sound-crackles), and lower it for a quicker response. Used from the next time you start DomTracker |
+| `AUDIO DELAY` | How long the sound takes to reach you, for [pads that catch the wrong step](#pads-catch-the-wrong-step). `Up/Down` changes it by 50 ms |
+
+They're kept in `~/.config/domtracker/settings.txt` (or under `$XDG_CONFIG_HOME`), and in `%APPDATA%\domtracker` on Windows, together with `QUANTIZE` and your own pads from PERFORM.
+
+### Making your own theme
+Press `Edit` on `COLORS`. Choose a colour with `Up/Down` and red, green or blue with `Left/Right`, then change it with `Edit + D-Pad`. The last row puts the preset's colours back.
 
 ## Effects
 
@@ -987,7 +1026,7 @@ With a kick on another track, let it duck the pad:
 
 1. Put the kick on track 1 and a pad with some `SUSTAIN` on track 2.
 2. On `MIXER`, go to track 2 and press `Down` twice, to `DUCK BY`. Set it to `T1` with `Edit + Right`.
-3. Press `Down` again and set `AMOUNT` to taste. `C0` pumps clearly, and `60` just makes room for the kick.
+3. Press `Down` again and set `DUCK AMOUNT` to taste. `C0` pumps clearly, and `60` just makes room for the kick.
 
 To pump without the kick being heard, mute track 1.
 
@@ -1108,22 +1147,20 @@ Turn `CUTOFF` down. The envelope adds to it, so a filter that's already open has
 * A track has an odd-length `LOOP` on `PERFORM`.
 
 ### Pads catch the wrong step
-DomTracker allows 25 ms for the sound to get from the app to your ears, on top of its own buffers. Bluetooth and some sound cards take longer. Set `DOMTRACKER_AUDIO_DELAY` to another number of milliseconds, in the same way as the audio buffer [below](#the-sound-crackles): raise it if pads catch the step after the one you heard, and lower it if they catch the one before. Try `60`, or `200` for Bluetooth.
+DomTracker allows 25 ms for the sound to get from the app to your ears, on top of its own buffers. Bluetooth and some sound cards take longer. Change `AUDIO DELAY` in [`SETTINGS`](#settings): raise it if pads catch the step after the one you heard, and lower it if they catch the one before. Try `60`, or `200` for Bluetooth. You'll hear the difference straight away.
 
 ### The sound crackles
 `TIME STATS` on `PROJECT` shows the audio load. If it gets near 100%, the device can't keep up: switch off some `GLITCH`, `COLOR` or `MOVE` effects, or use fewer tracks at once.
 
-If it crackles anyway, raise the audio buffer from its usual 1024 to `2048`. Buttons will feel slightly slower.
-
-* **On the TrimUI Brick:** open `DomTracker.sh` in a text editor and add `export DOMTRACKER_AUDIO_BUF=2048` below the other `export` lines.
-* **On Linux:** start it from a terminal, in its folder, with `DOMTRACKER_AUDIO_BUF=2048 ./domtracker`.
-* **On a Mac:** in Terminal, go to your songs with `cd ~/Music/DomTracker`, then run `DOMTRACKER_AUDIO_BUF=2048 /Applications/DomTracker.app/Contents/MacOS/domtracker`.
-* **On Windows:** in PowerShell, in its folder, run `$env:DOMTRACKER_AUDIO_BUF=2048; ./domtracker.exe`.
+If it crackles anyway, raise `AUDIO BUFFER` in [`SETTINGS`](#settings) from its usual 1024 to `2048`, then start DomTracker again. Buttons will feel slightly slower.
 
 If it only distorts when it's loud, turn down the tracks or `MASTER` on `MIXER` instead.
 
 ### I can't find my song
-Songs are saved in [the folder DomTracker runs from](#project-song-settings-files-and-export), in a file named after the song. DomTracker doesn't reopen your last song by itself: use `LOAD` on `PROJECT`. If it closed before you saved, look for [the autosave](#saving).
+`LOAD` on `PROJECT` starts in your songs folder, which is `songs` inside [the folder DomTracker runs from](#project-song-settings-files-and-export) unless you chose another in [`SETTINGS`](#settings). If you saved it somewhere else, go there in the browser. If DomTracker closed before you saved, look for [the autosave](#saving).
+
+### A and B are the wrong way around
+Set `A/B BUTTONS` in [`SETTINGS`](#settings) to `SWAPPED`.
 
 ### It says a file is NOT A DOMTRACKER SONG
 The file is damaged, or is something else with a name that ends in `.dtr`. The song you had open stays open.
@@ -1147,9 +1184,9 @@ The file is damaged, or is something else with a name that ends in `.dtr`. The s
 
 ## Command line
 ```text
-domtracker --project song.dtr      Open a song
+domtracker --project song.dtr      Open a song, whatever ON START says
 domtracker --sample break.wav      Load a WAV into instrument 03
 domtracker --render out.wav 30     Render 30 seconds to a WAV without opening a window. 120 at most
 domtracker --version               Show the version
 ```
-`DOMTRACKER_WIDTH` and `DOMTRACKER_HEIGHT` set the window size. `DOMTRACKER_AUDIO_BUF` sets the audio buffer in samples, 256 to 4096: raise it if you hear crackling. `DOMTRACKER_AUDIO_DELAY` sets how many milliseconds the sound takes to come out after that, for [pads that catch the wrong step](#pads-catch-the-wrong-step).
+`DOMTRACKER_WIDTH` and `DOMTRACKER_HEIGHT` set the window size. `DOMTRACKER_AUDIO_BUF` and `DOMTRACKER_AUDIO_DELAY` set the audio buffer, in samples, and the audio delay, in milliseconds. They win over those in [`SETTINGS`](#settings).

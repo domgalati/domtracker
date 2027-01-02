@@ -30,6 +30,8 @@ use crate::loops::{DIGITS as LOOP_DIGITS, LOOP_ROWS};
 use crate::mods::MOD_ROWS;
 use crate::oscs::OSC_ROWS;
 use crate::perform::PerformState;
+use crate::saving::{SaveAs, SongFile};
+use crate::settings::Settings;
 use crate::shapes::ShapePicker;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +118,7 @@ pub enum ProjectSubView {
     ThemeView,
     RenderView,
     TimeStats,
+    Settings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -316,14 +319,20 @@ pub enum UiAction {
     LoadProjectFile { path: PathBuf },
     /// Turn another tracker's song into a new one, and open it.
     ImportModule { path: PathBuf },
+    /// Choose where to put a copy of the song with its samples.
     BundleProject,
+    /// Make that copy in this folder, over any that's there.
+    BundleTo { dir: PathBuf },
     NewBlankProject,
     RenderExport { mode: RenderMode, bars: Option<u16> },
     CancelExport,
-    /// Save the song, then run the next action only if that worked.
+    /// Save the song to its file, then run the next action only if that worked. Without a file, this asks
+    /// for one.
     SaveThen(Box<UiAction>),
-    /// As `SaveThen`, once replacing a different song's file has been approved.
-    OverwriteThen(Box<UiAction>),
+    /// Save the song to this file under this name, and ask before replacing another.
+    SaveAs { path: PathBuf, name: String, next: Box<UiAction> },
+    /// As `SaveAs`, once replacing the file has been approved.
+    SaveTo { path: PathBuf, name: String, next: Box<UiAction> },
     /// Go on with saving or bundling a song from a newer version, once that has been approved.
     SaveNewerThen(Box<UiAction>),
     /// As `SaveNewerThen`, but under another name, to keep the original.
@@ -378,7 +387,7 @@ pub struct UiState {
     pub groove_row: usize,
     // Mixer view
     pub mixer_col: usize, // 0..7 = tracks, 8..13 = master/fx
-    /// Which of a track's settings: level, pan, `DUCK BY` or `AMOUNT`
+    /// Which of a track's settings: level, pan, `DUCK BY` or `DUCK AMOUNT`
     pub mixer_row: usize,
     /// How far each track is being ducked right now, from 0 to 1
     pub ducked: [f32; TRACK_COUNT],
@@ -395,6 +404,16 @@ pub struct UiState {
     // Project view & sub-views
     pub project_row: usize,
     pub project_sub: ProjectSubView,
+    pub settings: Settings,
+    pub settings_row: usize,
+    /// The audio buffer and delay the system asks for, which win over the settings.
+    pub forced_audio: [Option<u16>; 2],
+    /// Where the open song is saved (see saving.rs)
+    pub song_file: SongFile,
+    /// SAVE AS or BUNDLE, over whatever screen is open
+    pub save_as: Option<SaveAs>,
+    /// The name editor is open for a new folder, over the browser
+    pub naming_folder: bool,
     pub name_editor: NameEditorState,
     pub theme_editor: ThemeEditorState,
     pub render_cfg: RenderSettings,
@@ -475,8 +494,13 @@ pub enum BrowserMode {
     Project,
     /// Chooses where to look for missing samples.
     Folder,
+    /// Chooses where to save, or where the songs go. See saving.rs.
+    Pick,
     Instrument,
 }
+
+/// Where NEW FOLDER is when choosing a folder to save in.
+pub(crate) const NEW_FOLDER_ROW: usize = 1;
 
 #[derive(Debug, Clone, Default)]
 pub struct SampleBrowserState {
@@ -498,9 +522,14 @@ impl SampleBrowserState {
         self.scroll = 0;
         self.error = None;
 
-        if self.mode == BrowserMode::Folder {
+        let first: &[&str] = match self.mode {
+            BrowserMode::Folder => &["SEARCH THIS FOLDER"],
+            BrowserMode::Pick => &["USE THIS FOLDER", "NEW FOLDER"],
+            _ => &[],
+        };
+        for name in first {
             self.entries.push(BrowserEntry {
-                name: "SEARCH THIS FOLDER".to_string(),
+                name: name.to_string(),
                 path: self.dir.clone(),
                 is_dir: false,
                 is_parent: false,
@@ -543,7 +572,7 @@ impl SampleBrowserState {
                         let matches = match self.mode {
                             BrowserMode::Wav => has("wav"),
                             BrowserMode::Project => has("dtr") || is_module_name(&name),
-                            BrowserMode::Folder => false,
+                            BrowserMode::Folder | BrowserMode::Pick => false,
                             BrowserMode::Instrument => has(INSTRUMENT_EXT),
                         };
                         if matches {
@@ -639,6 +668,12 @@ impl Default for UiState {
             peaks: Default::default(),
             project_row: 0,
             project_sub: ProjectSubView::Main,
+            settings: Settings::default(),
+            settings_row: 0,
+            forced_audio: [None; 2],
+            song_file: SongFile::default(),
+            save_as: None,
+            naming_folder: false,
             name_editor: NameEditorState::default(),
             theme_editor: ThemeEditorState::default(),
             render_cfg: RenderSettings::default(),
@@ -829,6 +864,9 @@ impl UiState {
         }
         if self.confirm.is_some() {
             return self.confirm_button(btn, down);
+        }
+        if self.save_as.is_some() {
+            return if down { self.save_as_press(btn, project) } else { UiAction::None };
         }
         if btn == Button::Opt && !down {
             self.selection_release_opt(project);
@@ -1123,7 +1161,8 @@ impl UiState {
     pub fn open_project_browser(&mut self, start_dir: Option<&Path>) {
         let dir = start_dir
             .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")));
+            .or_else(|| Some(self.songs_dir()).filter(|d| d.is_dir()))
+            .unwrap_or_else(crate::saving::home);
         self.sample_browser.mode = BrowserMode::Project;
         self.sample_browser.open = true;
         self.sample_browser.scan_dir(dir);
@@ -1189,7 +1228,7 @@ impl UiState {
             }
             ProjectSubView::ThemeView => {
                 if btn == Button::Opt {
-                    self.project_sub = ProjectSubView::Main;
+                    self.project_sub = ProjectSubView::Settings;
                     return UiAction::None;
                 }
                 if self.held.edit {
@@ -1238,6 +1277,7 @@ impl UiState {
                 }
                 UiAction::None
             }
+            ProjectSubView::Settings => self.settings_press(btn),
             ProjectSubView::RenderView => {
                 if btn == Button::Opt {
                     self.project_sub = ProjectSubView::Main;
@@ -1306,80 +1346,91 @@ impl UiState {
         }
     }
 
+    pub(crate) fn browser_press(&mut self, btn: Button, project: &mut Project) -> UiAction {
+        if self.naming_folder {
+            self.new_folder_press(btn);
+            return UiAction::None;
+        }
+        const VISIBLE: usize = 16;
+        match btn {
+            Button::Up => {
+                let step = if self.held.shift { -8 } else { -1 };
+                self.sample_browser.move_cursor(step, VISIBLE);
+            }
+            Button::Down => {
+                let step = if self.held.shift { 8 } else { 1 };
+                self.sample_browser.move_cursor(step, VISIBLE);
+            }
+            Button::Left => {
+                if let Some(parent) = self.sample_browser.dir.parent().map(|p| p.to_path_buf()) {
+                    self.sample_browser.scan_dir(parent);
+                }
+            }
+            Button::Right | Button::Alt => {
+                if let Some(ent) = self.sample_browser.selected().cloned() {
+                    if !ent.is_dir {
+                        if self.sample_browser.mode == BrowserMode::Wav {
+                            self.set_status(format!("PREVIEW: {}", ent.name));
+                            return UiAction::PreviewWav { path: ent.path };
+                        }
+                    } else if btn == Button::Right {
+                        self.sample_browser.scan_dir(ent.path);
+                    }
+                }
+            }
+            Button::Edit => {
+                if let Some(ent) = self.sample_browser.selected().cloned() {
+                    if ent.is_dir {
+                        self.sample_browser.scan_dir(ent.path);
+                    } else if self.sample_browser.mode == BrowserMode::Pick && self.sample_browser.cursor == NEW_FOLDER_ROW {
+                        self.start_new_folder();
+                    } else {
+                        self.sample_browser.open = false;
+                        match self.sample_browser.mode {
+                            BrowserMode::Wav => {
+                                let inst = self.sample_browser.target_inst;
+                                self.set_status(format!("LOADING {}", ent.name));
+                                return UiAction::LoadWav {
+                                    instrument: inst,
+                                    path: ent.path,
+                                };
+                            }
+                            BrowserMode::Project => {
+                                let action = if ent.is_module() {
+                                    UiAction::ImportModule { path: ent.path }
+                                } else {
+                                    UiAction::LoadProjectFile { path: ent.path }
+                                };
+                                return self.guard_unsaved("LOAD SONG", action);
+                            }
+                            BrowserMode::Folder => self.start_search(project, &ent.path),
+                            BrowserMode::Pick => self.pick_folder(ent.path),
+                            BrowserMode::Instrument => return self.load_instrument_file(project, &ent.path),
+                        }
+                    }
+                }
+            }
+            Button::Opt => {
+                self.sample_browser.open = false;
+                return UiAction::StopPreview;
+            }
+            Button::Play => {
+                return UiAction::TogglePlaySong {
+                    start_row: self.song_row,
+                };
+            }
+            _ => {}
+        }
+        UiAction::None
+    }
+
     fn on_press(&mut self, btn: Button, project: &mut Project) -> UiAction {
         // --- In-app Sample / Project File Browser modal ---
         if self.sample_browser.open {
-            const VISIBLE: usize = 16;
-            match btn {
-                Button::Up => {
-                    let step = if self.held.shift { -8 } else { -1 };
-                    self.sample_browser.move_cursor(step, VISIBLE);
-                }
-                Button::Down => {
-                    let step = if self.held.shift { 8 } else { 1 };
-                    self.sample_browser.move_cursor(step, VISIBLE);
-                }
-                Button::Left => {
-                    if let Some(parent) = self.sample_browser.dir.parent().map(|p| p.to_path_buf()) {
-                        self.sample_browser.scan_dir(parent);
-                    }
-                }
-                Button::Right | Button::Alt => {
-                    if let Some(ent) = self.sample_browser.selected().cloned() {
-                        if !ent.is_dir {
-                            if self.sample_browser.mode == BrowserMode::Wav {
-                                self.set_status(format!("PREVIEW: {}", ent.name));
-                                return UiAction::PreviewWav { path: ent.path };
-                            }
-                        } else if btn == Button::Right {
-                            self.sample_browser.scan_dir(ent.path);
-                        }
-                    }
-                }
-                Button::Edit => {
-                    if let Some(ent) = self.sample_browser.selected().cloned() {
-                        if ent.is_dir {
-                            self.sample_browser.scan_dir(ent.path);
-                        } else {
-                            self.sample_browser.open = false;
-                            match self.sample_browser.mode {
-                                BrowserMode::Wav => {
-                                    let inst = self.sample_browser.target_inst;
-                                    self.set_status(format!("LOADING {}", ent.name));
-                                    return UiAction::LoadWav {
-                                        instrument: inst,
-                                        path: ent.path,
-                                    };
-                                }
-                                BrowserMode::Project => {
-                                    let action = if ent.is_module() {
-                                        UiAction::ImportModule { path: ent.path }
-                                    } else {
-                                        UiAction::LoadProjectFile { path: ent.path }
-                                    };
-                                    return self.guard_unsaved("LOAD SONG", action);
-                                }
-                                BrowserMode::Folder => self.start_search(project, &ent.path),
-                                BrowserMode::Instrument => return self.load_instrument_file(project, &ent.path),
-                            }
-                        }
-                    }
-                }
-                Button::Opt => {
-                    self.sample_browser.open = false;
-                    return UiAction::StopPreview;
-                }
-                Button::Play => {
-                    return UiAction::TogglePlaySong {
-                        start_row: self.song_row,
-                    };
-                }
-                _ => {}
-            }
-            return UiAction::None;
+            return self.browser_press(btn, project);
         }
 
-        // --- Project Sub-Views (NameEdit / ThemeView / RenderView / TimeStats) ---
+        // --- Project Sub-Views ---
         if self.screen == Screen::Project && self.project_sub != ProjectSubView::Main {
             if btn == Button::Play {
                 return UiAction::TogglePlaySong {
@@ -1889,26 +1940,24 @@ impl UiState {
                     self.project_sub = ProjectSubView::NameEdit;
                 }
                 4 => {
-                    self.open_project_browser(None);
-                }
-                5 => {
-                    return UiAction::SaveProject;
-                }
-                6 => {
-                    self.set_status(format!("BUNDLING {}...", project.name));
-                    return UiAction::BundleProject;
-                }
-                7 => {
                     return self.guard_unsaved("NEW SONG", UiAction::NewBlankProject);
                 }
-                8 => {
-                    self.project_sub = ProjectSubView::ThemeView;
+                5 => {
+                    self.open_project_browser(None);
                 }
-                10 => {
+                6 => {
+                    return UiAction::SaveProject;
+                }
+                7 => self.open_save_as(project, false, UiAction::None),
+                8 => return UiAction::BundleProject,
+                9 => {
                     self.project_sub = ProjectSubView::RenderView;
                 }
-                11 => {
+                10 => {
                     self.project_sub = ProjectSubView::TimeStats;
+                }
+                11 => {
+                    self.project_sub = ProjectSubView::Settings;
                 }
                 12 => {
                     return self.guard_unsaved("QUIT", UiAction::Quit);
@@ -2181,7 +2230,6 @@ impl UiState {
                     project.mixer.master_volume =
                         (project.mixer.master_volume as i32 + step).clamp(0, 255) as u8;
                 }
-                9 => self.font = self.font.step(sign),
                 _ => {}
             },
         }

@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::fx::{FxCmd, FxSlot};
 use crate::model::{
@@ -10,6 +10,7 @@ use crate::model::{
     SampleBuffer, SamplePlayMode, SliceShape, Table, EMPTY_U8, FX_COLS, GROOVE_STEPS, MAX_SLICES, PHRASE_STEPS, SONG_ROWS,
     TABLE_STEPS, TRACK_COUNT,
 };
+use crate::patch::{full_path, path_from};
 use crate::relink::{missing_samples, MissingSample};
 
 /// The number at the top of a song file. Raise it whenever a song could hold something that the
@@ -559,15 +560,20 @@ pub(crate) fn write_text(path: &Path, text: &str) -> io::Result<()> {
 
 /// Saves a project in a clean, versioned plain-text `.dtr` format.
 pub fn save_project(project: &Project, path: &Path) -> io::Result<()> {
-    save_project_from(project, path, None)
+    save_autosave(project, path, None, None)
 }
 
-/// For autosaves: also notes the newer version that the song came from, so it isn't forgotten.
-pub fn save_project_from(project: &Project, path: &Path, newer: Option<u32>) -> io::Result<()> {
+/// As `save_project`, and notes what would otherwise be forgotten: the newer version that the song came
+/// from, and the file it's usually saved to.
+pub fn save_autosave(project: &Project, path: &Path, newer: Option<u32>, home: Option<&Path>) -> io::Result<()> {
+    let dir = path.parent().unwrap_or(Path::new(""));
     let mut out = String::new();
     out.push_str(&format!("DOMTRACKER {FORMAT_VERSION}\n"));
     if let Some(version) = newer {
         out.push_str(&format!("NEWER {version}\n"));
+    }
+    if let Some(home) = home {
+        out.push_str(&format!("HOME {}\n", path_from(dir, home)));
     }
     out.push_str(&format!("NAME {}\n", project.name));
     out.push_str(&format!("BPM {:.2}\n", project.bpm));
@@ -626,7 +632,13 @@ pub fn save_project_from(project: &Project, path: &Path, newer: Option<u32>) -> 
     }
 
     for (ii, inst) in project.instruments.iter().enumerate() {
-        write_instrument(&mut out, ii, inst);
+        match &inst.sample_path {
+            Some(wav) => {
+                let sample_path = Some(path_from(dir, Path::new(wav)));
+                write_instrument(&mut out, ii, &Instrument { sample_path, ..inst.clone() });
+            }
+            None => write_instrument(&mut out, ii, inst),
+        }
     }
 
     for (gi, groove) in project.grooves.iter().enumerate() {
@@ -696,15 +708,18 @@ pub fn bundle_project(project: &Project, bundle_dir: &Path) -> io::Result<std::p
         );
         let dst_wav = samples_dir.join(&file_name);
         if let Some(ref src_path) = inst.sample_path {
-            if Path::new(src_path).is_file() {
-                fs::copy(src_path, &dst_wav)?;
+            let src = Path::new(src_path);
+            if src.is_file() && dst_wav.exists() && fs::canonicalize(src)? == fs::canonicalize(&dst_wav)? {
+                // Copying a file onto itself would empty it
+            } else if src.is_file() {
+                fs::copy(src, &dst_wav)?;
             } else {
                 write_wav_stereo_i16(&dst_wav, buf.sample_rate, &buf.data)?;
             }
         } else {
             write_wav_stereo_i16(&dst_wav, buf.sample_rate, &buf.data)?;
         }
-        inst.sample_path = Some(format!("samples/{file_name}"));
+        inst.sample_path = Some(dst_wav.to_string_lossy().into_owned());
     }
 
     let safe_proj: String = bundled
@@ -726,6 +741,8 @@ pub struct LoadReport {
     pub newer_version: Option<u32>,
     /// How many instruments had their sample found somewhere else. See `relink::open_song`.
     pub relinked: usize,
+    /// The file an autosaved song is usually saved to.
+    pub home: Option<PathBuf>,
 }
 
 /// Loads a `.dtr` text project file (resolving relative sample paths against the `.dtr` folder).
@@ -883,6 +900,7 @@ pub fn load_project_report(path: &Path) -> io::Result<(Project, LoadReport)> {
             "NEWER" if parts.len() >= 2 => {
                 report.newer_version = parts[1].parse().ok().filter(|&v| v > FORMAT_VERSION);
             }
+            "HOME" if parts.len() >= 2 => report.home = Some(full_path(&base_dir.join(line.trim()[4..].trim()))),
             _ => read_instrument_line(&mut p, &parts),
         }
     }

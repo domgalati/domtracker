@@ -122,7 +122,7 @@ pub fn safe_file_name(name: &str) -> String {
 }
 
 /// The full path, with any `..` worked out.
-fn full_path(p: &Path) -> PathBuf {
+pub fn full_path(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in path::absolute(p).unwrap_or_else(|_| p.to_path_buf()).components() {
         match c {
@@ -135,17 +135,28 @@ fn full_path(p: &Path) -> PathBuf {
     out
 }
 
-/// How a file in `dir` refers to a WAV. One in the folder around `dir` is found from there, so the
-/// whole folder can be moved. Any other keeps its full path.
-fn wav_from(dir: &Path, wav: &Path) -> String {
-    let (dir, wav) = (full_path(dir), full_path(wav));
-    let inside = |from: &Path| {
-        let rest = wav.strip_prefix(from).ok()?;
-        Some(rest.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"))
-    };
-    inside(&dir)
-        .or_else(|| dir.parent().and_then(inside).map(|rest| format!("../{rest}")))
-        .unwrap_or_else(|| wav.to_string_lossy().into_owned())
+/// How a file in `dir` refers to another, such as a WAV. One in `dir` or the folder around it is found
+/// from there, so the whole folder can be moved. So is any other if both are in the folder DomTracker
+/// runs from. The rest keep their full path.
+pub fn path_from(dir: &Path, file: &Path) -> String {
+    let home = std::env::current_dir().ok().filter(|d| d.parent().is_some());
+    path_from_home(dir, file, home.as_deref())
+}
+
+fn path_from_home(dir: &Path, file: &Path, home: Option<&Path>) -> String {
+    let (dir, full) = (full_path(dir), full_path(file));
+    for (up, from) in dir.ancestors().enumerate() {
+        // Further up than that, they have nothing to do with each other
+        if up > 1 && !home.is_some_and(|home| from.starts_with(home)) {
+            break;
+        }
+        if let Ok(rest) = full.strip_prefix(from) {
+            let rest: Vec<_> = rest.components().map(|c| c.as_os_str().to_string_lossy()).collect();
+            return "../".repeat(up) + &rest.join("/");
+        }
+    }
+    // One from another kind of computer is kept as it was written
+    if file.has_root() { file } else { &full }.to_string_lossy().into_owned()
 }
 
 /// Saves an instrument and its table to a file of its own, in the same lines as a song. It refers to
@@ -171,7 +182,7 @@ pub fn save_instrument(project: &Project, id: usize, path: &Path) -> io::Result<
             write_wav_stereo_i16(&dir.join(&name), sample.sample_rate, &sample.data)?;
             inst.sample_path = Some(name);
         }
-        None => inst.sample_path = inst.sample_path.map(|p| wav_from(dir, Path::new(&p))),
+        None => inst.sample_path = inst.sample_path.map(|p| path_from(dir, Path::new(&p))),
     }
 
     write_patch(path, &inst, table)

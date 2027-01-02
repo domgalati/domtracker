@@ -19,7 +19,7 @@ pub(crate) const MISSING_LINES: usize = 7;
 const WIDTH: usize = 36;
 
 /// Cuts the middle out of a long name, as the end often tells it from others.
-fn shorten(name: &str, width: usize) -> String {
+pub(crate) fn shorten(name: &str, width: usize) -> String {
     let len = name.chars().count();
     if len <= width {
         return name.to_string();
@@ -288,7 +288,7 @@ mod tests {
     fn dialogs_wait_for_each_other() {
         let (mut p, mut ui) = lost(&["a.wav"]);
         ui.offer_recovery();
-        ui.song_opened(&LoadReport { missing: missing_samples(&p), newer_version: Some(9), relinked: 0 });
+        ui.song_opened(&LoadReport { missing: missing_samples(&p), newer_version: Some(9), relinked: 0, ..Default::default() });
         ui.notify("MODULE IMPORTED", vec!["REPORT".into()]);
 
         assert!(ui.recovery_pending());
@@ -345,7 +345,7 @@ mod tests {
         };
         for relinked in [0, 128] {
             ui.confirm = None;
-            ui.song_opened(&LoadReport { missing: missing.clone(), newer_version: None, relinked });
+            ui.song_opened(&LoadReport { missing: missing.clone(), newer_version: None, relinked, home: None });
             fits(&ui, MISSING_LINES);
             assert!(lines(&ui)[1].starts_with("I03 A_VERY") && lines(&ui)[1].ends_with("01.wav (UNREADABLE)"));
             assert_eq!(lines(&ui).last().unwrap(), "AND 15 MORE");

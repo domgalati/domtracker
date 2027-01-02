@@ -45,6 +45,9 @@ impl UiState {
         if self.confirm.is_some() {
             return None;
         }
+        if self.save_as.is_some() {
+            return None;
+        }
         if self.fx_picker.open {
             let clear = self.clear_label(project).unwrap_or("CLEAR");
             return Some(("", format!("←→:GROUP  ↑↓:EFFECT  RELEASE {{E}}:APPLY  {{O}}:{clear}")));
@@ -256,7 +259,6 @@ impl UiState {
                 0 => Some(BY_10),
                 1 => Some(BY_NOTE),
                 2 => Some(BY_16),
-                9 => Some("{D}:FONT"),
                 _ => None,
             },
             ProjectSubView::ThemeView => match self.theme_editor.cursor {
@@ -269,6 +271,7 @@ impl UiState {
                 1 => Some(BY_8),
                 _ => None,
             },
+            ProjectSubView::Settings => self.settings_edit_help(),
             ProjectSubView::NameEdit | ProjectSubView::TimeStats => None,
         }
     }

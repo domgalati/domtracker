@@ -2,6 +2,7 @@
 //! D-pad auto-repeat, and moving between tracks/phrases without leaving the screen.
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 
 use domtracker_core::fx::{FxCmd, FxSlot};
 use domtracker_core::model::{
@@ -9,6 +10,8 @@ use domtracker_core::model::{
     TABLE_STEPS, TRACK_COUNT,
 };
 
+use crate::saving::show_path;
+use crate::settings::KeyRepeat;
 use crate::state::{fx_control, step_fx, Button, Screen, UiAction, UiState};
 
 const UNDO_LIMIT: usize = 64;
@@ -749,9 +752,10 @@ impl UiState {
         }
     }
 
-    /// Asks before saving over another song. `next` runs after the save.
-    pub fn ask_overwrite(&mut self, file: String, next: Box<UiAction>) {
-        self.ask_replace("REPLACE EXISTING SONG?", file, UiAction::OverwriteThen(next));
+    /// Asks before saving over another song, or one that an autosave came from. `next` runs after the save.
+    pub fn ask_overwrite(&mut self, path: PathBuf, name: String, next: Box<UiAction>) {
+        let file = show_path(&path);
+        self.ask_replace("REPLACE EXISTING SONG?", file, UiAction::SaveTo { path, name, next });
     }
 
     /// Asks before replacing a file. `next` does it.
@@ -782,6 +786,10 @@ impl UiState {
             return UiAction::None;
         }
         if self.game.take().is_some() {
+            return UiAction::None;
+        }
+        if self.save_as.take().is_some() {
+            (self.sample_browser.open, self.naming_folder) = (false, false);
             return UiAction::None;
         }
         self.guard_unsaved("QUIT", UiAction::Quit)
@@ -875,20 +883,19 @@ impl UiState {
 #[derive(Debug, Default)]
 pub struct DpadRepeat {
     held: Option<(Button, u64)>, // button, next repeat time in ms
+    pub speed: KeyRepeat,
 }
 
 impl DpadRepeat {
-    const DELAY_MS: u64 = 280;
-    const INTERVAL_MS: u64 = 55;
-
     pub fn on_button(&mut self, btn: Button, down: bool, now_ms: u64) {
+        let delay = self.speed.times().0;
         let is_dpad = matches!(btn, Button::Up | Button::Down | Button::Left | Button::Right);
         if down {
             // Pressing another button changes what the D-pad does, so restart the delay.
             if is_dpad {
-                self.held = Some((btn, now_ms + Self::DELAY_MS));
+                self.held = Some((btn, now_ms + delay));
             } else if let Some((_, at)) = &mut self.held {
-                *at = now_ms + Self::DELAY_MS;
+                *at = now_ms + delay;
             }
         } else if self.held.is_some_and(|(b, _)| b == btn) {
             self.held = None;
@@ -900,7 +907,7 @@ impl DpadRepeat {
         if now_ms < *at {
             return None;
         }
-        *at = now_ms + Self::INTERVAL_MS;
+        *at = now_ms + self.speed.times().1;
         Some(*btn)
     }
 }

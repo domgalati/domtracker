@@ -39,6 +39,8 @@ PICTURES = {
     "phrase": "phrase_fx",
     "plaits": "inst_plaits",
     "rings": "inst_rings",
+    "save-as": "save_as",
+    "settings": "settings",
     "shapes": "shapes",
 }
 
@@ -124,12 +126,12 @@ def check_pictures(app, update):
 def check_settings():
     """Settings are drawn from rows like ("CUTOFF", ...) or (8, "MASTER", ...)."""
     ui = ROOT / "crates/domtracker-ui/src"
-    source = (ui / "render.rs").read_text(encoding="utf-8")
+    source = "".join((ui / name).read_text(encoding="utf-8") for name in ["render.rs", "settings.rs"])
     names = set()
-    for function in ["render_instrument", "render_mixer", "render_project_main"]:
+    for function in ["render_instrument", "render_mixer", "render_project_main", "render_settings"]:
         body = re.search(rf"\n    (?:pub\(crate\) )?fn {function}\(.*?\n    }}\n", source, re.S)
         assert body, f"{function} has moved: update tools/check-docs.py"
-        found = re.findall(r'\(\s*(?:\d+, )?"([A-Z][A-Z ]+)",', body[0])
+        found = re.findall(r'\(\s*(?:\w+, )?"([A-Z][A-Z/ ]+)",', body[0])
         assert found, f"found no settings in {function}: update tools/check-docs.py"
         names.update(found)
     manual = (ROOT / "docs/MANUAL.md").read_text(encoding="utf-8")

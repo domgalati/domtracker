@@ -4,18 +4,18 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use std::{env, fs, io};
 
-use domtracker_core::io::save_project_from;
+use domtracker_core::io::save_autosave;
 use domtracker_core::model::Project;
 use domtracker_dsp::export::{export_stems, export_stereo_mix, MAX_SONG_MINS};
+use domtracker_ui::saving::{show_dir, show_path};
 use domtracker_ui::state::{RenderMode, UiState};
 
 /// Kept in the working directory beside the songs. The dot hides it from the song browser.
 pub const AUTOSAVE_FILE: &str = ".domtracker-autosave.dtr";
-const AUTOSAVE_BACKUP: &str = "autosave-backup.dtr";
-const AUTOSAVE_EVERY: Duration = Duration::from_secs(20);
+pub const AUTOSAVE_BACKUP: &str = "autosave-backup.dtr";
 
 /// Finder starts apps in `/`, where nothing can be saved, so work in `~/Music/DomTracker` instead.
 /// Started from a terminal, the current folder is kept, as on other systems.
@@ -56,7 +56,8 @@ impl Autosave {
     }
 
     pub fn tick(&mut self, ui: &mut UiState, project: &Project) {
-        if ui.dirty && ui.edit_rev != self.saved_rev && self.last.elapsed() >= AUTOSAVE_EVERY {
+        let every = ui.settings.autosave_secs as u64;
+        if every > 0 && ui.dirty && ui.edit_rev != self.saved_rev && self.last.elapsed().as_secs() >= every {
             self.write(ui, project);
         }
     }
@@ -67,7 +68,7 @@ impl Autosave {
         }
         self.last = Instant::now();
         self.saved_rev = ui.edit_rev;
-        if let Err(e) = save_project_from(project, Path::new(AUTOSAVE_FILE), ui.newer_song) {
+        if let Err(e) = save_autosave(project, Path::new(AUTOSAVE_FILE), ui.newer_song, ui.save_target(project).as_deref()) {
             eprintln!("[autosave] {e}");
             ui.set_status(format!("AUTOSAVE ERR: {e}"));
         }
@@ -127,7 +128,7 @@ pub struct ExportJob {
 }
 
 impl ExportJob {
-    pub fn start(project: Project, mode: RenderMode, bars: Option<u16>, rate: u32, base: String) -> Self {
+    pub fn start(project: Project, mode: RenderMode, bars: Option<u16>, rate: u32, base: PathBuf) -> Self {
         let (tx, rx) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         let stop = cancelled.clone();
@@ -136,16 +137,20 @@ impl ExportJob {
                 let _ = tx.send(ExportMsg::Progress(f));
                 !stop.load(Ordering::Relaxed)
             };
+            let with_end = |end: &str| {
+                let name = base.file_name().unwrap_or_default().to_string_lossy();
+                base.with_file_name(format!("{name}{end}"))
+            };
             let result = match mode {
                 RenderMode::StereoMix => {
-                    let name = format!("{base}_mix.wav");
-                    export_stereo_mix(&project, bars, rate, Path::new(&name), &mut progress)
-                        .map(|done| (name, done.cut_short))
+                    let file = with_end("_mix.wav");
+                    export_stereo_mix(&project, bars, rate, &file, &mut progress)
+                        .map(|done| (show_path(&file), done.cut_short))
                 }
                 RenderMode::Stems => {
-                    let dir = format!("{base}_stems");
-                    export_stems(&project, bars, rate, Path::new(&dir), &mut progress)
-                        .map(|done| (format!("{dir}/ ({} STEMS)", done.files.len()), done.cut_short))
+                    let dir = with_end("_stems");
+                    export_stems(&project, bars, rate, &dir, &mut progress)
+                        .map(|done| (format!("{} ({} STEMS)", show_dir(&dir), done.files.len()), done.cut_short))
                 }
             };
             let _ = tx.send(ExportMsg::Done(result));

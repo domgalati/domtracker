@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+Choose where your songs go, and a screen for settings.
+
+### Files
+- `SAVE` writes back to the file a song came from, in whatever folder that is. It used to make a second copy in DomTracker's own folder, even for a song opened from a bundle or an imported `.mod`. `PROJECT` shows the file it will write.
+- `SAVE AS` saves a song under another name or in another folder, and can make new folders. It shows where the song will go, and whether that replaces a file.
+- After renaming a song, `SAVE` makes a new file beside the old one.
+- `BUNDLE` lets you choose the folder, and asks before replacing a bundle that's there. It used to replace it without asking.
+- New songs go in a `songs` folder, where `LOAD` now starts. `.mod` files are imported there too.
+- `RENDER VIEW` is now `EXPORT SONG`, with the other file rows on `PROJECT`. Exports go beside the song.
+- `NEW SONG` is right under `NAME`.
+- A song's folder can be moved together with the samples in it.
+- A recovered autosave knows which file it's from. The first `SAVE` asks before replacing that.
+
+### Settings
+- `SETTINGS` on `PROJECT` replaces `THEME VIEW` and `FONT`, and has those and more:
+  - `SONGS FOLDER` is where new songs go.
+  - `ON START` opens your last song, the demo or a blank song. DomTracker now opens your last song unless you change it.
+  - `AUTOSAVE` can be every 20 seconds, 1 minute or 5 minutes, or off.
+  - `KEY REPEAT` sets how fast a held D-pad repeats.
+  - `A/B BUTTONS` swaps A and B.
+  - `AUDIO BUFFER` and `AUDIO DELAY` no longer need a text editor or a terminal.
+
+### Mixer
+- `AMOUNT` on `MIXER` is now `DUCK AMOUNT`, so it says what it does.
+
+### Fixed
+- Messages with an apostrophe show it, instead of a gap.
+
 ## 0.9.0-beta.9
 
 PERFORM on four pads with 24 moves, 13 synth models from Mutable Instruments Plaits, whole-song exports, and instruments you can save and reuse. And it's more than twice as fast on the TrimUI Brick when a song is full of effects.

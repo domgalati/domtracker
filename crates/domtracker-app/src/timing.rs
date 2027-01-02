@@ -3,10 +3,6 @@
 
 use std::time::{Duration, Instant};
 
-/// How long sound takes to come out after leaving the app, unless `DOMTRACKER_AUDIO_DELAY` says
-/// otherwise. The TrimUI Brick's sound hardware holds 21 to 37 ms.
-pub const DEVICE_DELAY: Duration = Duration::from_millis(25);
-
 /// How many frames the sequencer is ahead of what is being heard. `since` is how long ago the
 /// last buffer of `block` frames was asked for. The one before it was still waiting to be played.
 pub fn frames_ahead(block: usize, since: Duration, device_delay: Duration, rate: u32) -> usize {
