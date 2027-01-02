@@ -1,0 +1,24 @@
+{
+    "version": 4,
+    "name": "domtracker.zip",
+    "items": ["DomTracker.sh", "domtracker"],
+    "items_opt": [],
+    "attr": {
+        "title": "DomTracker",
+        "porter": ["domgalati"],
+        "desc": "A music tracker for handhelds. Write songs, chop up breaks and perform them live using only the buttons.",
+        "desc_md": null,
+        "inst": "Ready to run. Songs are saved in ports/domtracker/songs. Put your own WAV samples in ports/domtracker/samples.",
+        "inst_md": null,
+        "genres": ["other"],
+        "image": null,
+        "rtr": true,
+        "exp": false,
+        "runtime": [],
+        "store": [],
+        "availability": "full",
+        "reqs": [],
+        "arch": ["aarch64"],
+        "min_glibc": "2.30"
+    }
+}

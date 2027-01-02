@@ -2,6 +2,7 @@
 # Packs a built program for download into dist/release.
 # File names carry no version: the README links to them in whichever release is latest.
 #   tools/package.sh linux|brick path/to/domtracker
+#   tools/package.sh portmaster path/to/domtracker   (aarch64. Makes a folder in dist/portmaster instead)
 #   tools/package.sh windows path/to/domtracker.exe path/to/SDL2.dll
 #   tools/package.sh macos path/to/domtracker path/to/SDL2.framework   (on a Mac)
 set -euo pipefail
@@ -29,6 +30,20 @@ case "$kind" in
     zip="$out/domtracker-trimui-brick.zip"
     rm -f "$zip"
     (cd "$stage" && zip -qr "$zip" DomTracker.sh domtracker)
+    ;;
+  portmaster)
+    # The folder to submit to PortMaster, laid out as its CONTRIBUTING.md asks. See tools/portmaster/SUBMITTING.md
+    port="$root/dist/portmaster/domtracker"
+    rm -rf "$port"
+    mkdir -p "$port/domtracker/licenses"
+    for file in DomTracker.sh README.md port.json gameinfo.xml screenshot.png; do
+      install -m 644 "$root/tools/portmaster/$file" "$port/$file"
+    done
+    install -m 755 "$bin" "$port/domtracker/domtracker.aarch64"
+    install -m 644 "$root/LICENSE" "$port/domtracker/licenses/LICENSE.domtracker.txt"
+    install -m 644 "$root/licenses/BRAIDS.txt" "$port/domtracker/licenses/LICENSE.mutable-instruments.txt"
+    find "$port" -type f -exec ls -l {} +
+    exit
     ;;
   windows)
     cp "$bin" "$app/domtracker.exe"
