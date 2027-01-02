@@ -6,7 +6,7 @@ Pushing a version tag builds every download and publishes them. Nothing else doe
 See what changed since the last release:
 
 ```bash
-git log --oneline "$(git describe --tags --abbrev=0)"..
+git log --oneline "$(git describe --tags --abbrev=0 --match 'v*')"..
 ```
 
 For each change someone using DomTracker would notice:

@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.9.0-beta.9
+
+PERFORM on four pads with 24 moves, 13 synth models from Mutable Instruments Plaits, whole-song exports, and instruments you can save and reuse. Busy songs need 30 to 55% less work on the TrimUI Brick.
 
 ### New
 - `MACROSYN` has 13 more models, from Mutable Instruments Plaits: three banks of six-operator FM patches, chords, a string machine, chip chords, speech, additive, grains, wave terrain, and a kick, snare and hi-hat. They follow the 48 from Braids, as `30` to `3C`. Older versions open songs that use them, but play the first Braids model instead.

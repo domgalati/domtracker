@@ -38,7 +38,7 @@ In a phrase, jump to any slice while the break is still ringing. The sound carri
 </p>
 
 ### Mad effect commands
-There are 66, and every step has room for three. Hold a button to browse them by group, with a short explanation of what each value does.
+There are over 80, and every step has room for three. Hold a button to browse them by group, with a short explanation of what each value does.
 
 - **Glitch:** stutters, slowing rolls, shuffled slices, freezes, tape stops, spin-backs and Akai-style time-stretching.
 - **Colour:** distortion, bitcrushing, ring modulation, a jet flanger, and a comb filter you can play tunes on.
@@ -65,8 +65,9 @@ Each one has its own envelope, filter, effect sends and two modulators.
 
 ### Bring songs in, and take them out
 - **Open `.mod` files** and turn old tracker modules into songs you can edit.
-- **Export WAV**, as one stereo mix or a file per track, to finish in other software.
-- **Bundle a song with its samples** to move it between your handheld and a computer.
+- **Export WAV**, a whole song or just a few bars, as one stereo mix or a file per track, to finish in other software.
+- **Save instruments** to use in any song, with their tables and samples.
+- **Bundle a song with its samples** to move it between your handheld and a computer. If samples go missing, DomTracker helps you find them.
 
 It's all explained in the **[manual](docs/MANUAL.md)**, which has [recipes to try](docs/MANUAL.md#recipes).
 
