@@ -1,7 +1,9 @@
 //! D-pad state machine, horizontal tab navigation, chorded editor, FX picker, and sample browser.
 
 use mutable_sys::plaits_model;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use domtracker_core::fx::{FxCategory, FxCmd, FxSlot};
 use domtracker_core::import::is_module_name;
@@ -10,6 +12,7 @@ use domtracker_core::model::{
     TABLE_STEPS, TRACK_COUNT,
 };
 use domtracker_core::perform::{Bend, LiveFx, Quantize};
+use domtracker_core::relink::SampleSearch;
 use domtracker_core::fx::OscParam;
 use domtracker_core::model::{Osc, OscWave};
 use domtracker_dsp::chip::chip_params;
@@ -310,6 +313,10 @@ pub enum UiAction {
     SaveThen(Box<UiAction>),
     /// As `SaveThen`, once replacing a different song's file has been approved.
     OverwriteThen(Box<UiAction>),
+    /// Go on with saving or bundling a song from a newer version, once that has been approved.
+    SaveNewerThen(Box<UiAction>),
+    /// As `SaveNewerThen`, but under another name, to keep the original.
+    SaveCopyThen { name: String, next: Box<UiAction> },
     RecoverAutosave,
     DismissAutosave,
     ResetDemo,
@@ -399,6 +406,14 @@ pub struct UiState {
     /// Opt went down on a block, and copies it when let go
     pub block_copy: bool,
     pub confirm: Option<Confirm>,
+    /// Dialogs to show after that one.
+    pub waiting: VecDeque<Confirm>,
+    /// Looks for missing samples in the background (see opening.rs).
+    pub search: Option<Rc<SampleSearch>>,
+    /// The version the song was made with, if newer than this one, until it's been saved here.
+    pub newer_song: Option<u32>,
+    /// Saving it, which can lose parts, has been approved.
+    pub newer_save_ok: bool,
     /// Edits since the last save, and a counter so autosave can tell when there are new ones.
     pub dirty: bool,
     pub edit_rev: u64,
@@ -441,6 +456,8 @@ pub enum BrowserMode {
     #[default]
     Wav,
     Project,
+    /// Chooses where to look for missing samples.
+    Folder,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -463,6 +480,15 @@ impl SampleBrowserState {
         self.scroll = 0;
         self.error = None;
 
+        if self.mode == BrowserMode::Folder {
+            self.entries.push(BrowserEntry {
+                name: "SEARCH THIS FOLDER".to_string(),
+                path: self.dir.clone(),
+                is_dir: false,
+                is_parent: false,
+                size_bytes: 0,
+            });
+        }
         if let Some(parent) = self.dir.parent() {
             self.entries.push(BrowserEntry {
                 name: "..".to_string(),
@@ -499,6 +525,7 @@ impl SampleBrowserState {
                         let matches = match self.mode {
                             BrowserMode::Wav => has("wav"),
                             BrowserMode::Project => has("dtr") || is_module_name(&name),
+                            BrowserMode::Folder => false,
                         };
                         if matches {
                             files.push(BrowserEntry {
@@ -611,6 +638,10 @@ impl Default for UiState {
             block_copy: false,
             clipboard: Clipboard::default(),
             confirm: None,
+            waiting: VecDeque::new(),
+            search: None,
+            newer_song: None,
+            newer_save_ok: false,
             dirty: false,
             edit_rev: 0,
             pad_hints: false,
@@ -1298,6 +1329,7 @@ impl UiState {
                                     };
                                     return self.guard_unsaved("LOAD SONG", action);
                                 }
+                                BrowserMode::Folder => self.start_search(project, &ent.path),
                             }
                         }
                     }
@@ -1394,6 +1426,10 @@ impl UiState {
                 self.screen == Screen::Instrument && self.page(inst) == InstPage::Main && self.inst_row == 1;
             if on_source && inst.kind == InstrumentKind::Analog {
                 self.inst_page = InstPage::Osc(0);
+                return UiAction::None;
+            }
+            if on_source && inst.missing_sample().is_some() {
+                self.find_sample(project);
                 return UiAction::None;
             }
             if on_source && inst.kind == InstrumentKind::Sampler {

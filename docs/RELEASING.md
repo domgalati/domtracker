@@ -25,6 +25,7 @@ python3 tools/check-docs.py target/release/domtracker --update
 Look at redrawn pictures before committing them. They should still show what the text around them says.
 
 ## 2. Set the version
+- [ ] If songs can now hold something that the last release would drop or misread, check that `FORMAT_VERSION` in `io.rs` was raised since then.
 - [ ] Rename `Unreleased` in `CHANGELOG.md` to the version, and add a line summing it up. That section becomes the release notes.
 - [ ] Set the same `version` in `Cargo.toml`, then run `cargo test --workspace`, which also updates `Cargo.lock`.
 - [ ] Try the build on a TrimUI Brick. CI can't hear it or press buttons.

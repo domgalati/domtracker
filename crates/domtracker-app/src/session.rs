@@ -7,7 +7,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use std::{env, fs, io};
 
-use domtracker_core::io::save_project;
+use domtracker_core::io::save_project_from;
 use domtracker_core::model::Project;
 use domtracker_dsp::engine::{export_stems, export_stereo_mix};
 use domtracker_ui::state::{RenderMode, UiState};
@@ -62,9 +62,12 @@ impl Autosave {
     }
 
     pub fn write(&mut self, ui: &mut UiState, project: &Project) {
+        if ui.recovery_pending() {
+            return; // the last one hasn't been answered for yet
+        }
         self.last = Instant::now();
         self.saved_rev = ui.edit_rev;
-        if let Err(e) = save_project(project, Path::new(AUTOSAVE_FILE)) {
+        if let Err(e) = save_project_from(project, Path::new(AUTOSAVE_FILE), ui.newer_song) {
             eprintln!("[autosave] {e}");
             ui.set_status(format!("AUTOSAVE ERR: {e}"));
         }

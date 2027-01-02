@@ -603,7 +603,9 @@ impl UiState {
         fb.fill_rect(X, 36, W, 1, t.border);
 
         let Some(sample) = sample_of(project, inst) else {
-            let (what, how) = if is_sampler {
+            let (what, how) = if inst.missing_sample().is_some() {
+                ("ITS WAV IS MISSING", "FIND IT FROM THE SAMPLE ROW ON INST")
+            } else if is_sampler {
                 ("NO WAV LOADED", "LOAD ONE FROM THE SAMPLE ROW ON INST")
             } else {
                 ("NOT A SAMPLER INSTRUMENT", "{O}+←→ FINDS THE NEXT ONE WITH A SAMPLE")

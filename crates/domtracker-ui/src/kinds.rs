@@ -59,7 +59,7 @@ impl UiState {
             return;
         }
         inst.set_kind(kind);
-        if kind == InstrumentKind::Sampler && inst.sample_slot.is_none() && !project.samples.is_empty() {
+        if kind == InstrumentKind::Sampler && inst.sample_slot.is_none() && inst.sample_path.is_none() && !project.samples.is_empty() {
             inst.sample_slot = Some(0);
             inst.sample_name = project.samples[0].name.clone();
         }

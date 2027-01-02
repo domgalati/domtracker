@@ -48,6 +48,8 @@ New here? Start with the [README](../README.md), which covers what DomTracker is
   * [PROJECT: song settings, files and export](#project-song-settings-files-and-export)
   * [Saving](#saving)
   * [Bundling a song with its samples](#bundling-a-song-with-its-samples)
+  * [Finding missing samples](#finding-missing-samples)
+  * [Opening songs from a newer version](#opening-songs-from-a-newer-version)
   * [Opening .mod files](#opening-mod-files)
   * [Exporting to WAV](#exporting-to-wav)
   * [Themes and fonts](#themes-and-fonts)
@@ -82,6 +84,7 @@ New here? Start with the [README](../README.md), which covers what DomTracker is
   * [Pads catch the wrong step](#pads-catch-the-wrong-step)
   * [The sound crackles](#the-sound-crackles)
   * [I can't find my song](#i-cant-find-my-song)
+  * [It says a file is NOT A DOMTRACKER SONG](#it-says-a-file-is-not-a-domtracker-song)
   * [Something else](#something-else)
 * **[Words used here](#words-used-here)**
 * **[Command line](#command-line)**
@@ -415,7 +418,7 @@ On the main page, `WIDTH` is the pulse width of every `PULSE` oscillator (`80` i
 | `Edit` | Load the file, or open the folder |
 | `Opt` | Close |
 
-WAV files can be 8, 16, 24 or 32-bit PCM, or 32-bit float, in mono or stereo. With `BEATSYNC` off, `C-4` plays a sample at its original speed.
+WAV files can be 8, 16, 24 or 32-bit PCM, or 32-bit float, in mono or stereo. Others, such as compressed ones, won't load. With `BEATSYNC` off, `C-4` plays a sample at its original speed.
 
 `PLAYMODE` sets what happens at the end:
 
@@ -703,9 +706,32 @@ Songs, bundles and exports are saved in the folder DomTracker runs from. On the 
 * Unsaved work is autosaved every 20 seconds, beside your songs. If DomTracker closes before you save, it offers that work the next time you open it. If you say no, it's kept as `autosave-backup.dtr`, which you can open with `LOAD` until another one replaces it.
 
 ### Bundling a song with its samples
-**A song remembers where its WAV files are, but doesn't contain them.** If you move or delete a sample, or copy only the `.dtr` to another device, that instrument will be silent.
+**A song remembers where its WAV files are, but doesn't contain them.** If you move or delete a sample, or copy only the `.dtr` to another device, that instrument will be silent until you [find it again](#finding-missing-samples).
 
 `BUNDLE` makes a folder called `SONGNAME_bundle` with the song and a copy of every sample it uses. Move that whole folder to back the song up, share it, or take it from your PC to your handheld.
+
+If a sample is already [missing](#finding-missing-samples), the bundle can't include it. DomTracker then says which ones are not in it.
+
+### Finding missing samples
+When you open a song, DomTracker looks for samples that have moved in the song's folder and its `samples` folder. If any are still missing, it lists the instruments that will be silent:
+
+* **`Edit`** opens a browser to choose a folder to look in. Go to the folder and press `Edit` on `SEARCH THIS FOLDER`. All the folders inside it are searched too, and every match is filled in. If several files have the same name, it takes the one whose folders match best. `Opt` stops the search.
+* **`Opt`** skips it. The song remembers where the samples were, so nothing is lost.
+
+To look again later, press `Edit` on `SAMPLE` on `INST`, which says `MISSING`. There, `Audition` picks a WAV by hand instead. Slices, loop points and other settings are kept either way.
+
+Save the song afterwards, so it remembers where the samples are now. A search stops after 50,000 files, or 12 folders deep, and says so: choose a folder closer to the samples.
+
+### Opening songs from a newer version
+DomTracker says so when a song was made with a newer version that it doesn't fully understand. You can still open and play it, but parts may be missing or sound different.
+
+Saving it can lose those parts for good, so `SAVE`, `BUNDLE` and saving before you quit or load another song ask first:
+
+* **Hold `Edit`** to save anyway. It won't ask again for that song, except that approving a bundle doesn't approve saving.
+* **`Audition`** saves a copy under a new name, such as `MYSONG_2`, and leaves the original alone. You carry on in the copy.
+* **`Opt`** cancels.
+
+To keep everything, update DomTracker instead.
 
 ### Opening .mod files
 `LOAD` also lists `.mod` files, the format of ProTracker and many other trackers. Choosing one makes it into a DomTracker song and opens it. The `.mod` itself isn't changed.
@@ -1010,7 +1036,7 @@ Then put `FXO 00` on step `0` of the phrase that follows, or the track stays tha
 ### There's no sound
 * **In a new song:** every instrument starts empty. On `INST`, set `TYPE` to something first.
 * **From one track:** look on `MIXER` for a mute, or a solo on another track. Then check that the track has a chain on the song row you started from: if that cell is empty, [the track stays silent](#song-arrange-the-chains).
-* **From a sampler:** its `.wav` file may have been moved or deleted. Load the file again on `INST`; its slices and loop points are kept. [Bundle songs](#bundling-a-song-with-its-samples) before moving them, so it doesn't happen.
+* **From a sampler:** if `SAMPLE` on `INST` says `MISSING`, its `.wav` file has been moved or deleted, or can't be read. Press `Edit` there to [look for it](#finding-missing-samples). [Bundle songs](#bundling-a-song-with-its-samples) before moving them, so it doesn't happen.
 * **After an effect:** `TPS` and `SPN` leave the track silent until you switch them off. Put `FXO 00` on a step.
 
 ### A note never ends, or ends too soon
@@ -1060,6 +1086,9 @@ If it only distorts when it's loud, turn down the tracks or `MASTER` on `MIXER` 
 
 ### I can't find my song
 Songs are saved in [the folder DomTracker runs from](#project-song-settings-files-and-export), in a file named after the song. DomTracker doesn't reopen your last song by itself: use `LOAD` on `PROJECT`. If it closed before you saved, look for [the autosave](#saving).
+
+### It says a file is NOT A DOMTRACKER SONG
+The file is damaged, or is something else with a name that ends in `.dtr`. The song you had open stays open.
 
 ### Something else
 [Report it](https://github.com/domgalati/domtracker/issues), with the device you're using, what you pressed, and the song if you can. On the TrimUI Brick, attach `log.txt` from the `domtracker` folder too.
