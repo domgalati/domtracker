@@ -2,7 +2,7 @@
 
 ## Check for effects, commands and instruments that overlap
 
-Best done before 1.0, while things can still be removed or merged, and before adding more commands.
+Best done before 1.0, while things can still be removed or merged, and before adding more commands. Everything is listed in [OVERLAP.md](OVERLAP.md). So far only `WAVSYNTH` was removed.
 
 Places to look first. These do similar jobs, but may each be worth keeping:
 
@@ -14,10 +14,7 @@ Places to look first. These do similar jobs, but may each be worth keeping:
 - **Chopping:** `GAT`, `PCH` and `SKP`.
 - **Filter moves:** `FLT`, `LPS` and `HPS`.
 
-- [x] List every instrument, model and command with what only it can do: [OVERLAP.md](OVERLAP.md). The strongest overlaps were `WAVSYNTH` with `ANALOG`, and `SLK` with `AKA` and `JET`.
 - [ ] Listen to the ones that look alike, at matching settings. The pairs are rendered, in `overlap-check` beside this project's `docs`.
-- [x] Decide which to keep, merge or remove, with Dom: only `WAVSYNTH` goes, and `ANALOG` gets a triangle wave. Everything else stays.
-- [x] Make the changes, and update the manual and changelog.
 
 ## Try two Airwindows effects
 
