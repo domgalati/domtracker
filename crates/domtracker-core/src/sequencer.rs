@@ -661,8 +661,21 @@ impl Sequencer {
         phrase: u8,
         out: &mut Vec<SeqEvent>,
     ) {
+        self.start_phrase_as(project, PlayMode::Phrase { track, phrase }, track, phrase, |_| {}, out);
+    }
+
+    /// Starts one track on its own in `mode`, once `place` has said where in the song it is.
+    fn start_phrase_as(
+        &mut self,
+        project: &Project,
+        mode: PlayMode,
+        track: usize,
+        phrase: u8,
+        place: impl FnOnce(&mut TrackPlayhead),
+        out: &mut Vec<SeqEvent>,
+    ) {
         self.bpm = project.bpm.clamp(40.0, 300.0);
-        self.mode = PlayMode::Phrase { track, phrase };
+        self.mode = mode;
         self.launches = [None; TRACK_COUNT];
         self.sample_accum = 0.0;
         self.global_tick = 0;
@@ -675,8 +688,27 @@ impl Sequencer {
         tr.head.phrase_row = 0;
         tr.head.tick_in_step = 0;
         tr.head.ticks_for_step = project.grooves[0].ticks_at(0);
+        place(&mut tr.head);
         self.reset_perform(project);
         self.process_tick(project, out);
+    }
+
+    /// Loops one chain on its own, from `chain_row`, or from the top if that row is never reached.
+    /// `song_row` is where the chain was opened from, which LIVE mode goes on from.
+    pub fn start_chain(
+        &mut self,
+        project: &Project,
+        track: usize,
+        song_row: usize,
+        chain: u8,
+        chain_row: usize,
+        out: &mut Vec<SeqEvent>,
+    ) {
+        let c = &project.chains[chain as usize];
+        let chain_row = if chain_row < c.active_len() { chain_row } else { 0 };
+        self.start_phrase_as(project, PlayMode::Chain { track, chain }, track, c.rows[chain_row].phrase, |head| {
+            (head.chain, head.chain_row, head.song_row) = (chain, chain_row, song_row);
+        }, out);
     }
 
     fn reset_perform(&mut self, project: &Project) {

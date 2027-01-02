@@ -61,6 +61,8 @@ impl UiState {
 
     /// Call after a different song replaces the current one.
     pub fn reset_history(&mut self) {
+        // What was last used in the old song means nothing in this one
+        (self.last_chain, self.last_phrase, self.last_table) = (0, 0, 0);
         self.history = History::default();
         self.selection = None;
         self.dirty = false;
@@ -340,6 +342,7 @@ impl UiState {
                     self.paste(project);
                 }
             }
+            Button::Edit if self.held.shift => self.fill_selection(project),
             Button::Opt if self.held.edit => self.copy_selection(project, true),
             Button::Edit if self.held.opt && !self.held.shift => self.copy_selection(project, true),
             Button::Opt | Button::Edit | Button::Alt | Button::Shift | Button::Select | Button::PadLeft | Button::PadTop => {}
@@ -395,6 +398,61 @@ impl UiState {
         }
     }
 
+    /// What would fill the gaps in the block: volumes, and effects with their values, in even steps
+    /// between the filled ones above and below. An effect's gap only fills between two of the same.
+    fn gap_fills(&self, project: &Project) -> Vec<(usize, usize, Cell)> {
+        let mut fills = Vec::new();
+        let Some((r0, c0, r1, c1)) = self.selection_rect() else { return fills };
+        for c in c0..=c1 {
+            // The filled cell above: its row, its value, and its command if it's an effect
+            let mut above: Option<(usize, u8, Option<FxCmd>)> = None;
+            for r in r0..=r1 {
+                let (val, cmd) = match self.read_cell(project, r, c) {
+                    Cell::Velocity(EMPTY_U8) => continue,
+                    Cell::Velocity(v) => (v, None),
+                    Cell::FxVal(v) => match self.read_cell(project, r, c - 1) {
+                        Cell::FxCmd(FxCmd::None) => continue,
+                        Cell::FxCmd(cmd) => (v, Some(cmd)),
+                        _ => continue,
+                    },
+                    _ => break, // not a column that fills
+                };
+                if let Some((top, from, _)) = above.filter(|a| a.2 == cmd) {
+                    for gap in top + 1..r {
+                        let along = (gap - top) as f32 / (r - top) as f32;
+                        let v = (from as f32 + (val as f32 - from as f32) * along).round() as u8;
+                        if let Some(cmd) = cmd {
+                            fills.push((gap, c - 1, Cell::FxCmd(cmd)));
+                            fills.push((gap, c, Cell::FxVal(v)));
+                        } else {
+                            fills.push((gap, c, Cell::Velocity(v)));
+                        }
+                    }
+                }
+                above = Some((r, val, cmd));
+            }
+        }
+        fills
+    }
+
+    pub(crate) fn can_fill(&self, project: &Project) -> bool {
+        !self.gap_fills(project).is_empty()
+    }
+
+    /// Shift + Edit on a block. The block stays, as when its values are moved.
+    fn fill_selection(&mut self, project: &mut Project) {
+        let fills = self.gap_fills(project);
+        let n = fills.iter().filter(|f| !matches!(f.2, Cell::FxCmd(_))).count();
+        for (r, c, cell) in fills {
+            self.write_cell(project, r, c, cell);
+        }
+        self.set_status(match n {
+            0 => "NO GAPS TO FILL BETWEEN VALUES".to_string(),
+            1 => "FILLED 1 VALUE".to_string(),
+            _ => format!("FILLED {n} VALUES"),
+        });
+    }
+
     fn copy_selection(&mut self, project: &mut Project, cut: bool) {
         let Some((r0, c0, r1, c1)) = self.selection_rect() else { return };
         self.clipboard = Clipboard {
@@ -433,9 +491,9 @@ impl UiState {
         let (rows, cols) = self.grid_dims()?;
         let (top, left, bottom, right) = self.selection_rect()?;
         Some(if (top, bottom) != (0, rows - 1) {
-            "WHOLE COLUMN"
+            "COLUMN"
         } else if (left, right) != (0, cols - 1) {
-            "SELECT ALL"
+            "ALL"
         } else {
             "CANCEL"
         })

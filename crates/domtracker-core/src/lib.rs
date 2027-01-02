@@ -58,6 +58,30 @@ mod tests {
     }
 
     #[test]
+    fn a_chain_loops_on_its_own_from_the_row_it_starts_on() {
+        let mut p = create_demo_project(48000);
+        for (row, phrase) in [(0, 1), (1, 0), (2, 1), (3, EMPTY_U8)] {
+            p.chains[9].rows[row].phrase = phrase;
+        }
+        let mut ev = Vec::new();
+        // An empty row starts from the top
+        for (from, want) in [(0, [0, 1, 2, 0]), (1, [1, 2, 0, 1]), (3, [0, 1, 2, 0])] {
+            let mut seq = Sequencer::new(48000);
+            seq.start_chain(&p, 2, 0, 9, from, &mut ev);
+            for row in want {
+                let heads = seq.playheads();
+                assert_eq!((heads[2].chain, heads[2].chain_row), (9, row));
+                assert_eq!(heads[2].phrase, p.chains[9].rows[row].phrase);
+                assert!(heads.iter().enumerate().all(|(t, h)| h.active == (t == 2)), "only its own track plays");
+                while seq.playheads()[2].chain_row == row {
+                    ev.clear();
+                    seq.advance_frames(&p, 64, &mut ev);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn save_and_load_round_trip() {
         let p = create_demo_project(44100);
         let tmp = std::env::temp_dir().join("domtracker_test_roundtrip.dtr");

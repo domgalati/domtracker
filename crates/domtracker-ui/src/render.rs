@@ -404,24 +404,22 @@ impl UiState {
     /// The controls for the cursor position, and only those. At most 52 characters fit.
     pub(crate) fn context_help(&self, project: &Project) -> String {
         if self.selection.is_some() {
-            return "{O}:COPY  {O}+{E}:CUT  {A}+{O}:PASTE  {S}+{O}:MORE".to_string();
+            // Holding Shift and Audition shows the rest
+            let more = if self.can_fill(project) { "{S}+{E}:FILL" } else { "{A}+{O}:PASTE" };
+            return format!("{{E}}+{{D}}:CHANGE  {{O}}:COPY  {{O}}+{{E}}:CUT  {more}");
         }
         // Once there is something to paste, that matters more than how to select a block, which
         // holding Shift still shows
         let block = if self.can_paste(project) { "{A}+{O}:PASTE" } else { "{S}+{O}:BLOCK" };
         match self.screen {
             Screen::Phrase => {
-                let row = project.phrases[self.phrase_id as usize].rows[self.phrase_row];
                 if matches!(self.phrase_col, 3 | 5 | 7) {
-                    if row.fx[(self.phrase_col - 3) / 2].cmd == FxCmd::None {
-                        return format!("HOLD {{E}}:CHOOSE EFFECT  {block}");
-                    }
-                    return format!("HOLD {{E}}:CHANGE EFFECT  {{O}}+{{E}}:CLEAR  {block}");
+                    return format!("HOLD {{E}}:EFFECT  {{O}}+↑↓:PHRASE  {block}");
                 }
                 if self.phrase_col == 0 {
-                    return format!("{{E}}+{{D}}:NOTE  {{O}}+{{E}}:CLEAR/OFF  {block}");
+                    return format!("{{E}}+{{D}}:NOTE  {{O}}+↑↓:PHRASE  {block}");
                 }
-                format!("{{E}}+{{D}}:EDIT  {{O}}+{{E}}:CLEAR  {block}")
+                format!("{{E}}+{{D}}:EDIT  {{O}}+↑↓:PHRASE  {block}")
             }
             Screen::Instrument => {
                 let inst = &project.instruments[self.inst_id as usize];
@@ -685,9 +683,10 @@ impl UiState {
         if cur_chain == EMPTY_U8 {
             fb.draw_str_px(230, 31, "EMPTY CELL", t.dim, None);
             fb.fill_rect(230, 41, 78, 1, t.border);
-            fb.draw_str_px(230, 48, &self.hint("TAP {E} TO"), t.dim, None);
-            fb.draw_str_px(230, 58, "CREATE NEW", t.dim, None);
-            fb.draw_str_px(230, 68, "CHAIN", t.accent, None);
+            fb.draw_str_px(230, 48, &self.hint("TAP {E}:"), t.dim, None);
+            fb.draw_str_px(230, 58, &format!("CHAIN {:02X}", self.last_chain), t.accent, None);
+            fb.draw_str_px(230, 74, &self.hint("{S}+{E}:"), t.dim, None);
+            fb.draw_str_px(230, 84, "NEW CHAIN", t.accent, None);
         } else {
             fb.draw_str_px(230, 31, &format!("CHAIN {:02X}", cur_chain), t.accent, None);
             fb.fill_rect(230, 41, 78, 1, t.border);

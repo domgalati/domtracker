@@ -296,6 +296,14 @@ impl AudioEngine {
         self.dispatch_events(project);
     }
 
+    /// Loops a chain on its own. See [`Sequencer::start_chain`].
+    pub fn start_chain(&mut self, project: &Project, track: usize, song_row: usize, chain: u8, chain_row: usize) {
+        self.prepare_start(project);
+        self.sequencer
+            .start_chain(project, track, song_row, chain, chain_row, &mut self.events);
+        self.dispatch_events(project);
+    }
+
     pub fn stop(&mut self, project: &Project) {
         for r in &mut self.roller {
             r.clear_all();

@@ -46,7 +46,8 @@ impl UiState {
             return None;
         }
         if self.fx_picker.open {
-            return Some(("", "←→:GROUP  ↑↓:EFFECT  RELEASE {E}:APPLY  {O}:CLEAR".to_string()));
+            let clear = self.clear_label(project).unwrap_or("CLEAR");
+            return Some(("", format!("←→:GROUP  ↑↓:EFFECT  RELEASE {{E}}:APPLY  {{O}}:{clear}")));
         }
         if self.kind_picker.is_some() {
             return Some(("", "{D}:TYPE  RELEASE {E}:APPLY  {O}:CANCEL".to_string()));
@@ -56,7 +57,7 @@ impl UiState {
                 InstrumentKind::Macrosynth => "←→:GROUP  ↑↓:SHAPE",
                 _ => "{D}:SHAPE",
             };
-            return Some(("", format!("{move_by}  {{A}}:HEAR  RELEASE {{E}}:OK  {{O}}:CANCEL")));
+            return Some(("", format!("{move_by}  {{A}}:HEAR  RELEASE:OK  {{O}}:CANCEL")));
         }
         let h = self.held;
         if self.screen == Screen::Perform && (!h.shift || self.perform.is_setting()) && !self.map_open() {
@@ -71,9 +72,13 @@ impl UiState {
             (if self.pad_hints { "{M}+" } else { "TAB+" }, join(&[live, some("{D}:SCREEN")]))
         } else if h.shift && h.alt {
             let redo = !matches!(self.screen, Screen::Perform) && !self.in_project_sub();
+            let play = match self.screen {
+                Screen::Perform => Some("{P}:DEV OVERLAY"),
+                _ => (!self.in_project_sub()).then_some("{P}:QUIT"),
+            };
             (
                 "{S}+{A}+",
-                join(&[redo.then(|| "{E}:REDO".into()), (!self.in_project_sub()).then(|| "{P}:QUIT".into())]),
+                join(&[redo.then(|| "{E}:REDO".into()), play.map(Into::into)]),
             )
         } else if h.shift {
             ("{S}+", self.shift_help(project))
@@ -102,9 +107,14 @@ impl UiState {
             let delete = self.project_sub == ProjectSubView::NameEdit;
             return join(&[delete.then(|| "{O}:DELETE".into()), some("{D}:SCREEN")]);
         }
+        if self.screen == Screen::Perform {
+            // Nothing lies right of it or below it on the map, and naming the D-pad would take too much room
+            return some("↑←:SCREEN  PAD:SET  {A}:QUANT  {P}:PHRASE");
+        }
         let play = match self.screen {
             Screen::Song if self.live && self.selection.is_none() => "{P}:ROW",
             Screen::Phrase => "{P}:SONG",
+            Screen::Chain => "{P}:CHAIN",
             _ => "{P}:PHRASE",
         };
         // The map shows the other directions, and there is no room for both
@@ -114,18 +124,20 @@ impl UiState {
             "{D}:SCREEN".to_string()
         };
         if let Some(next) = self.next_selection() {
-            return join(&[Some(format!("{{O}}:{next}")), Some(dirs), some(play)]);
+            let fill = self.can_fill(project).then(|| "{E}:FILL".into());
+            return join(&[Some(format!("{{O}}:{next}")), fill, Some(dirs), some(play)]);
         }
         let edit = match self.screen {
             Screen::Song if self.on_song_row() => None,
             Screen::Song => {
-                (project.song[self.song_row][self.song_track] != EMPTY_U8).then_some("{E}:CLONE")
+                let empty = project.song[self.song_row][self.song_track] == EMPTY_U8;
+                Some(if empty { "{E}:NEW" } else { "{E}:CLONE" })
             }
             Screen::Chain => {
                 let phrase = project.chains[self.chain_id as usize].rows[self.chain_row].phrase;
-                (phrase != EMPTY_U8).then_some("{E}:CLONE")
+                Some(if phrase == EMPTY_U8 { "{E}:NEW" } else { "{E}:CLONE" })
             }
-            Screen::Perform => Some("PAD:SET  {A}:QUANTIZE"),
+            Screen::Instrument => self.on_empty_table_row(project).then_some("{E}:NEW TABLE"),
             Screen::Lab if self.lab.row == LabRow::Offset => Some("{E}:CUT HERE"),
             Screen::Lab if self.lab.row.on_second_page() => None,
             Screen::Lab => self.lab_sliced(project).then_some("{E}:SPLIT"),
@@ -137,9 +149,7 @@ impl UiState {
             Screen::Song | Screen::Chain | Screen::Phrase | Screen::Table => Some("{O}:BLOCK"),
             _ => None,
         };
-        // No room for it beside the pads
-        let play = (self.screen != Screen::Perform).then(|| play.to_string());
-        join(&[Some(dirs), edit.map(Into::into), opt.map(Into::into), play])
+        join(&[Some(dirs), edit.map(Into::into), opt.map(Into::into), some(play)])
     }
 
     fn alt_help(&self, project: &Project) -> Option<String> {
@@ -147,7 +157,8 @@ impl UiState {
             return None;
         }
         if self.screen == Screen::Perform {
-            return some("↑:ALL  ↓:REGROUP  ←:MUTE  →:SOLO  TAP:GROUP");
+            // There is no room for REGROUP, which the panel beside the pads always shows
+            return some("↑:ALL  ←:MUTE  →:SOLO  TAP:GROUP  PAD:LATCH");
         }
         let stop = self.live && self.screen == Screen::Song && self.selection.is_none();
         let paste = self.can_paste(project).then(|| "{O}:PASTE".into());
@@ -286,9 +297,20 @@ impl UiState {
             Screen::Song => (!self.on_song_row()).then_some("CLEAR"),
             Screen::Phrase => {
                 let row = &project.phrases[self.phrase_id as usize].rows[self.phrase_row];
-                Some(if self.phrase_col == 0 && row.note == EMPTY_U8 { "NOTE OFF" } else { "CLEAR" })
+                Some(match self.phrase_col {
+                    0 if row.note == EMPTY_U8 => "NOTE OFF",
+                    col @ 3..=8 if row.fx[(col - 3) / 2].is_empty() => "FXO 00",
+                    _ => "CLEAR",
+                })
             }
-            Screen::Chain | Screen::Table => Some("CLEAR"),
+            Screen::Table => {
+                let row = &project.tables[self.table_id as usize].rows[self.table_row];
+                Some(match self.table_col {
+                    col @ 2..=7 if row.fx[(col - 2) / 2].is_empty() => "FXO 00",
+                    _ => "CLEAR",
+                })
+            }
+            Screen::Chain => Some("CLEAR"),
             Screen::Instrument => {
                 let inst = &project.instruments[self.inst_id as usize];
                 match self.page(inst) {

@@ -127,8 +127,8 @@ DomTracker opens with a short demo song. Gamepads work on a PC too, and the hint
 | Audition | R1 | `Ctrl` (`W` on a Mac) |
 
 1. **Listen.** Press **Play**. You're on the SONG screen, where each column is a track and each number is a *chain*. Press it again to stop.
-2. **Add a chain.** Move to the empty column 5 in the top row and press **Edit**.
-3. **Go inside it.** Hold **Shift** and press **right** to open the chain, then press **Edit** to add a *phrase*. Hold **Shift** and press **right** again to open that.
+2. **Add a chain.** Move to the empty column 5 in the top row, hold **Shift** and press **Edit**. (**Edit** alone repeats the last chain you used.)
+3. **Go inside it.** Hold **Shift** and press **right** to open the chain, then hold **Shift** and press **Edit** to add a new *phrase*. Hold **Shift** and press **right** again to open that.
 4. **Write some notes.** Press **Edit** on a step to add a note. Hold **Edit** and use the D-pad or arrows to change it: left and right for semitones, up and down for octaves.
 5. **Hear it.** Press **Play** to loop your phrase. To hear it with everything else, stop, then hold **Shift** and press **Play**.
 6. **Change the sound.** Move to the `IN` column and hold **Edit** with left or right to pick another instrument. Hold **Shift** and press **right** to open it and change its settings.

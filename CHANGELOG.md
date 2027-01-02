@@ -18,6 +18,12 @@
 - The box on the right of `INST` names what `TIMBRE`, `COLOR` and `HARMONIC` do to the current model. It also shows all four controls of `RINGS`, the FM depths of `ANALOG`, and the controls of each `CHIPTUNE` channel. `CUTOFF` no longer takes up room there.
 - `SPEECH` shows the name of the word and its bank, or of the speech method below the words, on `INST`, and beside `CLR` and `HRM` in phrases and tables.
 - `Edit + D-pad` skips values that sound the same. On controls that choose from a list, such as FM patches, chords, wavetables, words and pulse duties, each press reaches the next choice. It works on `INST`, in phrases and tables, and on selected blocks, and goes by the last `SHP` and `HRM` since the note started. `SHP`, `WV2` and `WV3` stop at the last shape, and `TN1` to `FN3` at the end of their range.
+- `Opt + Edit` on an empty effect in a phrase or table enters `FXO 00`, which switches off the track's `GLITCH`, `COLOR` and `MOVE` effects. Press it again to clear it.
+- Tapping `Edit` on an empty cell on `SONG` or `CHAIN`, or on an instrument's empty `TABLE`, repeats the last number you used instead of moving on to an unused one. `Shift + Edit` there puts in an unused one.
+- `Shift + Play` on `CHAIN` loops just that chain, from the row the cursor is on. It used to loop the phrase, which `Play` on `PHRASE` still does.
+- The bottom row on `PHRASE` shows that `Opt + Up/Down` moves between phrases.
+- With a block selected on `PHRASE` or `TABLE`, `Shift + Edit` fills the gaps between volumes or effect values in even steps, so `00 -- -- 03` becomes `00 01 02 03`. The bottom row also shows that `Edit + D-pad` changes everything in a block.
+- While you hold `Audition` on `PERFORM`, the bottom row shows that pressing a pad latches it, and with `Shift` it shows that `Play` loops the phrase. The help for choosing a `MACROSYN` model no longer runs off the screen on a keyboard.
 
 ### Fixed
 - Effects on PERFORM start the moment you press the pad, not on the next step. Press `LOOP`, `STUTTER` or `PITCH RPT` just before a hit or as it sounds, and they repeat that hit, in time. They used to miss it, because the sequencer runs slightly ahead of what you hear. If your sound takes longer to come out, set `DOMTRACKER_AUDIO_DELAY`.

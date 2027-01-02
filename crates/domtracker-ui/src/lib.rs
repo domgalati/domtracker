@@ -155,6 +155,7 @@ mod tests {
         proj.instruments[0].kind = kind;
 
         // Hold Z + press Opt (X) -> clears the FX slot!
+        proj.phrases[0].rows[1].fx[0] = FxSlot::new(FxCmd::Ofs, 0x07);
         ui.set_button(Button::Edit, true, &mut proj);
         assert!(ui.fx_picker.open);
         ui.set_button(Button::Opt, true, &mut proj);
@@ -260,6 +261,40 @@ mod tests {
         (ui.screen, ui.table_id, ui.table_row, ui.table_col) = (Screen::Table, 9, 0, 2);
         tap(&mut ui, &mut p, &[Button::Edit]);
         assert_eq!(p.tables[9].rows[0].fx[0], vol);
+    }
+
+    #[test]
+    fn clearing_an_empty_effect_enters_fxo() {
+        let mut p = create_demo_project(44100);
+        let cut = FxSlot::new(FxCmd::Cut, 0x35);
+        let fxo = FxSlot::new(FxCmd::Fxo, 0);
+        p.phrases[9].rows[0].fx = [FxSlot::EMPTY; 3];
+        p.tables[9].rows[0].fx = [FxSlot::EMPTY; 3];
+        let mut ui = phrase_ui(9, 0, 0);
+        (ui.table_id, ui.table_row) = (9, 0);
+        ui.remember_fx(cut);
+        for (screen, first) in [(Screen::Phrase, 3), (Screen::Table, 2)] {
+            ui.screen = screen;
+            for i in 0..6 {
+                (ui.phrase_col, ui.table_col) = (first + i, first + i);
+                for btns in [[Button::Opt, Button::Edit], [Button::Edit, Button::Opt]] {
+                    for (want, hint) in [(fxo, ":FXO 00"), (FxSlot::EMPTY, ":CLEAR")] {
+                        let before = if want == fxo { FxSlot::EMPTY } else { fxo };
+                        p.phrases[9].rows[0].fx[i / 2] = before;
+                        p.tables[9].rows[0].fx[i / 2] = before;
+                        ui.set_button(btns[0], true, &mut p);
+                        let help = ui.held_help(&p).unwrap().1;
+                        assert!(help.ends_with(hint), "{help}");
+                        ui.set_button(btns[1], true, &mut p);
+                        ui.set_button(btns[1], false, &mut p);
+                        ui.set_button(btns[0], false, &mut p);
+                        let fx = if screen == Screen::Phrase { p.phrases[9].rows[0].fx } else { p.tables[9].rows[0].fx };
+                        assert_eq!(fx[i / 2], want, "{screen:?} {i} {btns:?}");
+                        assert_eq!((ui.last_fx_cmd, ui.last_fx_val), (cut.cmd, cut.val), "new effects still copy the last one");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -453,6 +488,58 @@ mod tests {
     }
 
     #[test]
+    fn filling_a_block_steps_evenly_between_its_values() {
+        use domtracker_core::model::EMPTY_U8;
+        let mut p = create_demo_project(44100);
+        let (cut, vol) = (|v| FxSlot::new(FxCmd::Cut, v), |v| FxSlot::new(FxCmd::Vol, v));
+        let none = FxSlot::EMPTY;
+        let rows = &mut p.phrases[9].rows;
+        (rows[0].fx[0], rows[3].fx[0]) = (cut(0), cut(3));
+        // Down again, unevenly, then a different effect, which has nothing to do with the first
+        (rows[6].fx[0], rows[8].fx[0]) = (cut(0), vol(0x40));
+        (rows[0].velocity, rows[4].velocity) = (0x10, 0x50);
+        (rows[0].note, rows[4].note) = (60, 64);
+        (rows[0].instrument, rows[4].instrument) = (0, 4);
+        let before = p.phrases[9].clone();
+
+        // Just the column of values, from the first to the last
+        let mut ui = phrase_ui(9, 0, 4);
+        tap(&mut ui, &mut p, &[Button::Shift, Button::Opt]);
+        for _ in 0..3 {
+            tap(&mut ui, &mut p, &[Button::Down]);
+        }
+        ui.pad_hints = true;
+        assert!(ui.hint(&ui.context_help(&p)).ends_with("L1+A:FILL"));
+        tap(&mut ui, &mut p, &[Button::Shift, Button::Edit]);
+        let fx = |p: &domtracker_core::model::Project| p.phrases[9].rows.map(|r| r.fx[0]);
+        assert_eq!(fx(&p)[..5], [cut(0), cut(1), cut(2), cut(3), none]);
+        assert!(ui.selection.is_some() && !ui.context_help(&p).contains("FILL"));
+        // Ready to be moved together
+        tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
+        assert_eq!(fx(&p)[..5], [cut(1), cut(2), cut(3), cut(4), none]);
+        tap(&mut ui, &mut p, &[Button::Alt, Button::Edit]);
+        tap(&mut ui, &mut p, &[Button::Alt, Button::Edit]);
+        assert_eq!(p.phrases[9], before, "filling is one undo");
+
+        // Everything: volumes and effects fill, but not notes or instruments
+        for _ in 0..2 {
+            tap(&mut ui, &mut p, &[Button::Shift, Button::Opt]);
+        }
+        tap(&mut ui, &mut p, &[Button::Shift, Button::Edit]);
+        let rows = &p.phrases[9].rows;
+        assert_eq!(fx(&p)[3..10], [cut(3), cut(2), cut(1), cut(0), none, vol(0x40), none]);
+        assert_eq!(rows.map(|r| r.velocity)[..6], [0x10, 0x20, 0x30, 0x40, 0x50, EMPTY_U8]);
+        assert!(rows[1..4].iter().all(|r| r.note == EMPTY_U8 && r.instrument == EMPTY_U8));
+
+        // Tables too
+        (p.tables[9].rows[2].fx[1], p.tables[9].rows[4].fx[1]) = (cut(0x20), cut(0x10));
+        let mut ui = UiState { screen: Screen::Table, table_id: 9, table_row: 2, table_col: 4, ..Default::default() };
+        ui.selection = Some(crate::edit::Selection { row: 4, col: 4 });
+        tap(&mut ui, &mut p, &[Button::Shift, Button::Edit]);
+        assert_eq!(p.tables[9].rows[3].fx[1], cut(0x18));
+    }
+
+    #[test]
     fn adjusting_a_block_moves_every_value_and_undoes_in_one_step() {
         use domtracker_core::model::{PhraseRow, EMPTY_U8, NOTE_OFF};
         let mut p = create_demo_project(44100);
@@ -557,6 +644,56 @@ mod tests {
         assert_eq!((ui.screen, ui.table_id), (Screen::Table, 0x10));
         tap(&mut ui, &mut p, &[Button::Opt, Button::Right]);
         assert_eq!(ui.table_id, 0x11);
+    }
+
+    #[test]
+    fn inserting_repeats_the_last_one_and_shift_starts_a_new_one() {
+        use domtracker_core::model::EMPTY_U8;
+        let mut p = create_demo_project(44100);
+        let (insert, new) = ([Button::Edit], [Button::Shift, Button::Edit]);
+
+        let mut ui = UiState { song_row: 0x40, last_chain: 2, ..Default::default() };
+        for row in 0x40..0x42 {
+            ui.song_row = row;
+            tap(&mut ui, &mut p, &insert);
+            assert_eq!((p.song[row][0], ui.chain_id, ui.song_row), (2, 2, row));
+        }
+        ui.song_row = 0x42;
+        let free = p.next_unused_chain().unwrap();
+        tap(&mut ui, &mut p, &new);
+        assert_eq!((p.song[0x42][0], ui.chain_id, ui.last_chain), (free, free, free));
+
+        // The chain is empty so far
+        (ui.screen, ui.last_phrase) = (Screen::Chain, 3);
+        for row in 0..2 {
+            ui.chain_row = row;
+            tap(&mut ui, &mut p, &insert);
+            assert_eq!((p.chains[free as usize].rows[row].phrase, ui.phrase_id, ui.chain_row), (3, 3, row));
+        }
+        ui.chain_row = 2;
+        let phrase = p.next_unused_phrase().unwrap();
+        tap(&mut ui, &mut p, &new);
+        assert_eq!((p.chains[free as usize].rows[2].phrase, ui.last_phrase), (phrase, phrase));
+
+        (ui.screen, ui.last_table) = (Screen::Instrument, 7);
+        for id in 0..3 {
+            p.instruments[id].default_table = EMPTY_U8;
+            (ui.inst_id, ui.inst_row) = (id as u8, UiState::inst_table_row(p.instruments[id].kind));
+            let want = if id < 2 { 7 } else { p.next_unused_table().unwrap() };
+            tap(&mut ui, &mut p, if id < 2 { &insert[..] } else { &new[..] });
+            assert_eq!(p.instruments[id].default_table, want);
+        }
+    }
+
+    #[test]
+    fn shift_play_on_chain_loops_the_chain() {
+        use crate::state::UiAction;
+        let mut p = create_demo_project(44100);
+        let mut ui = UiState { screen: Screen::Chain, chain_id: 3, chain_row: 1, song_track: 2, ..Default::default() };
+        assert!(matches!(ui.set_button(Button::Play, true, &mut p), UiAction::TogglePlaySong { .. }));
+        ui.set_button(Button::Shift, true, &mut p);
+        let action = ui.set_button(Button::Play, true, &mut p);
+        assert!(matches!(action, UiAction::TogglePlayChain { track: 2, song_row: 0, chain: 3, chain_row: 1 }));
     }
 
     #[test]
@@ -673,6 +810,11 @@ mod tests {
             }
             ui.inst_row = 19; // a sampler's TABLE row
             check(&mut ui);
+            for col in 0..14 {
+                (ui.phrase_col, ui.table_col, ui.chain_col) = (col.min(8), col.min(7), col.min(1));
+                (ui.mixer_col, ui.mixer_row, ui.chain_row) = (col, col % 4, col);
+                check(&mut ui);
+            }
             for row in 0..crate::mods::MOD_ROWS {
                 ui.inst_page = InstPage::Mod(row);
                 check(&mut ui);
@@ -687,7 +829,12 @@ mod tests {
             }
             ui.inst_page = InstPage::Main;
         }
-        (ui.screen, ui.live) = (Song, true);
+        // Empty cells, and the row numbers in LIVE mode
+        (ui.screen, ui.song_row) = (Song, 0x50);
+        check(&mut ui);
+        (ui.live, ui.on_row_column) = (true, true);
+        check(&mut ui);
+        ui.on_row_column = false;
         check(&mut ui);
         ui.selection = Some(crate::edit::Selection { row: 0, col: 0 });
         check(&mut ui);
@@ -697,6 +844,91 @@ mod tests {
             ui.project_sub = sub;
             check(&mut ui);
         }
+    }
+
+    #[test]
+    fn help_fits_for_every_instrument_and_picker() {
+        use domtracker_core::model::{InstrumentKind, EMPTY_U8};
+        let mut p = create_demo_project(44100);
+        let fits = |ui: &mut UiState, p: &domtracker_core::model::Project| {
+            for pad in [true, false] {
+                ui.pad_hints = pad;
+                let (buttons, help) = ui.held_help(p).unwrap_or_else(|| ("", ui.context_help(p)));
+                let gap = !buttons.is_empty() as usize;
+                let len = ui.hint(buttons).chars().count() + gap + ui.hint(&help).chars().count();
+                assert!(len <= 52, "too long: {buttons} {help}");
+            }
+        };
+        for kind in InstrumentKind::ALL {
+            p.instruments[0].set_kind(kind);
+            p.instruments[0].default_table = EMPTY_U8;
+            for inst_row in 0..=UiState::inst_table_row(kind) {
+                let mut ui = UiState { screen: Screen::Instrument, inst_row, ..Default::default() };
+                fits(&mut ui, &p);
+                for btn in [Button::Shift, Button::Alt, Button::Opt] {
+                    ui.set_button(btn, true, &mut p);
+                    fits(&mut ui, &p);
+                    ui.set_button(btn, false, &mut p);
+                }
+            }
+            // Holding Edit on TYPE and SHAPE opens their pickers
+            for inst_row in 0..2 {
+                let mut ui = UiState { screen: Screen::Instrument, inst_row, ..Default::default() };
+                ui.set_button(Button::Edit, true, &mut p);
+                fits(&mut ui, &p);
+            }
+            for &cmd in FxCmd::ALL {
+                p.phrases[0].rows[0].fx[0] = FxSlot::new(cmd, 0x21);
+                for col in [3, 4] {
+                    let mut ui = phrase_ui(0, 0, col);
+                    ui.held.edit = true;
+                    fits(&mut ui, &p);
+                    ui.fx_picker.open = true;
+                    fits(&mut ui, &p);
+                }
+            }
+        }
+        // Blocks with a gap to fill
+        for (screen, col) in [(Screen::Phrase, 4), (Screen::Table, 3)] {
+            let slot = FxSlot::new(FxCmd::Cut, 0x21);
+            for row in [0, 2] {
+                p.phrases[9].rows[row].fx[0] = slot;
+                p.tables[9].rows[row].fx[0] = slot;
+            }
+            let mut ui = phrase_ui(9, 2, col);
+            (ui.screen, ui.table_id, ui.table_row, ui.table_col) = (screen, 9, 2, col);
+            ui.selection = Some(crate::edit::Selection { row: 0, col });
+            assert!(ui.can_fill(&p));
+            fits(&mut ui, &p);
+            ui.held.shift = true;
+            fits(&mut ui, &p);
+            (ui.phrase_row, ui.table_row) = (15, 15); // whole columns, so next is ALL
+            fits(&mut ui, &p);
+        }
+        // Setting pads, and choosing what goes on empty ones
+        for bank in 0..crate::perform::BANK_COUNT {
+            let mut ui = UiState { screen: Screen::Perform, ..Default::default() };
+            ui.perform.bank = bank;
+            fits(&mut ui, &p);
+            ui.set_button(Button::Shift, true, &mut p);
+            ui.set_button(Button::Edit, true, &mut p);
+            for _ in 0..30 {
+                fits(&mut ui, &p);
+                ui.set_button(Button::Down, true, &mut p);
+            }
+        }
+    }
+
+    #[test]
+    fn perform_says_what_its_chords_do() {
+        let mut p = create_demo_project(44100);
+        let mut ui = UiState { screen: Screen::Perform, pad_hints: true, ..Default::default() };
+        ui.set_button(Button::Alt, true, &mut p);
+        assert!(ui.held_help(&p).unwrap().1.contains("PAD:LATCH"));
+        ui.set_button(Button::Shift, true, &mut p);
+        assert_eq!(ui.held_help(&p).unwrap().1, "{P}:DEV OVERLAY", "it doesn't quit here");
+        ui.set_button(Button::Alt, false, &mut p);
+        assert!(ui.held_help(&p).unwrap().1.contains("{P}:PHRASE"));
     }
 
     #[test]
@@ -725,9 +957,9 @@ mod tests {
 
         // Selecting a block shows how to paste over it, and holding a button what that does to it
         tap(&mut ui, &mut p, &[Button::Shift, Button::Opt]);
-        assert_eq!(line(&ui, &p), "B:COPY  B+A:CUT  R1+B:PASTE  L1+B:MORE");
+        assert_eq!(line(&ui, &p), "A+DPAD:CHANGE  B:COPY  B+A:CUT  R1+B:PASTE");
         ui.set_button(Button::Shift, true, &mut p);
-        assert!(line(&ui, &p).contains("B:WHOLE COLUMN"));
+        assert!(line(&ui, &p).contains("B:COLUMN"));
         ui.set_button(Button::Shift, false, &mut p);
         ui.set_button(Button::Opt, true, &mut p);
         assert_eq!(line(&ui, &p), "B+ RELEASE:COPY  A:CUT");

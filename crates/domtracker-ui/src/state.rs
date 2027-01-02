@@ -260,6 +260,7 @@ impl Default for SystemStats {
 pub enum UiAction {
     TogglePlaySong { start_row: usize },
     TogglePlayPhrase { track: usize, phrase: u8 },
+    TogglePlayChain { track: usize, song_row: usize, chain: u8, chain_row: usize },
     /// LIVE mode: launch one song row's cells on the tracks in `mask`, or stop them on the next bar
     /// if they are all playing already.
     LaunchOrStop { row: usize, mask: u8 },
@@ -369,6 +370,7 @@ pub struct UiState {
     // Last-used values for LSDJ/M8 instant tap-to-insert
     pub last_chain: u8,
     pub last_phrase: u8,
+    pub last_table: u8,
     pub last_note: u8,
     pub last_vel: u8,
     pub last_inst: u8,
@@ -582,6 +584,7 @@ impl Default for UiState {
             dev_overlay: false,
             last_chain: 0,
             last_phrase: 0,
+            last_table: 0,
             last_note: 60,
             last_vel: 0x70,
             last_inst: 0,
@@ -610,6 +613,13 @@ impl Default for UiState {
 
 /// The key hints name for Audition. macOS takes Ctrl with the arrows to switch desktops, so they name W there.
 pub(crate) const AUDITION_KEY: &str = if cfg!(target_os = "macos") { "W" } else { "CTRL" };
+
+/// Opt + Edit on an effect: clears it, or enters `FXO 00` if there was none, as an empty note
+/// gets a note-off. Returns what was there.
+fn clear_fx(slot: &mut FxSlot) -> FxSlot {
+    let new = if slot.is_empty() { FxSlot::new(FxCmd::Fxo, 0) } else { FxSlot::EMPTY };
+    std::mem::replace(slot, new)
+}
 
 /// The control on `INST` that an effect sets.
 pub(crate) fn fx_control(cmd: FxCmd) -> Option<Control> {
@@ -966,10 +976,21 @@ impl UiState {
     }
 
     /// Remembers an effect that was entered or cleared, so the next new one starts out the same.
+    /// Not `FXO`, which has its own shortcut: Opt + Edit on an empty slot.
     pub(crate) fn remember_fx(&mut self, slot: FxSlot) {
-        if !slot.is_empty() {
+        if !slot.is_empty() && slot.cmd != FxCmd::Fxo {
             self.last_fx_cmd = slot.cmd;
             self.last_fx_val = slot.val;
+        }
+    }
+
+    /// Follows [`clear_fx`], given what was in the slot.
+    fn fx_cleared(&mut self, old: FxSlot) {
+        if old.is_empty() {
+            self.set_status("SET FXO 00");
+        } else {
+            self.remember_fx(old);
+            self.set_status("CLEARED FX");
         }
     }
 
@@ -1301,17 +1322,16 @@ impl UiState {
                     self.picker_step(project, btn);
                 }
                 Button::Opt => {
-                    // Opt while holding Edit clears the FX slot cleanly
+                    // The same as holding Opt first: clears the slot, or enters FXO 00 in an empty one
                     let fi = self.fx_picker.fx_index;
                     let slot = if self.fx_picker.in_table {
                         &mut project.tables[self.table_id as usize].rows[self.table_row].fx[fi]
                     } else {
                         &mut project.phrases[self.phrase_id as usize].rows[self.phrase_row].fx[fi]
                     };
-                    let old = std::mem::take(slot);
-                    self.remember_fx(old);
+                    let old = clear_fx(slot);
                     self.fx_picker.open = false;
-                    self.set_status("CLEARED FX");
+                    self.fx_cleared(old);
                 }
                 Button::Play => {
                     return UiAction::TogglePlaySong {
@@ -1370,7 +1390,8 @@ impl UiState {
             }
         }
         // Play button: L1 + R1 + Start (Shift + Alt + Play) exits cleanly on handhelds;
-        // otherwise Song play or Shift+Play for Phrase solo loop (swapped on the Phrase screen).
+        // otherwise Song play or Shift+Play to loop the phrase (swapped on the Phrase screen),
+        // or the chain on the Chain screen.
         if btn == Button::Play {
             if self.held.shift && self.held.alt {
                 return self.guard_unsaved("QUIT", UiAction::Quit);
@@ -1384,6 +1405,14 @@ impl UiState {
                 }
                 let mask = if self.on_song_row() { 0xFF } else { 1 << self.song_track };
                 return UiAction::LaunchOrStop { row: self.song_row, mask };
+            }
+            if self.held.shift && self.screen == Screen::Chain {
+                return UiAction::TogglePlayChain {
+                    track: self.song_track,
+                    song_row: self.song_row,
+                    chain: self.chain_id,
+                    chain_row: self.chain_row,
+                };
             }
             if self.held.shift != (self.screen == Screen::Phrase) {
                 return UiAction::TogglePlayPhrase {
@@ -1420,7 +1449,7 @@ impl UiState {
                     return UiAction::None;
                 }
                 Button::Edit => {
-                    // Clone chain or phrase into next empty slot
+                    // Clone chain or phrase into next empty slot, or start a new one on an empty cell
                     return self.clone_under_cursor(project);
                 }
                 Button::Opt if self.screen == Screen::Mixer && self.mixer_col < TRACK_COUNT => {
@@ -1540,6 +1569,14 @@ impl UiState {
         Self::inst_shared_row(kind) + 13
     }
 
+    /// On the TABLE row of an instrument that has no table yet.
+    pub(crate) fn on_empty_table_row(&self, project: &Project) -> bool {
+        let inst = &project.instruments[self.inst_id as usize];
+        self.page(inst) == InstPage::Main
+            && self.inst_row == Self::inst_table_row(inst.kind)
+            && inst.default_table == EMPTY_U8
+    }
+
     fn move_cursor(&mut self, dx: i32, dy: i32, project: &Project) {
         match self.screen {
             Screen::Song => {
@@ -1642,10 +1679,9 @@ impl UiState {
             Screen::Song => {
                 let cur = project.song[self.song_row][self.song_track];
                 if cur == EMPTY_U8 {
-                    let c = project.next_unused_chain().unwrap_or(self.last_chain);
-                    project.song[self.song_row][self.song_track] = c;
-                    self.last_chain = c;
-                    self.chain_id = c;
+                    // The last one again. Shift + Edit starts a new one
+                    project.song[self.song_row][self.song_track] = self.last_chain;
+                    self.chain_id = self.last_chain;
                 } else {
                     self.last_chain = cur;
                     self.chain_id = cur;
@@ -1655,10 +1691,8 @@ impl UiState {
                 if self.chain_col == 0 {
                     let cur = project.chains[self.chain_id as usize].rows[self.chain_row].phrase;
                     if cur == EMPTY_U8 {
-                        let ph = project.next_unused_phrase().unwrap_or(self.last_phrase);
-                        project.chains[self.chain_id as usize].rows[self.chain_row].phrase = ph;
-                        self.last_phrase = ph;
-                        self.phrase_id = ph;
+                        project.chains[self.chain_id as usize].rows[self.chain_row].phrase = self.last_phrase;
+                        self.phrase_id = self.last_phrase;
                     } else {
                         self.last_phrase = cur;
                         self.phrase_id = cur;
@@ -1732,11 +1766,12 @@ impl UiState {
             Screen::Instrument => {
                 let inst = &project.instruments[self.inst_id as usize];
                 if self.page(inst) == InstPage::Main && self.inst_row == Self::inst_table_row(inst.kind) {
-                    let free = project.next_unused_table().unwrap_or(0);
                     let inst = &mut project.instruments[self.inst_id as usize];
                     if inst.default_table == EMPTY_U8 {
-                        inst.default_table = free;
-                        self.set_status(format!("TABLE {free:02X} - {{S}}+→:OPEN"));
+                        inst.default_table = self.last_table;
+                        self.set_status(format!("TABLE {:02X} - {{S}}+→:OPEN", self.last_table));
+                    } else {
+                        self.last_table = inst.default_table;
                     }
                     return UiAction::None;
                 }
@@ -1882,6 +1917,9 @@ impl UiState {
                     let cur = if inst.default_table == EMPTY_U8 { -1 } else { inst.default_table as i32 };
                     let next = (cur + step).clamp(-1, 0xFE);
                     inst.default_table = if next < 0 { EMPTY_U8 } else { next as u8 };
+                    if next >= 0 {
+                        self.last_table = next as u8;
+                    }
                     return UiAction::None;
                 }
                 let adj_u8 = |v: &mut u8| {
@@ -2087,8 +2125,8 @@ impl UiState {
                     2 => row.instrument = EMPTY_U8,
                     3..=8 => {
                         let fi = (self.phrase_col - 3) / 2;
-                        let old = std::mem::take(&mut row.fx[fi]);
-                        self.remember_fx(old);
+                        let old = clear_fx(&mut row.fx[fi]);
+                        self.fx_cleared(old);
                     }
                     _ => {}
                 }
@@ -2100,8 +2138,8 @@ impl UiState {
                     1 => row.velocity = EMPTY_U8,
                     2..=7 => {
                         let fi = (self.table_col - 2) / 2;
-                        let old = std::mem::take(&mut row.fx[fi]);
-                        self.remember_fx(old);
+                        let old = clear_fx(&mut row.fx[fi]);
+                        self.fx_cleared(old);
                     }
                     _ => {}
                 }
@@ -2137,6 +2175,11 @@ impl UiState {
                         self.last_chain = dst;
                         self.set_status(format!("CLONED CH {:02X} -> {:02X}", cur, dst));
                     }
+                } else if let Some(new) = project.next_unused_chain() {
+                    project.song[self.song_row][self.song_track] = new;
+                    self.chain_id = new;
+                    self.last_chain = new;
+                    self.set_status(format!("NEW CHAIN {new:02X}"));
                 }
             }
             Screen::Chain => {
@@ -2149,6 +2192,18 @@ impl UiState {
                         self.last_phrase = dst;
                         self.set_status(format!("CLONED PH {:02X} -> {:02X}", cur, dst));
                     }
+                } else if let Some(new) = project.next_unused_phrase() {
+                    project.chains[self.chain_id as usize].rows[self.chain_row].phrase = new;
+                    self.phrase_id = new;
+                    self.last_phrase = new;
+                    self.set_status(format!("NEW PHRASE {new:02X}"));
+                }
+            }
+            Screen::Instrument if self.on_empty_table_row(project) => {
+                if let Some(new) = project.next_unused_table() {
+                    project.instruments[self.inst_id as usize].default_table = new;
+                    self.last_table = new;
+                    self.set_status(format!("TABLE {new:02X} - {{S}}+→:OPEN"));
                 }
             }
             _ => {}

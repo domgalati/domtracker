@@ -108,7 +108,7 @@ A song holds 255 chains, 255 phrases, 128 instruments, 255 tables and 32 grooves
 | **Play (Start)** | Start | `Space` or `Enter` |
 | **Audition (R1)** | R1, or the top face button | `Ctrl` or `W` |
 | **Map (Select)** | Select | Hold `Shift`, or `Tab` |
-| Quit | L1 + R1 + Start | `Esc` |
+| Quit | L1 + R1 + Start, except on `PERFORM` | `Esc` |
 
 On [`PERFORM`](#perform-independent-playheads-and-live-effects), the left and top face buttons are pads instead. On a keyboard, those are `V` and `C`.
 
@@ -130,16 +130,16 @@ These work nearly everywhere:
 
 | Buttons | What they do |
 | --- | --- |
-| **Tap `Edit`** | Fill in an empty cell, or hear the note under the cursor |
+| **Tap `Edit`** | Fill in an empty cell with the last value you used, or hear the note under the cursor |
 | **`Edit + Left/Right`** | Change the value by 1, or a note by a semitone |
 | **`Edit + Up/Down`** | Change it by 16 (`10` in hexadecimal), or a note by an octave |
-| **`Opt + Edit`** | Clear the cell |
+| **`Opt + Edit`** | Clear the cell. An empty note gets a note-off instead, and an empty effect gets `FXO 00` |
 | **`Audition + Edit`** (`Ctrl+Z`) | Undo. Add `Shift` to redo |
 | **`Shift + Opt`** | Start [selecting a block](#working-with-blocks) |
 | **`Audition + Opt`** | Paste |
-| **`Shift + Edit`** | On `SONG` or `CHAIN`, copy the chain or phrase under the cursor into an unused one, and use that instead |
+| **`Shift + Edit`** | On an empty cell on `SONG` or `CHAIN`, or an instrument's empty `TABLE`, put in an unused number, to start something new. On a chain or phrase, copy it into an unused one, and use that instead |
 | **`Play`** | Play the song, or stop. On `PHRASE`, loop the phrase instead |
-| **`Shift + Play`** | The other one: loop the phrase, or on `PHRASE`, play the song |
+| **`Shift + Play`** | Loop the phrase, or on `CHAIN`, just that chain. On `PHRASE`, play the song |
 
 While the song plays, editing on `INST` and `LAB` doesn't make a sound of its own. Press `Audition` to hear it.
 
@@ -159,38 +159,43 @@ Blocks work on `SONG`, `CHAIN`, `PHRASE` and `TABLE`. Press `Shift + Opt` to sel
 
 * **`Edit + Left/Right`**: Move every value in the block by 1, or notes by a semitone
 * **`Edit + Up/Down`**: Move every value by 16, or notes by an octave
+* **`Shift + Edit`**: Fill the gaps between values in even steps, on `PHRASE` and `TABLE`
 * **`Opt`**: Copy
 * **`Opt + Edit`**: Cut
 * **`Audition + Opt`**: Paste. With a block selected, it pastes from the block's top left corner
 * **`Audition + Edit`**: Undo. Everything you change while holding `Edit` once is a single undo, and the block stays selected
+
+To fade or sweep over several steps, put in just the first and last values, select from one to the other, and press `Shift + Edit`. `CUT 00` and `CUT 03` with two empty steps between them become `CUT 00`, `01`, `02` and `03`. It fills volumes and effects, but not notes or instruments, and never changes what's already there. For effects, both ends have to be the same one.
 
 Adjusting everything changes instrument numbers too, so select just the note column to transpose. Empty cells, note-offs and effect names don't change. Notes stop together when one reaches the end of the range, so a tune keeps its shape; other values each stop at their own limit.
 
 ## Writing a song
 
 ### SONG: arrange the chains
-Each column is a track, and each number is a chain. Tap `Edit` on an empty cell to add an unused chain, then move right on the map to open it.
+Each column is a track, and each number is a chain. Press `Shift + Edit` on an empty cell to add a new chain, then move right on the map to open it. Tapping `Edit` repeats the last chain you used.
 
 `Play` starts from the row the cursor is on. From there, every track plays down its own column:
 
 * When a track reaches an empty cell, it goes back to the top of that run of chains and plays it again. Tracks can be different lengths.
 * **A track with an empty cell on the row you start from stays silent.** To bring a track in later, give it a chain with an empty phrase in it until then.
 
-To use a chain again, enter the same number. Changing a chain changes it everywhere it's used, so clone it with `Shift + Edit` first if you want a variation.
+To use a chain again, tap `Edit` on it, then on each empty cell where you want it. Changing a chain changes it everywhere it's used, so clone it with `Shift + Edit` first if you want a variation.
 
 ### CHAIN: put phrases in order
 <p align="center">
   <img src="images/chain.png" alt="The CHAIN screen: phrases 00 and 01 in a row, with a preview of phrase 00 beside them">
 </p>
 
-A chain plays its phrases from the top and ends at the first empty row. `PHR` is the phrase. `TRN` transposes it by up to 48 semitones either way, so one bass line can follow a chord progression.
+A chain plays its phrases from the top and ends at the first empty row. `PHR` is the phrase. `TRN` transposes it by up to 48 semitones either way, so one bass line can follow a chord progression. As on `SONG`, `Shift + Edit` on an empty row adds a new phrase, and tapping `Edit` repeats the last one you used.
+
+Press `Shift + Play` to loop just this chain, on its own track, starting from the row the cursor is on. An empty row starts from the top. Press it again to stop.
 
 ### PHRASE: write the notes
 <p align="center">
   <img src="images/phrase.png" alt="The PHRASE screen: notes and effects in columns, with a sliced drum break and an explanation of the effect on the right">
 </p>
 
-A phrase has 16 steps. At the normal groove that's one bar.
+A phrase has 16 steps. At the normal groove that's one bar. `Opt + Down` opens the next phrase of the chain, and carries on into the track's next chain. `Opt + Up` goes back.
 
 | Column | What goes in it |
 | --- | --- |
@@ -217,7 +222,7 @@ Pairs that add up to 12 keep the song at the same speed. Every track starts on g
 ### Tables: a sequence inside a note
 A table has 16 rows, each with a transpose (`TRN`), a volume (`VL`) and three effects. It runs much faster than a phrase, one row every tick, and a normal step is 6 ticks long. That makes it good for quick runs of notes, pitch sweeps and tremolo.
 
-1. On `INST`, go to `TABLE` and press `Edit` to give the instrument an unused table.
+1. On `INST`, go to `TABLE` and press `Shift + Edit` to give the instrument an unused table.
 2. Hold `Shift` and press right to open it.
 3. Fill in rows the way you would in a phrase. `Opt + Left/Right` changes table, and `Opt + Up/Down` moves by `10`.
 
@@ -266,7 +271,7 @@ Every kind of instrument has these:
 | `CUTOFF`, `RES` | Where the filter works, and how much it rings there |
 | `VOLUME`, `PAN` | Level and stereo position. `80` is the centre |
 | `CHORUS`, `DELAY`, `REVERB` | How much goes to the shared effects on `MIXER` |
-| `TABLE` | The table its notes run, if any. `Edit` picks an unused one, `Opt + Edit` removes it |
+| `TABLE` | The table its notes run, if any. `Edit` repeats the last one you used, `Shift + Edit` picks an unused one, and `Opt + Edit` removes it |
 
 The synths also have a sound to choose (`SHAPE`, `MODEL`, `WAVE` or `CHANNEL`), two controls or more for shaping it, and `TRANSPOS`, which shifts the instrument by up to 48 semitones either way.
 
@@ -746,7 +751,7 @@ You can keep working while it exports. Press `Edit` again to cancel. Exporting a
   <img src="images/effects.png" alt="The effect picker open beside a phrase, on the COLOR group">
 </p>
 
-Hold `Edit` on an effect column to open the picker beside it. `Left/Right` changes group, `Up/Down` chooses an effect, and letting go puts it in the slot. `Opt` clears the slot instead. The picker only offers effects that work with the step's instrument, and shows what each value means. A new effect starts as a copy of the last one you entered or cleared, value included. Choose a different effect and it starts at its own default value.
+Hold `Edit` on an effect column to open the picker beside it. `Left/Right` changes group, `Up/Down` chooses an effect, and letting go puts it in the slot. `Opt` clears the slot instead. If the slot is already empty, `Opt + Edit` enters `FXO 00`, which [switches off the track's effects](#move-gates-pan-chops-and-throws). Press them again to clear that. The picker only offers effects that work with the step's instrument, and shows what each value means. A new effect starts as a copy of the last one you entered or cleared, other than `FXO`, value included. Choose a different effect and it starts at its own default value.
 
 Values are hexadecimal. `XX` is one value. `XY` is two, one per digit: in `ARP 37`, X is `3` and Y is `7`. Some values go both ways from a centre of `80`: higher ones go up and lower ones go down, faster or further the more you move away. `PSL 90` slides the pitch up and `PSL 70` slides it down just as fast.
 

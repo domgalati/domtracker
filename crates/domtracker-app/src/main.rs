@@ -305,6 +305,17 @@ fn apply_ui_action(
                 engine.stop(project);
             }
         }
+        UiAction::TogglePlayChain { track, song_row, chain, chain_row } => {
+            let mut g = shared.lock().unwrap();
+            let SharedState { project, engine, .. } = &mut *g;
+            if engine.sequencer.mode != PlayMode::Stopped {
+                engine.stop(project);
+            } else if project.chains[chain as usize].active_len() == 0 {
+                ui.set_status(format!("CHAIN {chain:02X} IS EMPTY"));
+            } else {
+                engine.start_chain(project, track, song_row, chain, chain_row);
+            }
+        }
         UiAction::Audition {
             track,
             instrument,
