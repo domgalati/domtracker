@@ -314,8 +314,8 @@ impl AudioEngine {
         self.dispatch_events(project);
     }
 
-    /// Ends the song for an export, leaving what is playing to die away. Notes that would hold are let
-    /// go, and the rest fade as they always do. Unlike `stop`, it leaves effects such as filters on.
+    /// Ends the song for an export, leaving what is playing to die away. Samples play to their end, other
+    /// notes that would hold are let go, and the rest fade as they always do. Unlike `stop`, it leaves effects such as filters on.
     pub fn finish(&mut self, project: &Project) {
         self.sequencer.stop(&mut self.events);
         self.events.clear();
@@ -324,6 +324,12 @@ impl AudioEngine {
             // These would repeat for ever, and the note they cover shouldn't come back either
             self.closed[t] = self.roller[t].repeats();
         }
+    }
+
+    /// Whether a sample can still be heard that has yet to reach its end.
+    pub fn samples_to_go(&self, project: &Project) -> bool {
+        let heard = |t: usize| !self.closed[t] && mute_target(project, t) > 0.0;
+        (0..TRACK_COUNT).any(|t| heard(t) && self.voices[t].sample_to_go(project))
     }
 
     /// Plays a note on its own, from `jump` if given.

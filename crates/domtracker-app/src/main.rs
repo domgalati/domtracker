@@ -25,7 +25,7 @@ use domtracker_core::io::{
     bundle_project, create_demo_project, load_wav, save_project, write_wav_stereo_i16, LoadReport,
 };
 use domtracker_core::model::{BeatSyncMode, InstrumentKind, Jump, ModDest, OscWave, Project, SamplePlayMode, SliceShape, EMPTY_U8, TRACK_COUNT};
-use domtracker_core::patch::save_instrument;
+use domtracker_core::patch::{bundle_instrument, save_instrument};
 use domtracker_core::perform::{Bend, FxMove};
 use domtracker_core::relink::{self, open_song};
 use domtracker_core::sequencer::PlayMode;
@@ -423,8 +423,11 @@ fn apply_ui_action(
             }
             Err(e) => ui.set_status(format!("LOAD WAV ERR: {e}")),
         },
-        UiAction::SaveInstrument { instrument, path } => {
-            ui.set_status(match save_instrument(ui_project, instrument as usize, &path) {
+        UiAction::SaveInstrument { instrument, path, bundle } => {
+            let save = if bundle { bundle_instrument } else { save_instrument };
+            ui.set_status(match save(ui_project, instrument as usize, &path) {
+                Ok(()) if bundle => format!("BUNDLED -> {}/", path.parent().unwrap_or(&path).display()),
+                Err(e) if bundle => format!("NOT BUNDLED: {e}"),
                 Ok(()) => format!("SAVED {}", path.display()),
                 Err(e) => format!("SAVE ERR: {e}"),
             });
@@ -789,7 +792,7 @@ fn dump_ui_screens(project: &Project, dir: &std::path::Path) -> Result<(), Strin
         p.instruments[0].kind = InstrumentKind::Analog;
         p.instruments[0].mods[0].dest = ModDest::Fm;
     })?;
-    for (name, id, row) in [("inst_file", 1, 2), ("inst_file_sampler", 3, 2), ("inst_file_load", 2, 1), ("inst_file_empty", 0x7F, 1)] {
+    for (name, id, row) in [("inst_file", 1, 2), ("inst_file_sampler", 3, 2), ("inst_file_bundle", 3, 3), ("inst_file_load", 2, 1), ("inst_file_empty", 0x7F, 1)] {
         shot(name, &|u, p| {
             (u.screen, u.inst_id, u.inst_page) = (Screen::Instrument, id, InstPage::File(row));
             p.instruments[1].default_table = 0;
@@ -2081,6 +2084,10 @@ mod tests {
         assert_eq!(app.title(), "REPLACE EXISTING INSTRUMENT?");
         app.hold_edit();
         assert!(app.title().is_empty());
+        app.ui.inst_page = InstPage::File(3);
+        app.tap(Button::Edit);
+        assert!(dir.join("instruments/HIT_bundle/samples/hit.wav").is_file(), "{}", app.ui.status_msg);
+        std::fs::remove_dir_all(dir.join("instruments/HIT_bundle")).unwrap();
 
         // Its WAV moves, and the instrument is loaded into a new song, where it can be found again
         std::fs::rename(dir.join("hit.wav"), dir.join("moved/HIT.WAV")).unwrap();

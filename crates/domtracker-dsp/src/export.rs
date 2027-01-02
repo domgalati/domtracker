@@ -20,7 +20,8 @@ pub const MAX_SONG_MINS: u32 = 20;
 const INAUDIBLE: f32 = 1.0 / 32768.0;
 /// Longer than the longest gap between two echoes, which is 2 seconds.
 const QUIET_SECS: f32 = 2.1;
-/// Where a tail that won't die away ends, and how long it takes to fade out before that.
+/// Where a tail that won't die away ends, counted from the end of the last sample, and how long it takes
+/// to fade out before that.
 const TAIL_SECS: f32 = 30.0;
 const TAIL_FADE_SECS: f32 = 5.0;
 /// Only for the progress shown, as how long it takes can't be known.
@@ -152,7 +153,7 @@ impl Drop for WavFile {
 fn render(project: &Project, plan: &Plan, out: &mut WavFile, progress: ExportProgress) -> io::Result<usize> {
     const CHUNK_FRAMES: usize = 8192; // multiple of the engine's 64-frame sub-block
     let secs = |s: f32| (s * out.sample_rate as f32) as usize;
-    let (quiet, most, fade, usual) = (secs(QUIET_SECS), secs(TAIL_SECS), secs(TAIL_FADE_SECS), secs(USUAL_TAIL_SECS));
+    let (quiet, ring, fade, usual) = (secs(QUIET_SECS), secs(TAIL_SECS), secs(TAIL_FADE_SECS), secs(USUAL_TAIL_SECS));
     let mut engine = AudioEngine::new(out.sample_rate);
     engine.start_song(project, 0);
     let mut buf = vec![0.0f32; CHUNK_FRAMES * 2];
@@ -171,8 +172,16 @@ fn render(project: &Project, plan: &Plan, out: &mut WavFile, progress: ExportPro
     }
 
     engine.finish(project);
-    let (mut tail, mut heard) = (0, 0);
-    while tail < most && tail - heard < quiet {
+    let (mut tail, mut heard, mut most) = (0, 0, ring);
+    loop {
+        // However long a sample is, it plays out. Only one slowed down enormously would get to the limit
+        let samples = engine.samples_to_go(project);
+        if samples {
+            most = (tail + ring).min((MAX_SONG_MINS * 60 * out.sample_rate) as usize);
+        }
+        if tail >= most || !samples && tail - heard >= quiet {
+            break;
+        }
         report(progress, song_part + (1.0 - song_part) * tail as f32 / (tail + usual) as f32)?;
         let n = (most - tail).min(CHUNK_FRAMES);
         engine.render(project, &mut buf[..n * 2]);
@@ -372,6 +381,36 @@ mod tests {
         // Once the tape has stopped, the note doesn't come back
         p.phrases[0].rows[8].fx[0] = FxSlot { cmd: FxCmd::Tps, val: 0x04 };
         assert!(mix("tape", &p).0.frames < PHRASE);
+    }
+
+    #[test]
+    fn samples_play_out_but_loops_and_later_slices_do_not() {
+        use domtracker_core::model::{SampleBuffer, SamplePlayMode};
+        const SECS: usize = 40;
+        // Longer than any tail, with a silence in it that's longer than what ends one
+        let sound: Vec<f32> = (0..SECS * 1000).map(|i| if (5000..9000).contains(&i) { 0.0 } else if i % 20 < 10 { 0.4 } else { -0.4 }).collect();
+        let mut p = song(&[1]);
+        p.samples.push(SampleBuffer::from_mono("LONG", 1000, &sound));
+        let inst = &mut p.instruments[0];
+        (inst.kind, inst.sample_slot) = (InstrumentKind::Sampler, Some(0));
+        (inst.env_hold, inst.env_decay, inst.env_sustain) = (0xFF, 0xFF, 0xFF);
+        p.phrases[0].rows[0].note = inst.base_note;
+        let secs = |p: &Project, name| mix(name, p).0.frames as f32 / RATE as f32;
+        let (done, audio) = mix("whole_sample", &p);
+        assert!(done.frames.abs_diff(SECS * RATE as usize) < 2000, "{}", done.frames);
+        assert!(peak(&audio[(SECS - 1) * RATE as usize * 2..]) > 0.05, "and it doesn't fade");
+
+        // An eighth is 5 seconds. The others after it aren't heard, whether or not it has a shape
+        p.instruments[0].slices = 8;
+        p.phrases[0].rows[0].fx[0] = FxSlot { cmd: FxCmd::Slc, val: 3 };
+        assert!((secs(&p, "slice") - 5.0).abs() < 0.1);
+        p.instruments[0].set_slice_shape(3, domtracker_core::model::SliceShape { pitch: 12, ..Default::default() });
+        assert!((secs(&p, "shaped_slice") - 2.5).abs() < 0.1);
+
+        // A loop has no end to wait for, so it's let go
+        p.phrases[0].rows[0].fx[0] = FxSlot::EMPTY;
+        p.instruments[0].play_mode = SamplePlayMode::FwdLoop;
+        assert!(secs(&p, "loop") < 2.5);
     }
 
     #[test]

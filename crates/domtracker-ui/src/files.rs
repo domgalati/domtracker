@@ -10,11 +10,12 @@ use crate::framebuffer::{Framebuffer, Theme};
 use crate::render::{Bar, PANE_H};
 use crate::state::{BrowserMode, Button, InstPage, Screen, UiAction, UiState};
 
-/// NAME, LOAD and SAVE.
-pub(crate) const FILE_ROWS: usize = 3;
+/// NAME, LOAD, SAVE and BUNDLE.
+pub(crate) const FILE_ROWS: usize = 4;
 const NAME: usize = 0;
 const LOAD: usize = 1;
 const SAVE: usize = 2;
+const BUNDLE: usize = 3;
 
 /// Where instruments are saved, beside the songs.
 pub(crate) const INSTRUMENTS_DIR: &str = "instruments";
@@ -25,8 +26,7 @@ fn label(inst: &Instrument) -> &str {
 }
 
 impl UiState {
-    /// Shift + Edit on INST: copies the instrument to an unused slot and goes there. They share their
-    /// table, as cloned chains share their phrases, until `clone_table`.
+    /// Shift + Edit on INST: copies the instrument and its table to unused ones, and goes there.
     pub(crate) fn clone_instrument(&mut self, project: &mut Project) {
         let from = self.inst_id;
         if project.instruments[from as usize].kind == InstrumentKind::None {
@@ -37,9 +37,10 @@ impl UiState {
             self.set_status("NO UNUSED INSTRUMENTS LEFT");
             return;
         };
-        project.instruments[to as usize] = project.instruments[from as usize].clone();
+        let fits = project.put_patch(to as usize, project.take_patch(from as usize));
         (self.inst_id, self.last_inst) = (to, to);
-        self.set_status(format!("CLONED I{from:02X} -> I{to:02X}"));
+        let note = if fits { "" } else { ", BUT NOT ITS TABLE: NONE ARE FREE" };
+        self.set_status(format!("CLONED I{from:02X} -> I{to:02X}{note}"));
     }
 
     /// Shift + Edit on the TABLE row: gives the instrument a copy of its table.
@@ -66,14 +67,10 @@ impl UiState {
     }
 
     pub(crate) fn paste_instrument(&mut self, project: &mut Project) {
-        let Some(mut patch) = self.inst_clip.as_deref().cloned() else {
+        let Some(patch) = self.inst_clip.as_deref().cloned() else {
             self.set_status("CLIPBOARD EMPTY - {S}+{O}:COPY");
             return;
         };
-        // In the same song it shares its table, like a clone
-        if project.tables.get(patch.inst.default_table as usize) == patch.table.as_ref() {
-            patch.table = None;
-        }
         let what = label(&patch.inst).to_string();
         let fits = project.put_patch(self.inst_id as usize, patch);
         let note = if fits { "" } else { ", BUT NOT ITS TABLE: NONE ARE FREE" };
@@ -85,6 +82,11 @@ impl UiState {
         self.instruments_dir.join(format!("{}.{INSTRUMENT_EXT}", safe_file_name(&inst.name)))
     }
 
+    /// The folder it's bundled in, with its sample.
+    fn bundle_dir(&self, inst: &Instrument) -> PathBuf {
+        self.instruments_dir.join(format!("{}_bundle", safe_file_name(&inst.name)))
+    }
+
     /// Edit on a row of the FILE page.
     pub(crate) fn file_tap(&mut self, project: &Project, at: usize) -> UiAction {
         let inst = &project.instruments[self.inst_id as usize];
@@ -93,24 +95,36 @@ impl UiState {
             LOAD => self.open_instrument_browser(),
             _ if empty => self.set_status("THIS SLOT IS EMPTY"),
             NAME => self.name_instrument(inst, UiAction::None),
+            BUNDLE if inst.kind != InstrumentKind::Sampler => self.set_status("NO SAMPLE TO BUNDLE - USE SAVE"),
             // Without a name they'd all be saved over each other
             _ if inst.name.trim().is_empty() => {
                 self.set_status("NAME IT TO SAVE IT");
-                self.name_instrument(inst, UiAction::SaveInstrument { instrument: self.inst_id, path: PathBuf::new() });
+                self.name_instrument(inst, UiAction::SaveInstrument {
+                    instrument: self.inst_id,
+                    path: PathBuf::new(),
+                    bundle: at == BUNDLE,
+                });
             }
-            _ => return self.save_instrument(inst),
+            _ => return self.save_instrument(inst, at == BUNDLE),
         }
         UiAction::None
     }
 
-    /// Asks first if there's a file with this name.
-    fn save_instrument(&mut self, inst: &Instrument) -> UiAction {
-        let path = self.instrument_file(inst);
-        let save = UiAction::SaveInstrument { instrument: self.inst_id, path: path.clone() };
-        if !path.exists() {
+    /// Asks first if there's a file, or a bundle, with this name.
+    fn save_instrument(&mut self, inst: &Instrument, bundle: bool) -> UiAction {
+        let file = self.instrument_file(inst);
+        let (target, path) = if bundle {
+            let dir = self.bundle_dir(inst);
+            let path = dir.join(file.file_name().unwrap_or_default());
+            (dir, path)
+        } else {
+            (file.clone(), file)
+        };
+        let save = UiAction::SaveInstrument { instrument: self.inst_id, path, bundle };
+        if !target.exists() {
             return save;
         }
-        self.ask_replace("REPLACE EXISTING INSTRUMENT?", path.to_string_lossy().into_owned(), save);
+        self.ask_replace("REPLACE EXISTING INSTRUMENT?", target.to_string_lossy().into_owned(), save);
         UiAction::None
     }
 
@@ -169,7 +183,7 @@ impl UiState {
         inst.name = self.name_editor.as_string();
         self.set_status(format!("NAMED {}", inst.name));
         match then {
-            Some(UiAction::SaveInstrument { .. }) => self.save_instrument(inst),
+            Some(UiAction::SaveInstrument { bundle, .. }) => self.save_instrument(inst, bundle),
             _ => UiAction::None,
         }
     }
@@ -178,6 +192,7 @@ impl UiState {
         match at {
             NAME => "{E}:RENAME  ←→:INST  {O}+↑:BACK",
             LOAD => "{E}:CHOOSE A FILE  ←→:INST  {O}+↑:BACK",
+            BUNDLE => "{E}:SAVE WITH ITS WAV  ←→:INST  {O}+↑:BACK",
             _ => "{E}:SAVE  ←→:INST  {A}:AUDITION  {O}+↑:BACK",
         }
     }
@@ -195,7 +210,13 @@ impl UiState {
             (_, false) => format!("NAME IT FIRST {open}"),
             _ => format!("AS A FILE {open}"),
         };
-        for (row, label, val) in [(NAME, "NAME", name), (LOAD, "LOAD", format!("FROM A FILE {open}")), (SAVE, "SAVE", save)] {
+        let bundle = match (inst.kind, named) {
+            (InstrumentKind::Sampler, true) => format!("WITH ITS WAV {open}"),
+            (InstrumentKind::Sampler, false) => save.clone(),
+            _ => "--".to_string(),
+        };
+        let load = format!("FROM A FILE {open}");
+        for (row, label, val) in [(NAME, "NAME", name), (LOAD, "LOAD", load), (SAVE, "SAVE", save), (BUNDLE, "BUNDLE", bundle)] {
             self.draw_param_row(fb, 38 + row * 10, label, &val, t.fg, Bar::None, at == row, t);
         }
 
@@ -209,6 +230,19 @@ impl UiState {
                 tip.push("{A}+{E} UNDOES IT.".into());
             }
             _ if empty => tip.push("NOTHING HERE TO SAVE.".into()),
+            BUNDLE if inst.kind != InstrumentKind::Sampler => {
+                tip.push("ONLY SAMPLERS HAVE A WAV.".into());
+                tip.push("SAVE KEEPS ALL OF THIS ONE.".into());
+            }
+            BUNDLE => {
+                if named {
+                    tip.push(format!("{}/", self.instruments_dir.to_string_lossy()));
+                    tip.push(format!("  {}_bundle/", safe_file_name(&inst.name)));
+                    tip.push(String::new());
+                }
+                tip.push("A FOLDER WITH A COPY OF THE".into());
+                tip.push("WAV, TO TAKE ANYWHERE.".into());
+            }
             _ => {
                 if named {
                     tip.push(format!("{}/", self.instruments_dir.to_string_lossy()));
@@ -220,13 +254,13 @@ impl UiState {
                 }
                 if inst.kind == InstrumentKind::Sampler && inst.sample_path.is_some() {
                     tip.push("THE WAV STAYS WHERE IT IS.".into());
-                    tip.push("KEEP IT THERE.".into());
+                    tip.push("BUNDLE COPIES IT TOO.".into());
                 }
             }
         }
         for (i, line) in tip.iter().enumerate() {
             let line: String = self.hint(line).chars().take(30).collect();
-            fb.draw_str_px(8, 80 + i * 9, &line, t.dim, None);
+            fb.draw_str_px(8, 88 + i * 9, &line, t.dim, None);
         }
 
         self.draw_split_pane(fb, 198, 25, 116, PANE_H, t);
@@ -313,17 +347,20 @@ mod tests {
         let mut ui = UiState { screen: Screen::Instrument, inst_id: 3, inst_row: 9, ..Default::default() };
         tap(&mut ui, &mut p, &CLONE);
         assert_eq!((ui.inst_id, ui.last_inst, ui.inst_row), (5, 5, 9));
-        assert_eq!(p.instruments[5], p.instruments[3]);
+        // It gets a copy of the table, so changing one leaves the other alone
+        assert_eq!((p.instruments[3].default_table, p.instruments[5].default_table), (2, 0));
+        assert_eq!(p.tables[0], p.tables[2]);
+        assert_eq!(p.instruments[5], Instrument { default_table: 0, ..p.instruments[3].clone() });
         assert_eq!((p.samples.len(), &p.instruments[4]), (1, &was.instruments[4]));
         tap(&mut ui, &mut p, &[Button::Edit, Button::Right]);
         assert!(p.instruments[5] != p.instruments[3]);
         assert_eq!(p.instruments[3], was.instruments[3]);
 
-        // Its table is shared until that's cloned too, from the TABLE row
+        // On the TABLE row, only that is cloned
         ui.inst_row = UiState::inst_table_row(InstrumentKind::Sampler);
         tap(&mut ui, &mut p, &CLONE);
-        assert_eq!((ui.inst_id, p.instruments[5].default_table), (5, 0));
-        assert_eq!((p.instruments[3].default_table, &p.tables[0]), (2, &p.tables[2]));
+        assert_eq!((ui.inst_id, p.instruments[5].default_table), (5, 1));
+        assert_eq!((p.instruments[3].default_table, &p.tables[1]), (2, &p.tables[2]));
         for _ in 0..3 {
             tap(&mut ui, &mut p, &UNDO);
         }
@@ -349,8 +386,11 @@ mod tests {
         tap(&mut ui, &mut p, &COPY);
         ui.inst_id = 1;
         tap(&mut ui, &mut p, &PASTE);
-        assert_eq!((&p.instruments[1], p.samples.len()), (&p.instruments[3], 1));
-        assert_eq!(p.tables, was.tables);
+        assert_eq!(p.instruments[1], Instrument { default_table: 0, ..p.instruments[3].clone() });
+        assert_eq!((&p.tables[0], p.samples.len()), (&p.tables[2], 1));
+        // Pasting it again doesn't use up another table
+        tap(&mut ui, &mut p, &PASTE);
+        assert_eq!((p.instruments[1].default_table, p.tables[1].is_empty()), (0, true));
         tap(&mut ui, &mut p, &UNDO);
         assert!(p.same_content(&was));
 
@@ -428,7 +468,7 @@ mod tests {
         tap(&mut ui, &mut p, &[Button::Right]);
         let action = tap(&mut ui, &mut p, &[Button::Edit]);
         assert_eq!((p.instruments[1].name.as_str(), ui.naming_inst.is_none()), ("BA", true));
-        let UiAction::SaveInstrument { instrument: 1, path } = action else { panic!("{action:?}") };
+        let UiAction::SaveInstrument { instrument: 1, path, bundle: false } = action else { panic!("{action:?}") };
         assert_eq!(path, dir.join("BA.dti"));
         save_instrument(&p, 1, &path).unwrap();
 
@@ -447,8 +487,20 @@ mod tests {
         tap(&mut ui, &mut p, &[Button::Edit]);
         assert!(matches!(ui.tick_frame(5000), UiAction::None), "a tap is not enough");
         ui.set_button(Button::Edit, true, &mut p);
-        assert!(matches!(ui.tick_frame(800), UiAction::SaveInstrument { instrument: 1, path } if path == dir.join("BA.dti")));
+        assert!(matches!(ui.tick_frame(800), UiAction::SaveInstrument { instrument: 1, path, bundle: false } if path == dir.join("BA.dti")));
         ui.set_button(Button::Edit, false, &mut p);
+
+        // A bundle is only for samplers, and asks before replacing another
+        ui.inst_page = InstPage::File(BUNDLE);
+        assert!(matches!(tap(&mut ui, &mut p, &[Button::Edit]), UiAction::None));
+        assert!(ui.confirm.is_none());
+        ui.inst_id = 3;
+        let bundle = dir.join("SM-BRK_bundle");
+        let action = tap(&mut ui, &mut p, &[Button::Edit]);
+        assert!(matches!(action, UiAction::SaveInstrument { instrument: 3, path, bundle: true } if path == bundle.join("SM-BRK.dti")));
+        std::fs::create_dir(&bundle).unwrap();
+        assert!(matches!(tap(&mut ui, &mut p, &[Button::Edit]), UiAction::None));
+        assert!(ui.confirm.take().is_some());
 
         // An empty slot has nothing to save
         ui.inst_id = 9;

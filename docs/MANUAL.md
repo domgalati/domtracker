@@ -520,7 +520,7 @@ The small waveform on `PHRASE` has the same markers. The current row's is bright
 
 ### Cloning, copying and saving instruments
 <p align="center">
-  <img src="images/file.png" alt="The FILE page of an instrument, with NAME, LOAD and SAVE on the left and the buttons for cloning, copying and pasting on the right">
+  <img src="images/file.png" alt="The FILE page of an instrument, with NAME, LOAD, SAVE and BUNDLE on the left and the buttons for cloning, copying and pasting on the right">
 </p>
 
 These work on every page of `INST`:
@@ -529,7 +529,7 @@ These work on every page of `INST`:
 * **`Shift + Opt`**: Copy the instrument.
 * **`Audition + Opt`**: Paste it over the instrument you're on. It also works after opening another song.
 
-A clone or a pasted copy has its own settings, but **it runs the same table as the original**, so changing that table changes both. To give it one of its own, press `Shift + Edit` on its `TABLE` row. Pasted into another song, it gets its own table.
+A clone or a pasted copy has its own settings, and **its own copy of the table**, so you can change either without changing the original. If every table is in use, it goes without one, and a message says so.
 
 To keep an instrument for other songs, go to the `FILE` page, below `MOD`. Press `Down` past the last modulator, or `Opt + Down`. An empty slot has no `MOD` page, so `FILE` comes straight after the main one.
 
@@ -538,9 +538,10 @@ To keep an instrument for other songs, go to the `FILE` page, below `MOD`. Press
 | `NAME` | Renames the instrument, in the same way as `NAME` on `PROJECT` |
 | `LOAD` | Opens the browser, to choose an instrument to put in this slot. It replaces what's there, and one undo brings that back |
 | `SAVE` | Saves the instrument to a file named after it, such as `BASS.dti`, in an `instruments` folder beside your songs. It asks before replacing a file |
+| `BUNDLE` | For samplers: saves the instrument with a copy of its WAV, in a folder such as `instruments/BASS_bundle`. Move that whole folder to use it on another device. To load it, open the folder and choose the `.dti` in it |
 
 * **Its table is saved with it.** Loading puts that in an unused table, so nothing else in the song changes.
-* **A sampler's WAV isn't copied.** The file remembers where it is, as songs do. If the WAV is in the folder DomTracker runs from, such as in `samples`, you can move or copy that whole folder to another device and it's still found. If a WAV has gone missing, the rest of the instrument loads, and a message names the WAV.
+* **`SAVE` doesn't copy a sampler's WAV**, but `BUNDLE` does. The file remembers where it is, as songs do. If the WAV is in the folder DomTracker runs from, such as in `samples`, you can move or copy that whole folder to another device and it's still found. If a WAV has gone missing, the rest of the instrument loads, and a message names the WAV.
 * Songs keep their own copy of an instrument's settings. Saving over an instrument file, or deleting it, doesn't change any song.
 
 ## Playing live
@@ -733,7 +734,7 @@ Songs, bundles and exports are saved in the folder DomTracker runs from. On the 
 * Unsaved work is autosaved every 20 seconds, beside your songs. If DomTracker closes before you save, it offers that work the next time you open it. If you say no, it's kept as `autosave-backup.dtr`, which you can open with `LOAD` until another one replaces it.
 
 ### Bundling a song with its samples
-**A song remembers where its WAV files are, but doesn't contain them.** If you move or delete a sample, or copy only the `.dtr` to another device, that instrument will be silent until you [find it again](#finding-missing-samples). [Instrument files](#cloning-copying-and-saving-instruments) are the same.
+**A song remembers where its WAV files are, but doesn't contain them.** If you move or delete a sample, or copy only the `.dtr` to another device, that instrument will be silent until you [find it again](#finding-missing-samples). [Instrument files](#cloning-copying-and-saving-instruments) are the same, and have a `BUNDLE` of their own.
 
 `BUNDLE` makes a folder called `SONGNAME_bundle` with the song and a copy of every sample it uses. Move that whole folder to back the song up, share it, or take it from your PC to your handheld.
 
@@ -790,7 +791,7 @@ Exports always start from the top of the song.
 
 **`WHOLE SONG`** ends once every track has played down its column one time, so a shorter track goes round again until the longest is done. Tempo changes, grooves and `HOP` all count. Muted tracks count too, but tracks without any notes don't. A track that only goes round in circles, such as with `HOP 00` in its phrase, counts as done after once round.
 
-Then held notes are let go, and everything rings out until it's silent, for 30 seconds at most. Any stutter, freeze or other repeating effect still on stops there, but filters and the like stay on. A song that hasn't ended after 20 minutes is cut there, and DomTracker tells you so.
+Then samples play to their end, however long they are, and a slice to the end of that slice. Looping samples and other held notes are let go. Everything rings out until it's silent, for 30 seconds at most after the last sample. Any stutter, freeze or other repeating effect still on stops there, but filters and the like stay on. A song that hasn't ended after 20 minutes is cut there, and DomTracker tells you so.
 
 A number of **bars** stops exactly at the last one, without ringing out. Their length goes by the `TEMPO` on `PROJECT`, whatever the song does to it.
 

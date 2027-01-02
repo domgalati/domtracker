@@ -180,6 +180,8 @@ pub struct Voice {
     sample_dir: f64, // +1.0 or -1.0
     leaving: Option<Leaving>,
     slice: Option<ShapedSlice>,
+    /// The sample was last started or moved by a slice number.
+    sliced: bool,
     // Per-voice processing
     dc: DcBlocker,
     env: Envelope,
@@ -227,6 +229,7 @@ impl Voice {
             sample_dir: 1.0,
             leaving: None,
             slice: None,
+            sliced: false,
             dc: DcBlocker::new(sample_rate, 15.0),
             env: Envelope::new(sample_rate),
             filter: StereoFilter::default(),
@@ -302,6 +305,7 @@ impl Voice {
                         let frames = buf.frames();
                         if frames > 0 {
                             self.slice = ShapedSlice::of(inst, jump, frames);
+                            self.sliced = matches!(jump, Some(Jump::Slice(_)));
                             let jump = jump.and_then(|j| inst.jump_frame(j, frames));
                             let start =
                                 jump.unwrap_or(inst.sample_start as f64 / 256.0 * frames as f64);
@@ -336,10 +340,46 @@ impl Voice {
         }
     }
 
-    /// Releases the note if it would otherwise hold. One that's already fading is left to ring.
+    /// Releases the note if it would otherwise hold. One that's already fading is left to ring, and a
+    /// sample plays to its end, or to the end of its slice.
     pub fn let_go(&mut self, project: &Project) {
-        if self.env.holds() {
+        self.stop_after_slice(project);
+        if self.env.holds() && !self.sample_to_go(project) {
             self.note_off(project);
+        }
+    }
+
+    /// Keeps a slice from playing on into the next one.
+    fn stop_after_slice(&mut self, project: &Project) {
+        let inst = &project.instruments[self.instrument_id];
+        let Some(buf) = inst.sample_slot.and_then(|s| project.samples.get(s as usize)) else { return };
+        if !self.sliced || inst.kind != InstrumentKind::Sampler {
+            return;
+        }
+        if let Some(s) = self.slice.as_mut().filter(|s| !s.left) {
+            s.shape.stop = true;
+            return;
+        }
+        let frames = buf.frames();
+        let here = (0..inst.slices).find_map(|i| {
+            let (start, end) = (inst.slice_frame(i, frames)?, inst.slice_end(i, frames)?);
+            (start..end).contains(&self.sample_pos).then_some((start, end))
+        });
+        if let Some((start, end)) = here {
+            let (volume, speed) = self.slice.map_or((SliceShape::default().volume, 1.0), |s| (s.shape.volume, s.speed));
+            let shape = SliceShape { stop: true, volume, ..SliceShape::default() };
+            self.slice = Some(ShapedSlice { shape, start, end, speed, left: false, resting: false });
+        }
+    }
+
+    /// Whether a sample is playing that comes to an end by itself.
+    pub fn sample_to_go(&self, project: &Project) -> bool {
+        let inst = &project.instruments[self.instrument_id];
+        let one_shot = matches!(inst.play_mode, SamplePlayMode::Forward | SamplePlayMode::Reverse);
+        let loaded = inst.kind == InstrumentKind::Sampler && inst.sample_slot.is_some();
+        loaded && self.active && self.env.is_active() && match self.slice {
+            Some(s) if s.shape.stops() => !s.resting,
+            _ => one_shot,
         }
     }
 
@@ -436,6 +476,7 @@ impl Voice {
         if let Some(to) = inst.jump_frame(jump, buf.frames()) {
             let (old, turn) = (self.slice, self.slice_turn());
             self.slice = ShapedSlice::of(inst, Some(jump), buf.frames());
+            self.sliced = matches!(jump, Jump::Slice(_));
             // Only the slice it leaves was turned round, not the note
             let turned = turn * self.slice_turn();
             let speed = |s: Option<ShapedSlice>| s.map_or(1.0, |s| s.speed);

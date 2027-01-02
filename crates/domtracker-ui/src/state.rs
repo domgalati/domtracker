@@ -301,7 +301,8 @@ pub enum UiAction {
     PreviewWav { path: PathBuf },
     LoadWav { instrument: u8, path: PathBuf },
     /// Write an instrument to a file of its own, over any that's there.
-    SaveInstrument { instrument: u8, path: PathBuf },
+    /// With `bundle`, its WAV is copied beside it.
+    SaveInstrument { instrument: u8, path: PathBuf, bundle: bool },
     StopPreview,
     /// Bend the tracks in `mask`, or with no `bend` send them home. `start` is when a pad that was
     /// just pressed comes in; without it, this changes or ends what was pressed before.

@@ -10,6 +10,7 @@ use crate::fx::{FxCmd, FxSlot};
 use crate::io::{
     load_wav, read_instrument_line, write_instrument, write_table, write_text, write_wav_stereo_i16, DEMO_BREAK_NAME,
 };
+use crate::relink;
 use crate::model::{Instrument, InstrumentKind, Project, SampleBuffer, Table, EMPTY_U8};
 
 /// Ends the name of an instrument file.
@@ -173,11 +174,41 @@ pub fn save_instrument(project: &Project, id: usize, path: &Path) -> io::Result<
         None => inst.sample_path = inst.sample_path.map(|p| wav_from(dir, Path::new(&p))),
     }
 
+    write_patch(path, &inst, table)
+}
+
+/// Saves an instrument as `save_instrument` does, with a copy of its WAV in a `samples` folder beside it,
+/// so that the folder it's in can go anywhere.
+pub fn bundle_instrument(project: &Project, id: usize, path: &Path) -> io::Result<()> {
+    let Patch { mut inst, sample, table } = project.take_patch(id);
+    let old = inst.sample_path.take();
+    let Some(sample) = sample.filter(|_| inst.kind == InstrumentKind::Sampler) else {
+        let why = old.map_or("IT HAS NO SAMPLE".to_string(), |p| format!("{} IS MISSING", relink::file_name(&p)));
+        return Err(io::Error::new(io::ErrorKind::NotFound, why));
+    };
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let name = old.as_deref().map_or(format!("{stem}.wav"), |p| relink::file_name(p).to_string());
+    let samples = path.parent().unwrap_or(Path::new("")).join("samples");
+    fs::create_dir_all(&samples)?;
+    let to = samples.join(&name);
+    match old.as_deref().map(Path::new).filter(|p| p.is_file()) {
+        // Copying a file onto itself would empty it
+        Some(from) if to.exists() && fs::canonicalize(from)? == fs::canonicalize(&to)? => {}
+        Some(from) => {
+            fs::copy(from, &to)?;
+        }
+        None => write_wav_stereo_i16(&to, sample.sample_rate, &sample.data)?,
+    }
+    inst.sample_path = Some(format!("samples/{name}"));
+    write_patch(path, &inst, table)
+}
+
+fn write_patch(path: &Path, inst: &Instrument, table: Option<Table>) -> io::Result<()> {
     let mut out = format!("{HEADER} {VERSION}\n");
     if let Some(table) = table {
         write_table(&mut out, inst.default_table as usize, &table);
     }
-    write_instrument(&mut out, 0, &inst);
+    write_instrument(&mut out, 0, inst);
     write_text(path, &out)
 }
 
@@ -344,6 +375,35 @@ mod tests {
             let song = load_project(&dir.join("a.dtr")).unwrap();
             assert_eq!(song.instruments, p.instruments);
         }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_bundle_holds_its_own_wav_and_can_move() {
+        let dir = folder("bundle");
+        let mut p = with_wav(&dir);
+        let wav = PathBuf::from(p.instruments[2].sample_path.clone().unwrap());
+        let file = dir.join("A_bundle").join("A.dti");
+        bundle_instrument(&p, 2, &file).unwrap();
+        assert_eq!(p.instruments[2].sample_path.as_deref(), wav.to_str(), "the song goes on using its own");
+        // Bundling one loaded from there keeps the WAV
+        let (patch, _) = load_instrument(&file).unwrap();
+        p.put_patch(3, patch);
+        bundle_instrument(&p, 3, &file).unwrap();
+        let moved = dir.join("moved");
+        fs::rename(dir.join("A_bundle"), &moved).unwrap();
+        fs::remove_file(&wav).unwrap();
+        let (patch, problem) = load_instrument(&moved.join("A.dti")).unwrap();
+        assert_eq!((problem, patch.table), (None, Some(table(7))));
+        assert_eq!(patch.sample.unwrap().data, p.samples[0].data);
+
+        // Its file is gone, but the song still has the sound. Without either, there's nothing to bundle
+        bundle_instrument(&p, 2, &file).unwrap();
+        assert_eq!(load_instrument(&file).unwrap().1, None);
+        p.instruments[2].sample_slot = None;
+        let none = dir.join("B_bundle").join("B.dti");
+        assert_eq!(bundle_instrument(&p, 2, &none).unwrap_err().to_string(), "hit.wav IS MISSING");
+        assert!(!none.parent().unwrap().exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 
