@@ -2230,7 +2230,7 @@ mod tests {
         assert!(!app.running && !app.ui.dirty);
         // The folder is made when it's needed, and the song is the one to open next time
         let file = dir.join("songs/OPEN_SONG.dtr");
-        assert!(file.is_file() && app.ui.settings.last_song == file.to_string_lossy());
+        assert!(file.is_file() && Path::new(&app.ui.settings.last_song) == file);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
